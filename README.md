@@ -1,0 +1,76 @@
+# DutKit
+
+A Rust service for a distributed embedded-development lab. Boards connect to a
+local Linux gateway; developers and CLI agents work on a compute host.
+OpenSSH provides connectivity, with CLI and MCP interfaces for lab operations.
+
+**Status: design phase.** Implementation, release binaries, and verified hardware
+support are not available yet. The planned repository is `petrovichkr/dutkit`.
+Publication is deferred until the PoC.
+
+## Planned capabilities
+
+- `dutkitd`: device registry, leases, jobs, audit trail, and hardware adapters.
+- `dutkit`: standalone CLI, structured JSON output, and installation lifecycle.
+- MCP Streamable HTTP and HTTP API backed by shared authorization and core logic.
+- Simulator-first development: inventory, leases, bounded UART logs, approved
+  UART test exchanges, and debug-service status.
+- Later stages: flashing, power control, and USB/IP with separate acceptance.
+
+```text
+Compute: dutkit / MCP client
+              │ HTTP over loopback SSH forwarding
+Gateway:     dutkitd → policy → registry/leases/jobs → adapters → boards
+              └── SQLite / audit
+```
+
+`dutkitd` owns hardware access; CLI and MCP use the same service. For the proposed
+MVP, one gateway is the authority for its resources. Gateway federation and
+global scheduling remain outside the defined architecture.
+
+## Documentation
+
+The specification and initial design notes are currently in Russian.
+See the [documentation map](doc/README.md) for their status and authority.
+
+- [Specification v1.3](doc/dutkit-spec.md) — product requirements.
+- [labgrid review](doc/labgrid-review.md) — source-backed findings and applicability.
+- [Architecture proposal](doc/adr/0001-resource-model.md) — resource groups,
+  ownership, and recovery; pending approval.
+- [Roadmap](doc/roadmap.md) — implementation stages and acceptance criteria.
+- [Contributing](CONTRIBUTING.md).
+
+## Why a separate project?
+
+This project is inspired by [labgrid](https://github.com/labgrid-project/labgrid),
+a mature Python library and infrastructure for remote board control. Its resource
+model, board ownership, and failure-handling patterns inform our design.
+This project's requirements target Rust binaries, first-class CLI/MCP interfaces,
+outbound SSH tunnels from behind NAT, and gateway-side execution. We draw on labgrid's
+architectural experience; compatibility with labgrid is not claimed.
+
+## Development and agent workflow
+
+Start with [AGENTS.md](AGENTS.md) and the [agent workflow guide](.agents/README.md).
+The [implementation handoff](.agents/handoffs/0001-implementation-start.md)
+captures settled decisions, open questions, and the suggested first session.
+Resolve the decisions needed for the current slice and implement stage A.
+The intended Cargo workspace is described in §4 of the specification.
+
+Run the repository checks from its root:
+
+```sh
+python3 .agents/scripts/check.py
+```
+
+Today this checks documentation links and repository structure. Once a Cargo
+workspace exists, it also runs formatting, Clippy, and locked workspace tests.
+Hardware and deployment acceptance are separate from these local checks.
+
+## License
+
+Copyright 2026 petrovichkr and DutKit contributors.
+
+Licensed under the [Apache License, Version 2.0](LICENSE), including its explicit
+patent-grant and patent-termination provisions. No labgrid source code is included;
+labgrid is licensed under LGPL-2.1-or-later.

@@ -1,0 +1,65 @@
+# План разработки
+
+Состояние: подготовлены спецификация, исследование аналога и архитектурное
+предложение. Ни один этап реализации пока не принят.
+
+## Решения до этапа A
+
+- [x] Выбрать GitHub owner, видимость и лицензию: `petrovichkr`, public, Apache-2.0.
+- [x] Выбрать имена: **DutKit**, `petrovichkr/dutkit`, CLI `dutkit`, daemon `dutkitd`.
+- [ ] Согласовать [ADR 0001](adr/0001-resource-model.md).
+- [ ] Уточнить границу «распределённости»: MVP = один gateway и несколько
+  клиентов; маршрутизация нескольких gateway — отдельный этап?
+- [ ] Определить модель аутентификации, provisioning/revocation credentials,
+  поддерживаемые MCP-клиенты и их версии. Выбрать `rmcp` после compatibility spike.
+- [ ] Выбрать точный Rust toolchain/MSRV, SQLite crate и поддерживаемые Linux ОС.
+- [ ] Уточнить создание jobs: `uart_test_exchange` синхронный или возвращает job?
+  Нужны semantics повторного request после потери ответа и idempotency key.
+- [ ] Определить, кто и как снимает блокировку после `outcome_unknown` в MVP;
+  операторские команды §4.1 сейчас отнесены к этапу 2.
+- [ ] Уточнить UART read: сбор во время отсутствия lease, курсор после рестарта,
+  очистка/доступ к логам предыдущего владельца, действие открытия порта на DTR/RTS.
+- [ ] Уточнить rollback миграций БД и источник доверия релизов для upgrade.
+
+## Порядок реализации
+
+| Этап | Результат | Проверка окончания |
+|---|---|---|
+| A | Workspace из пяти crates, конфигурация/DTO, policy, mock, clock abstraction; lockfile/toolchain | Строгая валидация, policy и mock tests; fmt/clippy/test в CI |
+| B1 | Registry, SQLite leases/jobs/audit, groups, recovery | Конкуренция, чужая lease, TTL, рестарт, неуспешный cleanup |
+| B2 | Авторизованные HTTP API + OpenAPI, CLI и rmcp tools/resources | Одинаковые результаты/ошибки; сквозной конфликт acquire CLI ↔ MCP |
+| C | UART ring buffer/cursors и фиксированные test profiles | PTY: binary/UTF-8, truncation, timeout, cancellation; затем согласованная плата |
+| D | USB inventory, debug status, identity checks | Ambiguous match, unplug/replug, многопортовый USB–UART; утверждённые устройства |
+| E | init/discover/setup/doctor/connect/status/logs, systemd/SSH templates | Чистая VM, повторный setup, SSH/MCP/CLI end-to-end, отсутствие TTY в обычных командах |
+| E2 | Manifest, upgrade/uninstall, backup/rollback | Внешние изменения выявляются, чужие файлы сохраняются, отказ от подтверждения не меняет систему |
+| F | Прошивка/питание/USB-IP и operator approval | Отдельный согласованный набор hardware-приёмок |
+
+B2 на mock — первый сквозной демонстрационный срез, **не завершённый MVP**:
+Definition of Done исходной спеки требует A–E2 с явно учтёнными hardware blockers.
+
+## Проверки и публикация
+
+Публикация отложена до завершения **PoC**, а не полного MVP. До этого не создавать
+GitHub-репозиторий и не выполнять push. Объём и критерии приёмки PoC ещё нужно
+согласовать; B2 на mock — кандидат на его основу, а не утверждённая граница.
+Перед публикацией привести README и документацию в соответствие с фактически
+проверенными возможностями PoC; предлагаемые ADR не выдавать за принятые решения.
+
+После появления workspace обязательны:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --release --locked
+```
+
+Отдельно проверять сборку Linux x86_64/aarch64; cross-build не считать
+подтверждением аппаратной работоспособности. Протокол приёмки должен фиксировать
+коммит, ОС/архитектуру, версии клиентов, команды, результаты и пропущенные сценарии.
+До реализации запуск этих команд не является проверкой текущего репозитория.
+
+Целевой публичный репозиторий: `https://github.com/petrovichkr/dutkit`.
+Лицензия: Apache-2.0; локальные агентские инструкции находятся в `AGENTS.md`
+и `.agents/`. Фактическое состояние публикации проверяется через Git remote
+и GitHub, а не по отметке этапа разработки.
