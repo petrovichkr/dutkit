@@ -166,15 +166,13 @@ async fn authenticated_admission_never_blocks_executor_on_running_auth_turn() {
         .submit_read(id("first"), request(lease.clone()))
         .unwrap();
     assert_eq!(entered.await.unwrap(), 1);
-    assert!(matches!(
-        client.submit_read(id("second"), request(lease)),
-        Err(WorkerError::Core(JournalError::Unavailable))
-    ));
+    let second = client.submit_read(id("second"), request(lease)).unwrap();
     resume.send(()).unwrap();
     first.receive().await.unwrap();
+    second.receive().await.unwrap();
     assert_eq!(
         worker.shutdown().await.unwrap().read_attempts["bench-uart-01"],
-        1
+        2
     );
 }
 

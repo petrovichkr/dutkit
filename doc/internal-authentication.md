@@ -22,15 +22,19 @@ owner, роль или authority в вызове. Через него досту
 ticket получает текущую роль. Отзыв запрещает и старые, и новые tickets.
 Principal определяется authority, request_id служит только корреляцией.
 
-Блокировка authority удерживается в течение ограниченного синхронного mock-turn
+Read-lock authority удерживается в течение ограниченного синхронного mock-turn
 включая policy/lease/dispatch/settlement. Отзыв линеаризуется до или после turn:
 он не может завершиться между проверкой и dispatch. Он **не останавливает уже
 начатую операцию**. Здесь нет await или фонового I/O; callbacks не могут повторно
-войти в authority. Panic/poison и переполнение generation закрывают доступ.
+войти в blocking authority APIs. Отзыв/смена роли требуют exclusive write-lock.
+Panic/poison и переполнение generation закрывают доступ. Reader panic помечается
+отдельным poisoned-флагом: стандартный RwLock сам от reader panic не отравляется.
 
-Admission на async-клиенте использует try_lock: занятый/poisoned authority
-возвращает Unavailable без блокирования executor и без admission. Управляющие
-issue/revoke/change_role используют синхронный lock: будущий daemon не должен
+Admission на async-клиенте использует try_read и может идти одновременно с
+dispatch другого запроса. Поэтому нормальная конкуренция acquire доходит до
+core и возвращает BUSY, а не случайный отказ auth-lock. Contended writer/poisoned
+authority возвращает Unavailable без блокирования executor и без admission.
+Управляющие issue/revoke/change_role используют синхронный write-lock: будущий daemon не должен
 вызывать их на executor при активном worker; требуется выделенный blocking/local
 control путь. Эта простая схема не переносится автоматически на долгий UART I/O.
 

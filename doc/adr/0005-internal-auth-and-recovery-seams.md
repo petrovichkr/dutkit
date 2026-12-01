@@ -20,8 +20,10 @@
 - Фиксировать authority при старте worker, а не выбирать из клиентского запроса.
   Ticket проверяется при admission и заново в сериализованном turn. Смена роли
   увеличивает generation и аннулирует queued tickets; отзыв удаляет credential.
-- Удерживать authority lock на bounded synchronous mock turn; admission использует
-  try_lock, не блокируя executor. Это простая mock-основа, не модель долгого I/O.
+- Удерживать authority read-lock на bounded synchronous mock turn; admission
+  использует shared try_read, не блокируя executor и не мешая обычной конкуренции.
+  Mutation требует exclusive write-lock; reader panic явно отравляет authority.
+  Это простая mock-основа, не модель долгого I/O.
   Управляющие mutation calls требуют blocking/local orchestration.
 - Reconciliation plan связан с runtime scope, epoch и immutable block revision.
   Journal atomically CAS-удаляет блокировку вместе с audit, не переписывая unknown
