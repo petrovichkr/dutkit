@@ -1,8 +1,10 @@
 mod data;
+mod inventory;
 use data::*;
 pub use data::{
     AccessContext, LeaseAuditAction, LeaseAuditEvent, LeaseGrant, LeaseMember, LeaseState,
 };
+pub use inventory::{Availability, DeviceView};
 
 use super::{
     AuditAction, BlockReason, BlockRecord, Completion, JobRecord, JobState, JournalError,

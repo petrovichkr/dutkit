@@ -72,6 +72,136 @@ fn read(lease_id: Id, limit: u64) -> FixtureReadRequest {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn inventory_is_redacted_read_only_and_projects_group_ttl() {
+    use dutkit_core::gateway::Availability;
+    use dutkit_protocol::DeviceKind;
+    let (_dir, path) = database();
+    let clock = TestClock::default();
+    let worker = MockWorker::start(path, catalog(), clock.clone(), devices(), 8)
+        .await
+        .unwrap();
+    let client = worker.client();
+    let observer = || ctx("observer", Role::Observer);
+    let views = client.list_devices(observer(), None).await.unwrap();
+    assert_eq!(views.len(), 3);
+    assert!(
+        views
+            .windows(2)
+            .all(|pair| pair[0].device_id.as_str() < pair[1].device_id.as_str())
+    );
+    assert!(
+        views
+            .iter()
+            .all(|view| view.availability == Availability::Ready
+                && !view.leased
+                && !view.executing
+                && !view.reconciliation_required)
+    );
+    let printed = format!("{views:?}");
+    for private in ["mock-uart", "mock-probe", "/dev/", "REPLACE_WITH", "alice"] {
+        assert!(!printed.contains(private));
+    }
+    let uarts = client
+        .list_devices(observer(), Some(DeviceKind::Uart))
+        .await
+        .unwrap();
+    assert_eq!(uarts.len(), 1);
+    assert_eq!(uarts[0].device_id, id("bench-uart-01"));
+    let lease = client
+        .acquire(alice(), acquire("bench-uart-01"))
+        .await
+        .unwrap();
+    for device in ["bench-uart-01", "bench-probe-01"] {
+        assert!(
+            client
+                .get_device(observer(), id(device))
+                .await
+                .unwrap()
+                .leased
+        );
+    }
+    assert!(
+        !client
+            .get_device(observer(), id("bench-usb-01"))
+            .await
+            .unwrap()
+            .leased
+    );
+    clock.set(15);
+    assert!(
+        !client
+            .get_device(observer(), id("bench-uart-01"))
+            .await
+            .unwrap()
+            .leased
+    );
+    assert_eq!(
+        client.get_device(observer(), id("missing")).await,
+        Err(WorkerError::Core(JournalError::Domain(ErrorCode::NotFound)))
+    );
+    // Inventory did not dispatch an I/O or grant the observer write access.
+    assert_eq!(
+        worker
+            .control()
+            .attempts(id("bench-uart-01"))
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        client.acquire(observer(), acquire("bench-uart-01")).await,
+        Err(WorkerError::Core(JournalError::Domain(
+            ErrorCode::Forbidden
+        )))
+    );
+    client.release(alice(), lease.lease_id).await.unwrap();
+    worker.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ready_inventory_never_hides_persistent_uncertainty() {
+    use dutkit_core::gateway::Availability;
+    let (_dir, path) = database();
+    let clock = TestClock::default();
+    let worker = MockWorker::start(path.clone(), catalog(), clock.clone(), devices(), 8)
+        .await
+        .unwrap();
+    let client = worker.client();
+    let lease = client
+        .acquire(alice(), acquire("bench-uart-01"))
+        .await
+        .unwrap();
+    worker
+        .control()
+        .set_fault(id("bench-uart-01"), Some(MockFault::OutcomeUnknown))
+        .await
+        .unwrap();
+    assert!(client.read(alice(), read(lease.lease_id, 2)).await.is_err());
+    clock.set(15);
+    let view = client
+        .get_device(alice(), id("bench-probe-01"))
+        .await
+        .unwrap();
+    assert_eq!(view.availability, Availability::Ready);
+    assert!(!view.leased);
+    assert!(view.reconciliation_required);
+    worker.shutdown().await.unwrap();
+    let worker = MockWorker::start(path, catalog(), TestClock::default(), devices(), 8)
+        .await
+        .unwrap();
+    let view = worker
+        .client()
+        .get_device(alice(), id("bench-uart-01"))
+        .await
+        .unwrap();
+    assert_eq!(view.availability, Availability::Ready);
+    assert!(view.reconciliation_required);
+    assert!(!view.leased);
+    assert!(!view.executing);
+    worker.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn bounded_binary_read_runs_on_the_worker_and_settles_before_reply() {
     let (_dir, path) = database();
     let worker = MockWorker::start(path, catalog(), TestClock::default(), devices(), 8)

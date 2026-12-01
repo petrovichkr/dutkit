@@ -9,6 +9,8 @@
 group leases/TTL, snapshots и policy/lease checks, serialized mock worker/read.
 HTTP/MCP/CLI, реальное оборудование и локальное reconciliation впереди.
 См. [срез B1](stage-b1.md), [leases](group-leases.md), [worker](mock-worker.md).
+Внутренняя [инвентаризация worker](worker-inventory.md) добавляет безопасную
+проекцию каталога/наблюдений/групповых leases и recovery без аппаратного I/O.
 
 ## Основные требования к размещению
 

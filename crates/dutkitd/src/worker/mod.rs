@@ -9,12 +9,12 @@ pub use types::{FixtureRead, FixtureReadRequest, MockDevice, WorkerError, Worker
 use dispatch::State;
 use dutkit_core::{
     clock::Clock,
-    gateway::{AccessContext, LeaseGrant},
+    gateway::{AccessContext, DeviceView, LeaseGrant},
     resources::DeviceCatalog,
     storage::{BlockRecord, JobRecord, JournalError},
 };
 use dutkit_hardware::MockFault;
-use dutkit_protocol::{AcquireRequest, ErrorCode, Id, TtlSeconds};
+use dutkit_protocol::{AcquireRequest, DeviceKind, ErrorCode, Id, TtlSeconds};
 use std::{
     path::PathBuf,
     sync::{
@@ -26,6 +26,8 @@ use tokio::sync::{mpsc, oneshot};
 
 type Reply<T> = oneshot::Sender<Result<T, WorkerError>>;
 enum Command {
+    List(AccessContext, Option<DeviceKind>, Reply<Vec<DeviceView>>),
+    Get(AccessContext, Id, Reply<DeviceView>),
     Acquire(AccessContext, AcquireRequest, Reply<LeaseGrant>),
     Renew(AccessContext, Id, TtlSeconds, Reply<LeaseGrant>),
     Release(AccessContext, Id, Reply<()>),
@@ -88,6 +90,26 @@ pub struct MockClient {
 }
 
 impl MockClient {
+    pub async fn list_devices(
+        &self,
+        context: AccessContext,
+        kind: Option<DeviceKind>,
+    ) -> Result<Vec<DeviceView>, WorkerError> {
+        self.endpoint
+            .call(|reply| Command::List(context, kind, reply))
+            .await
+    }
+
+    pub async fn get_device(
+        &self,
+        context: AccessContext,
+        device_id: Id,
+    ) -> Result<DeviceView, WorkerError> {
+        self.endpoint
+            .call(|reply| Command::Get(context, device_id, reply))
+            .await
+    }
+
     pub async fn acquire(
         &self,
         context: AccessContext,
@@ -294,6 +316,12 @@ fn run<C: Clock>(
         }
         processed_commands = processed_commands.saturating_add(1);
         match command {
+            Command::List(ctx, kind, reply) => {
+                let _ = reply.send(state.core.list_devices(&ctx, kind).map_err(Into::into));
+            }
+            Command::Get(ctx, device, reply) => {
+                let _ = reply.send(state.core.get_device(&ctx, &device).map_err(Into::into));
+            }
             Command::Acquire(ctx, request, reply) => {
                 let _ = reply.send(state.core.acquire(&ctx, &request).map_err(Into::into));
             }

@@ -81,6 +81,55 @@ fn open(path: &std::path::Path, clock: TestClock) -> GatewayCore<TestClock> {
 }
 
 #[test]
+fn inventory_ttl_does_not_hide_running_jobs_or_mutate_audit() {
+    let (_dir, path) = database();
+    let clock = TestClock::default();
+    let mut core = open(&path, clock.clone());
+    let lease = core
+        .acquire(&alice(), &acquire("bench-uart-01", 15))
+        .unwrap();
+    let job = core
+        .queue_read(&alice(), "bench-uart-01", &lease.lease_id)
+        .unwrap();
+    core.start_read(&alice(), &job.id).unwrap();
+    clock.set(Duration::from_secs(15));
+    let observer = ctx("observer", Role::Observer);
+    let view = core.get_device(&observer, &id("bench-probe-01")).unwrap();
+    assert!(!view.leased);
+    assert!(view.executing);
+    assert!(!view.reconciliation_required);
+    // Neither inventory call is a lease transition, job settlement or audit event.
+    core.list_devices(&observer, None).unwrap();
+    assert_eq!(
+        core.job(&alice(), &job.id).unwrap().state,
+        JobState::Running
+    );
+    drop(core);
+    let journal = SafetyJournal::open(&path, catalog()).unwrap();
+    let audits = journal.audit_events().unwrap();
+    assert_eq!(audits.len(), 3); // queue, start, startup recovery only
+}
+
+#[test]
+fn inventory_fails_closed_after_clock_regression() {
+    let (_dir, path) = database();
+    let clock = TestClock::default();
+    let mut core = open(&path, clock.clone());
+    clock.set(Duration::from_secs(10));
+    core.list_devices(&alice(), None).unwrap();
+    clock.set(Duration::from_secs(9));
+    assert_eq!(
+        core.get_device(&alice(), &id("bench-uart-01")),
+        Err(JournalError::ClockInvalid)
+    );
+    clock.set(Duration::from_secs(11));
+    assert_eq!(
+        core.list_devices(&alice(), None),
+        Err(JournalError::Unavailable)
+    );
+}
+
+#[test]
 fn acquire_snapshots_group_members_capabilities_generation_and_epoch() {
     let (_dir, path) = database();
     let mut core = open(&path, TestClock::default());
