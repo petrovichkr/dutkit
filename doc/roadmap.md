@@ -7,10 +7,15 @@
 наблюдения identity/availability/generation; это ещё не leases/registry/recovery B1.
 Начат B1: SQLite safety journal/jobs/audit, сохраняемые recovery-блокировки,
 group leases/TTL, snapshots и policy/lease checks, serialized mock worker/read.
-HTTP/MCP/CLI, реальное оборудование и локальное reconciliation впереди.
+Продуктовые HTTP/MCP/CLI, реальное оборудование и authenticated operator socket
+впереди. Внутренние mock-control reconciliation и актуальность credentials
+реализованы как независимые основы, не согласование provisioning.
 См. [срез B1](stage-b1.md), [leases](group-leases.md), [worker](mock-worker.md).
 Внутренняя [инвентаризация worker](worker-inventory.md) добавляет безопасную
 проекцию каталога/наблюдений/групповых leases и recovery без аппаратного I/O.
+См. [mock reconciliation](mock-reconciliation.md),
+[внутреннюю авторизацию](internal-authentication.md) и предложенный
+[ADR 0005](adr/0005-internal-auth-and-recovery-seams.md).
 
 ## Основные требования к размещению
 

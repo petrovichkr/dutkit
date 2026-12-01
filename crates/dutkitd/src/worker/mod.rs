@@ -1,17 +1,20 @@
-//! Mock-only serialized blocking worker. Network handlers must receive only
-//! MockClient, never the trusted local MockControl or raw core/SQLite/adapter.
-//! Role/principal assertions still require the future authentication layer.
+//! Mock-only serialized blocking worker. Future handlers receive only
+//! AuthenticatedClient, never MockClient, MockControl or raw core/SQLite/adapter.
 
+mod authenticated;
 mod dispatch;
+mod reconciliation;
 mod types;
+pub use authenticated::AuthenticatedClient;
 pub use types::{FixtureRead, FixtureReadRequest, MockDevice, WorkerError, WorkerReport};
 
+use crate::auth::{Authenticator, Credential};
 use dispatch::State;
 use dutkit_core::{
     clock::Clock,
     gateway::{AccessContext, DeviceView, LeaseGrant},
     resources::DeviceCatalog,
-    storage::{BlockRecord, JobRecord, JournalError},
+    storage::{BlockRecord, JobRecord, JournalContext, JournalError, ReconciliationPlan},
 };
 use dutkit_hardware::MockFault;
 use dutkit_protocol::{AcquireRequest, DeviceKind, ErrorCode, Id, TtlSeconds};
@@ -26,6 +29,7 @@ use tokio::sync::{mpsc, oneshot};
 
 type Reply<T> = oneshot::Sender<Result<T, WorkerError>>;
 enum Command {
+    Authenticated(authenticated::AuthCommand),
     List(AccessContext, Option<DeviceKind>, Reply<Vec<DeviceView>>),
     Get(AccessContext, Id, Reply<DeviceView>),
     Acquire(AccessContext, AcquireRequest, Reply<LeaseGrant>),
@@ -38,6 +42,8 @@ enum Command {
     Fault(Id, Option<MockFault>, Reply<()>),
     Attempts(Id, Reply<u64>),
     Blocked(Id, Reply<Option<BlockRecord>>),
+    PrepareReconciliation(Id, Reply<ReconciliationPlan>),
+    ConfirmReconciliation(ReconciliationPlan, JournalContext, Reply<BlockRecord>),
     Stop,
     #[cfg(test)]
     Hook(dispatch::TestHook, Reply<()>),
@@ -83,7 +89,8 @@ impl Endpoint {
     }
 }
 
-/// Typed client surface only. No observation, fault, fixture or completion input.
+/// Trusted local/test surface accepting asserted contexts. Never give this to
+/// transport handlers; use AuthenticatedClient instead.
 #[derive(Clone)]
 pub struct MockClient {
     endpoint: Endpoint,
@@ -213,6 +220,7 @@ impl MockControl {
 
 pub struct MockWorker {
     endpoint: Endpoint,
+    auth: Option<Authenticator>,
     finished: Option<oneshot::Receiver<WorkerReport>>,
 }
 
@@ -225,6 +233,28 @@ impl MockWorker {
         clock: C,
         devices: Vec<MockDevice>,
         capacity: usize,
+    ) -> Result<Self, WorkerError> {
+        Self::start_inner(path, catalog, clock, devices, capacity, None).await
+    }
+
+    pub async fn start_authenticated<C: Clock + Send + 'static>(
+        path: PathBuf,
+        catalog: DeviceCatalog,
+        clock: C,
+        devices: Vec<MockDevice>,
+        capacity: usize,
+        auth: Authenticator,
+    ) -> Result<Self, WorkerError> {
+        Self::start_inner(path, catalog, clock, devices, capacity, Some(auth)).await
+    }
+
+    async fn start_inner<C: Clock + Send + 'static>(
+        path: PathBuf,
+        catalog: DeviceCatalog,
+        clock: C,
+        devices: Vec<MockDevice>,
+        capacity: usize,
+        auth: Option<Authenticator>,
     ) -> Result<Self, WorkerError> {
         if !(1..=64).contains(&capacity) {
             return Err(WorkerError::Core(JournalError::Domain(
@@ -240,6 +270,7 @@ impl MockWorker {
         };
         let (ready, ready_rx) = oneshot::channel();
         let (finished, finished_rx) = oneshot::channel();
+        let thread_auth = auth.clone();
         let thread = std::thread::Builder::new()
             .name("dutkit-mock-worker".into())
             .spawn(move || {
@@ -253,7 +284,7 @@ impl MockWorker {
                             let stop = stopping.clone();
                             let outcome =
                                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                    run(state, receiver, stop)
+                                    run(state, receiver, stop, thread_auth)
                                 }));
                             stopping.store(true, Ordering::Release);
                             if let Ok(report) = outcome {
@@ -273,8 +304,20 @@ impl MockWorker {
         ready_rx.await.map_err(|_| WorkerError::OutcomeUnknown)??;
         Ok(Self {
             endpoint,
+            auth,
             finished: Some(finished_rx),
         })
+    }
+
+    pub fn authenticated_client(
+        &self,
+        credential: Credential,
+    ) -> Result<AuthenticatedClient, WorkerError> {
+        let auth = self
+            .auth
+            .as_ref()
+            .ok_or(WorkerError::Core(JournalError::Unavailable))?;
+        AuthenticatedClient::new(self.endpoint.clone(), auth.clone(), credential)
     }
 
     pub fn client(&self) -> MockClient {
@@ -308,6 +351,7 @@ fn run<C: Clock>(
     mut state: State<C>,
     mut receiver: mpsc::Receiver<Command>,
     stopping: Arc<AtomicBool>,
+    auth: Option<Authenticator>,
 ) -> WorkerReport {
     let mut processed_commands = 0u64;
     while let Some(command) = receiver.blocking_recv() {
@@ -316,6 +360,10 @@ fn run<C: Clock>(
         }
         processed_commands = processed_commands.saturating_add(1);
         match command {
+            Command::Authenticated(command) => match auth.as_ref() {
+                Some(auth) => command.run(&mut state, auth),
+                None => command.reject(WorkerError::Core(JournalError::Unavailable)),
+            },
             Command::List(ctx, kind, reply) => {
                 let _ = reply.send(state.core.list_devices(&ctx, kind).map_err(Into::into));
             }
@@ -351,6 +399,12 @@ fn run<C: Clock>(
             }
             Command::Blocked(group, reply) => {
                 let _ = reply.send(state.core.blocked_group(group.as_str()).map_err(Into::into));
+            }
+            Command::PrepareReconciliation(group, reply) => {
+                let _ = reply.send(state.prepare_reconciliation(&group));
+            }
+            Command::ConfirmReconciliation(plan, context, reply) => {
+                let _ = reply.send(state.confirm_reconciliation(plan, context));
             }
             Command::Stop => receiver.close(),
             #[cfg(test)]

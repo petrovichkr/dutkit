@@ -122,6 +122,27 @@ impl<C: Clock> State<C> {
             .attempts())
     }
 
+    pub(super) fn confirm_group_stopped(&mut self, members: &[Id]) -> Result<(), WorkerError> {
+        for member in members {
+            let entry = self
+                .entries
+                .get(member.as_str())
+                .ok_or(JournalError::Domain(ErrorCode::DeviceOffline))?;
+            if entry.fault.is_some() {
+                return Err(JournalError::Domain(ErrorCode::OutcomeUnknown).into());
+            }
+            if !matches!(entry.observation()?, ObservationState::Ready { .. }) {
+                return Err(JournalError::Domain(ErrorCode::DeviceOffline).into());
+            }
+            if let Some(adapter) = &entry.adapter {
+                adapter
+                    .confirm_stopped(&entry.identity)
+                    .map_err(JournalError::from)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_identity(&mut self, device_id: &Id, identity: String) -> Result<(), WorkerError> {
         DeviceIdentity::try_from(identity.clone()).map_err(JournalError::from)?;
         let entry = self

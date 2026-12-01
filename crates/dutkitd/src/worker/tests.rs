@@ -76,6 +76,109 @@ fn pause(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn queued_authenticated_reads_revalidate_revocation_and_role_generation_before_core() {
+    use crate::auth::CredentialAuthority;
+    for downgrade in [false, true] {
+        let (_dir, path) = database();
+        let authority = CredentialAuthority::new();
+        let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+        let worker = MockWorker::start_authenticated(
+            path.clone(),
+            catalog(),
+            TestClock::default(),
+            fixtures(),
+            8,
+            authority.authenticator(),
+        )
+        .await
+        .unwrap();
+        let lease = lease(&worker).await;
+        let client = worker.authenticated_client(credential.clone()).unwrap();
+        let (hook, entered, resume) = pause(Stage::Read);
+        worker.control().install_hook(hook).await.unwrap();
+        // A trusted-local turn occupies the worker without holding auth's lock,
+        // allowing a deterministic mutation while the authenticated turn queues.
+        let first = worker
+            .client()
+            .submit_read(context(), request(lease.clone()))
+            .unwrap();
+        assert_eq!(entered.await.unwrap(), 1);
+        let queued = client
+            .submit_read(id("queued"), request(lease.clone()))
+            .unwrap();
+        if downgrade {
+            authority.change_role(&credential, Role::Observer).unwrap();
+        } else {
+            authority.revoke(&credential).unwrap();
+        }
+        resume.send(()).unwrap();
+        first.receive().await.unwrap();
+        assert_eq!(
+            queued.receive().await,
+            Err(WorkerError::Core(JournalError::Domain(
+                ErrorCode::Unauthorized
+            )))
+        );
+        if downgrade {
+            assert_eq!(
+                client.read(id("fresh-observer"), request(lease)).await,
+                Err(WorkerError::Core(JournalError::Domain(
+                    ErrorCode::Forbidden
+                )))
+            );
+        }
+        assert_eq!(
+            worker.shutdown().await.unwrap().read_attempts["bench-uart-01"],
+            1
+        );
+        let db = rusqlite::Connection::open(path).unwrap();
+        let jobs: u64 = db
+            .query_row("SELECT count(*) FROM jobs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            jobs, 1,
+            "rejected auth must not create even a queued core job"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn authenticated_admission_never_blocks_executor_on_running_auth_turn() {
+    use crate::auth::CredentialAuthority;
+    let (_dir, path) = database();
+    let authority = CredentialAuthority::new();
+    let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+    let worker = MockWorker::start_authenticated(
+        path,
+        catalog(),
+        TestClock::default(),
+        fixtures(),
+        8,
+        authority.authenticator(),
+    )
+    .await
+    .unwrap();
+    let lease = lease(&worker).await;
+    let client = worker.authenticated_client(credential).unwrap();
+    let (hook, entered, resume) = pause(Stage::Read);
+    worker.control().install_hook(hook).await.unwrap();
+    let first = client
+        .submit_read(id("first"), request(lease.clone()))
+        .unwrap();
+    assert_eq!(entered.await.unwrap(), 1);
+    assert!(matches!(
+        client.submit_read(id("second"), request(lease)),
+        Err(WorkerError::Core(JournalError::Unavailable))
+    ));
+    resume.send(()).unwrap();
+    first.receive().await.unwrap();
+    assert_eq!(
+        worker.shutdown().await.unwrap().read_attempts["bench-uart-01"],
+        1
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn full_mailbox_rejects_without_dispatch_and_shutdown_drains_admitted_reads() {
     let (_dir, path) = database();
     let worker = MockWorker::start(path, catalog(), TestClock::default(), fixtures(), 1)

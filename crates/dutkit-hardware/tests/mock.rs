@@ -36,3 +36,35 @@ fn mock_faults_never_retry_and_identity_is_checked() {
     );
     assert_eq!(adapter.read("identity-b", 1), Ok(vec![1]));
 }
+
+#[test]
+fn local_stop_confirmation_inspects_fault_and_identity_without_io() {
+    let mut adapter = MockAdapter::new("identity-a", vec![1]);
+    assert_eq!(adapter.confirm_stopped("identity-a"), Ok(()));
+    for fault in [
+        MockFault::Offline,
+        MockFault::Timeout,
+        MockFault::OutcomeUnknown,
+    ] {
+        adapter.set_fault(Some(fault));
+        assert_eq!(
+            adapter.confirm_stopped("identity-a"),
+            Err(ErrorCode::OutcomeUnknown)
+        );
+        // A safe return from a faulted read does not implicitly clear the fault.
+        assert!(adapter.read("identity-a", 1).is_err());
+        let attempts = adapter.attempts();
+        assert_eq!(
+            adapter.confirm_stopped("identity-a"),
+            Err(ErrorCode::OutcomeUnknown)
+        );
+        assert_eq!(adapter.attempts(), attempts);
+    }
+    adapter.set_fault(None);
+    assert_eq!(
+        adapter.confirm_stopped("identity-b"),
+        Err(ErrorCode::IdentityChanged)
+    );
+    assert_eq!(adapter.confirm_stopped("identity-a"), Ok(()));
+    assert_eq!(adapter.attempts(), 3);
+}

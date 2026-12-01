@@ -48,6 +48,21 @@ impl MockAdapter {
     pub fn identity(&self) -> &str {
         &self.identity
     }
+
+    /// Trusted local mock-only quiescence inspection, never a remote assertion.
+    /// Every read is synchronous and this mock owns no detached work or cleanup.
+    /// The serialized owner must inspect all group members in the same turn.
+    /// Any injected fault (including a timeout) prevents confirmation until
+    /// trusted local control explicitly clears it. Does not read or retry I/O.
+    pub fn confirm_stopped(&self, expected_identity: &str) -> Result<(), ErrorCode> {
+        if self.fault.is_some() {
+            return Err(ErrorCode::OutcomeUnknown);
+        }
+        if expected_identity != self.identity {
+            return Err(ErrorCode::IdentityChanged);
+        }
+        Ok(())
+    }
 }
 
 impl Adapter for MockAdapter {

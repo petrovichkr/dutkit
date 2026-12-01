@@ -4,7 +4,11 @@
 //! Keep this connection on the daemon's future blocking worker; never in the CLI.
 
 pub(crate) mod leases;
+mod reconciliation;
 mod types;
+pub use reconciliation::{
+    LocalOperatorConfirmation, MockStopEvidence, MockStopOutcome, ReconciliationPlan,
+};
 pub use types::{
     AuditAction, AuditEvent, BlockReason, BlockRecord, Completion, JobRecord, JobState,
     JournalContext, JournalError,
@@ -30,6 +34,7 @@ pub struct SafetyJournal {
     connection: Connection,
     catalog: DeviceCatalog,
     epoch: u64,
+    reconciliation_scope: std::sync::Arc<()>,
 }
 
 impl SafetyJournal {
@@ -152,6 +157,7 @@ impl SafetyJournal {
             connection,
             catalog,
             epoch: epoch as u64,
+            reconciliation_scope: std::sync::Arc::new(()),
         })
     }
 
