@@ -14,12 +14,12 @@ use crate::{
     policy::{Action, authorize},
     resources::{DeviceCatalog, DeviceObservation, ObservationState},
 };
-use dutkit_protocol::{AcquireRequest, ErrorCode, Id, TtlSeconds};
+use dutkit_protocol::{AcquireRequest, ErrorCode, Id, ReadLimit, TtlSeconds};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{collections::BTreeMap, path::Path, time::Instant};
 
-/// Single-owner serialized core. Does NOT own or dispatch an adapter yet.
-/// Future dispatch must stay under the same worker/group serialization as start.
+/// Single-owner serialized core; owns no hardware adapter. Trusted synchronous
+/// read callbacks run under its exclusive borrow through dispatch_read.
 pub struct GatewayCore<C: Clock> {
     journal: SafetyJournal,
     observations: BTreeMap<String, DeviceObservation>,
@@ -297,6 +297,32 @@ impl<C: Clock> GatewayCore<C> {
         self.outcome(result)
     }
 
+    /// Validate logical identity, role/capability and configured request bounds
+    /// before touching a backend. This is not a lease check or an I/O permit.
+    pub fn validate_read_request(
+        &self,
+        context: &AccessContext,
+        device_id: &str,
+        limit: ReadLimit,
+    ) -> Result<(), JournalError> {
+        self.check_health()?;
+        let definition = self.journal.catalog.device(device_id)?;
+        authorize(
+            context.role,
+            Action::ReadLogs,
+            definition.kind(),
+            definition.capabilities(),
+        )?;
+        match definition.configuration() {
+            crate::config::DeviceConfig::Uart { max_read_bytes, .. }
+                if limit.get() <= u64::from(*max_read_bytes) =>
+            {
+                Ok(())
+            }
+            _ => Err(ErrorCode::InvalidArgument.into()),
+        }
+    }
+
     /// Authorize and reserve a bounded read's journal entry. No UART I/O, ring
     /// buffer, public job creation or test-exchange contract is implemented here.
     pub fn queue_read(
@@ -340,9 +366,9 @@ impl<C: Clock> GatewayCore<C> {
         self.outcome(result)
     }
 
-    /// Revalidate at durable start. NOT a transferable I/O permit: the future
-    /// adapter start must occur in the same serialized worker turn, without an
-    /// intervening release/hotplug. There is deliberately no adapter call yet.
+    /// Durable preparation only, NOT a transferable I/O permit. Use dispatch_read
+    /// in the same worker turn for a fresh lease/identity/TTL check and callback.
+    /// No adapter call occurs in this method.
     pub fn start_read(&mut self, context: &AccessContext, job_id: &Id) -> Result<(), JournalError> {
         let now = self.now()?;
         let started = Instant::now();
@@ -388,6 +414,62 @@ impl<C: Clock> GatewayCore<C> {
             commit_domain(tx, operation)
         })();
         self.outcome(result)
+    }
+
+    /// Execute a trusted synchronous adapter read under this serialized core
+    /// borrow. Revalidate after durable start and sample TTL again AFTER the
+    /// validation commit, immediately before the callback. Never give this Rust
+    /// callback to a remote caller or use it to start detached/background work.
+    /// The daemon must durably settle the result, even if its client disconnects.
+    pub fn dispatch_read(
+        &mut self,
+        context: &AccessContext,
+        job_id: &Id,
+        read: impl FnOnce() -> Result<Vec<u8>, ErrorCode>,
+    ) -> Result<Result<Vec<u8>, ErrorCode>, JournalError> {
+        let now = self.now()?;
+        let started = Instant::now();
+        let result = (|| {
+            let tx = self
+                .journal
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let checks = LeaseChecks {
+                catalog: &self.journal.catalog,
+                observations: &self.observations,
+                epoch: self.journal.epoch,
+                now,
+                started,
+            };
+            let operation = (|| {
+                let job = owned_job(&tx, &context.journal, job_id.as_str())?;
+                require_state(&job, JobState::Running)?;
+                let lease: String = tx
+                    .query_row(
+                        "SELECT lease_id FROM lease_jobs WHERE job_id = ?1",
+                        [job_id.as_str()],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .ok_or(ErrorCode::Forbidden)?;
+                let lease = Id::try_from(lease).map_err(|_| JournalError::Unavailable)?;
+                Ok(checks
+                    .validate(
+                        &tx,
+                        context,
+                        &lease,
+                        Some(job.device_id.as_str()),
+                        Action::ReadLogs,
+                    )?
+                    .deadline_ns)
+            })();
+            commit_domain(tx, operation)
+        })();
+        let deadline = self.outcome(result)?;
+        if self.now()? >= deadline {
+            return Err(ErrorCode::LeaseExpired.into());
+        }
+        Ok(read())
     }
 
     /// Trusted adapter callback only. Completion may arrive after expiry/release;

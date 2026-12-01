@@ -2,8 +2,8 @@
 
 ## Start here
 
-This repository has stage-A foundations and partial B1 journal/group leases,
-but no working service yet. Actual adapter dispatch and transports are not implemented.
+This repository has stage-A foundations and partial B1 journal/group leases with
+an internal mock-only worker. No network service, real hardware or reconciliation yet.
 The product is DutKit; binaries are `dutkit` (CLI) and `dutkitd` (daemon), currently
 explicit failure stubs. Do not treat examples as implemented features.
 Publication is deferred until the PoC is complete. Do not create the GitHub
@@ -15,7 +15,7 @@ repository or push while the project is in this pre-PoC phase.
    `doc/dutkit-spec.md`. Requirements live in the specification;
    `doc/adr/` contains proposals unless explicitly accepted.
 3. Use `.agents/README.md` to load only the workflow needed for the task.
-   For current progress, read `.agents/handoffs/0005-group-leases.md`;
+   For current progress, read `.agents/handoffs/0006-mock-worker.md`;
    `.agents/handoffs/0001-implementation-start.md` records the original bootstrap.
 4. Define observable acceptance criteria, implement a bounded slice, and verify
    it. Ask about decisions that change public contracts; continue independent work.
@@ -29,6 +29,8 @@ repository or push while the project is in this pre-PoC phase.
   `dutkit`: CLI/client/lifecycle.
 - HTTP and MCP call the same core. Only the daemon owns runtime SQLite and
   hardware adapters. CLI must not bypass policy by opening devices or the DB.
+- Future transport handlers receive only the worker client surface. Never expose
+  MockControl, Completion callbacks or test hooks through HTTP/MCP.
 - Derive the principal from authentication, never a request's owner field.
   Lease/job IDs are identifiers, not credentials. Reject unknown input fields.
 - Serialize conflicting operations across all interfaces of a physical board.

@@ -6,9 +6,9 @@
 Продолжение A: явные группы конфигурации, immutable catalog и process-local
 наблюдения identity/availability/generation; это ещё не leases/registry/recovery B1.
 Начат B1: SQLite safety journal/jobs/audit, сохраняемые recovery-блокировки,
-group leases/TTL, snapshots и policy/lease checks до durable start. Actual adapter
-I/O и локальное reconciliation впереди. См. [срез B1](stage-b1.md) и
-[групповые leases](group-leases.md).
+group leases/TTL, snapshots и policy/lease checks, serialized mock worker/read.
+HTTP/MCP/CLI, реальное оборудование и локальное reconciliation впереди.
+См. [срез B1](stage-b1.md), [leases](group-leases.md), [worker](mock-worker.md).
 
 ## Решения до этапа A
 

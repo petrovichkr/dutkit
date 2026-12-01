@@ -4,6 +4,10 @@ Status: in progress
 Date: 2026-12-01
 Base commit: 31e04a5
 
+Historical handoff. On the next owner request this slice was committed locally
+as 92867c8. Continue from [handoff 0006](0006-mock-worker.md); statements below
+describe the prior session, not the current checkout.
+
 ## Scope and acceptance
 
 Owner requested commit + continuation. Committed the previously verified safety

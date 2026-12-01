@@ -1,0 +1,337 @@
+use super::{FixtureRead, FixtureReadRequest, MockDevice, WorkerError, WorkerReport};
+use dutkit_core::{
+    clock::Clock,
+    config::DeviceConfig,
+    gateway::{AccessContext, GatewayCore},
+    resources::{DeviceCatalog, DeviceIdentity, ObservationState},
+    storage::{Completion, JobState, JournalError},
+};
+use dutkit_hardware::{Adapter, MockAdapter, MockFault};
+use dutkit_protocol::{ErrorCode, Id};
+use std::{collections::BTreeMap, path::PathBuf};
+
+pub(super) struct Entry {
+    identity: String,
+    observed_identity: String,
+    adapter: Option<MockAdapter>,
+    fault: Option<MockFault>,
+    fixture_len: usize,
+}
+
+impl Entry {
+    fn observation(&self) -> Result<ObservationState, WorkerError> {
+        let actual = self
+            .adapter
+            .as_ref()
+            .map(MockAdapter::identity)
+            .unwrap_or(&self.observed_identity);
+        if self.fault == Some(MockFault::Offline) {
+            return Ok(ObservationState::Offline);
+        }
+        if actual != self.identity {
+            return Ok(ObservationState::Faulted);
+        }
+        Ok(ObservationState::Ready {
+            identity: DeviceIdentity::try_from(actual.to_owned()).map_err(JournalError::from)?,
+        })
+    }
+
+    fn attempts(&self) -> u64 {
+        self.adapter
+            .as_ref()
+            .map(MockAdapter::attempts)
+            .unwrap_or(0)
+    }
+}
+
+pub(super) fn validate_devices(
+    catalog: &DeviceCatalog,
+    devices: Vec<MockDevice>,
+) -> Result<BTreeMap<String, Entry>, WorkerError> {
+    let mut entries = BTreeMap::new();
+    for device in devices {
+        let definition = catalog
+            .device(device.device_id.as_str())
+            .map_err(JournalError::from)?;
+        DeviceIdentity::try_from(device.identity.clone()).map_err(JournalError::from)?;
+        let max_read = match definition.configuration() {
+            DeviceConfig::Uart { max_read_bytes, .. } => Some(*max_read_bytes),
+            _ => None,
+        };
+        if entries.contains_key(device.device_id.as_str())
+            || device.fixture.len() > 1_048_576
+            || (max_read.is_none() && !device.fixture.is_empty())
+        {
+            return Err(WorkerError::Core(JournalError::Domain(
+                ErrorCode::InvalidArgument,
+            )));
+        }
+        let fixture_len = device.fixture.len();
+        let adapter = max_read.map(|_| MockAdapter::new(device.identity.clone(), device.fixture));
+        entries.insert(
+            device.device_id.as_str().to_owned(),
+            Entry {
+                observed_identity: device.identity.clone(),
+                identity: device.identity,
+                adapter,
+                fault: None,
+                fixture_len,
+            },
+        );
+    }
+    Ok(entries)
+}
+
+pub(super) struct State<C: Clock> {
+    pub core: GatewayCore<C>,
+    entries: BTreeMap<String, Entry>,
+    #[cfg(test)]
+    pub hook: Option<TestHook>,
+}
+
+impl<C: Clock> State<C> {
+    pub fn open(
+        path: PathBuf,
+        catalog: DeviceCatalog,
+        clock: C,
+        entries: BTreeMap<String, Entry>,
+    ) -> Result<Self, WorkerError> {
+        let core = GatewayCore::open(&path, catalog, clock)?;
+        let mut state = Self {
+            core,
+            entries,
+            #[cfg(test)]
+            hook: None,
+        };
+        state.refresh()?;
+        Ok(state)
+    }
+
+    fn refresh(&mut self) -> Result<(), WorkerError> {
+        for (id, entry) in &self.entries {
+            self.core.observe(id, entry.observation()?)?;
+        }
+        Ok(())
+    }
+
+    pub fn attempts(&self, device_id: &Id) -> Result<u64, WorkerError> {
+        Ok(self
+            .entries
+            .get(device_id.as_str())
+            .ok_or(JournalError::Domain(ErrorCode::NotFound))?
+            .attempts())
+    }
+
+    pub fn set_identity(&mut self, device_id: &Id, identity: String) -> Result<(), WorkerError> {
+        DeviceIdentity::try_from(identity.clone()).map_err(JournalError::from)?;
+        let entry = self
+            .entries
+            .get_mut(device_id.as_str())
+            .ok_or(JournalError::Domain(ErrorCode::NotFound))?;
+        entry.identity = identity.clone();
+        entry.observed_identity = identity.clone();
+        if let Some(adapter) = &mut entry.adapter {
+            adapter.set_identity(identity);
+        }
+        self.refresh()
+    }
+
+    pub fn set_fault(
+        &mut self,
+        device_id: &Id,
+        fault: Option<MockFault>,
+    ) -> Result<(), WorkerError> {
+        let entry = self
+            .entries
+            .get_mut(device_id.as_str())
+            .ok_or(JournalError::Domain(ErrorCode::NotFound))?;
+        entry.fault = fault;
+        if let Some(adapter) = &mut entry.adapter {
+            adapter.set_fault(fault);
+        }
+        self.refresh()
+    }
+
+    fn settle_not_dispatched(
+        &mut self,
+        context: &AccessContext,
+        job_id: &Id,
+        error: JournalError,
+    ) -> WorkerError {
+        // Only a known pre-dispatch domain rejection permits safe settlement.
+        // A storage/clock error poisons core; preserve its unfinished evidence.
+        if matches!(error, JournalError::Domain(_)) {
+            let result = match self.core.job(context, job_id) {
+                Ok(job) if job.state == JobState::Queued => self.core.cancel_read(context, job_id),
+                Ok(job) if job.state == JobState::Running => {
+                    self.core
+                        .complete_read(context, job_id, Completion::SafeFailure)
+                }
+                Ok(_) | Err(JournalError::Domain(_)) => Ok(()),
+                Err(_) => return WorkerError::OutcomeUnknown,
+            };
+            if result.is_err() {
+                return WorkerError::OutcomeUnknown;
+            }
+        }
+        WorkerError::Core(error)
+    }
+
+    pub fn read(
+        &mut self,
+        context: &AccessContext,
+        request: FixtureReadRequest,
+    ) -> Result<FixtureRead, WorkerError> {
+        self.core
+            .validate_read_request(context, request.device_id.as_str(), request.limit)?;
+        let limit = request.limit.get() as u16; // ReadLimit is validated 1..=8192.
+        if !self.entries.contains_key(request.device_id.as_str()) {
+            return Err(WorkerError::Core(JournalError::Domain(
+                ErrorCode::DeviceOffline,
+            )));
+        }
+        self.refresh()?;
+        let job = self
+            .core
+            .queue_read(context, request.device_id.as_str(), &request.lease_id)?;
+        #[cfg(test)]
+        self.at(Stage::Queued);
+        if let Err(error) = self.core.start_read(context, &job.id) {
+            return Err(self.settle_not_dispatched(context, &job.id, error));
+        }
+        #[cfg(test)]
+        self.at(Stage::Started);
+        // Inspect all explicit mock observations again. No command, await or
+        // release/hotplug handler can interleave through the following dispatch.
+        self.refresh()?;
+        let entry = self
+            .entries
+            .get_mut(request.device_id.as_str())
+            .ok_or(JournalError::Domain(ErrorCode::DeviceOffline))?;
+        let adapter = entry
+            .adapter
+            .as_mut()
+            .ok_or(JournalError::Domain(ErrorCode::Forbidden))?;
+        let fixture_len = entry.fixture_len;
+        let outcome = self
+            .core
+            .dispatch_read(context, &job.id, || adapter.read(&entry.identity, limit));
+        let mut outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => return Err(self.settle_not_dispatched(context, &job.id, error)),
+        };
+        #[cfg(test)]
+        self.at(Stage::Read);
+        if matches!(&outcome, Ok(bytes) if bytes.len() > usize::from(limit)) {
+            outcome = Err(ErrorCode::OutcomeUnknown);
+        }
+        let completion = match &outcome {
+            Ok(_) => Completion::SafeSuccess,
+            Err(ErrorCode::OutcomeUnknown | ErrorCode::IdentityChanged) => Completion::Uncertain,
+            // This classification is valid ONLY for this immediate, in-memory
+            // mock, which has no detached or pending I/O after returning.
+            Err(_) => Completion::SafeFailure,
+        };
+        self.core
+            .complete_read(context, &job.id, completion)
+            .map_err(|_| WorkerError::OutcomeUnknown)?;
+        let job = self
+            .core
+            .job(context, &job.id)
+            .map_err(|_| WorkerError::OutcomeUnknown)?;
+        #[cfg(test)]
+        self.at(Stage::Committed);
+        match outcome {
+            Ok(bytes) => Ok(FixtureRead {
+                truncated: fixture_len > bytes.len(),
+                bytes,
+                job,
+            }),
+            Err(code) => Err(WorkerError::ReadFailed {
+                job_id: job.id,
+                code,
+            }),
+        }
+    }
+
+    pub fn report(&self, processed_commands: u64) -> WorkerReport {
+        WorkerReport {
+            processed_commands,
+            read_attempts: self
+                .entries
+                .iter()
+                .map(|(id, entry)| (id.clone(), entry.attempts()))
+                .collect(),
+        }
+    }
+
+    #[cfg(test)]
+    fn at(&mut self, stage: Stage) {
+        if self.hook.as_ref().is_some_and(|hook| hook.stage() == stage) {
+            let attempts = self
+                .entries
+                .values()
+                .fold(0u64, |sum, entry| sum.saturating_add(entry.attempts()));
+            match self.hook.take().expect("test hook exists") {
+                TestHook::Pause {
+                    entered, resume, ..
+                } => {
+                    let _ = entered.send(attempts);
+                    resume.recv().expect("test hook resumed");
+                }
+                TestHook::Crash { entered, .. } => {
+                    let _ = entered.send(attempts);
+                    panic!("simulated mock worker loss");
+                }
+                TestHook::IdentityDrift {
+                    device, identity, ..
+                } => {
+                    self.entries
+                        .get_mut(device.as_str())
+                        .expect("test fixture exists")
+                        .adapter
+                        .as_mut()
+                        .expect("test UART fixture")
+                        .set_identity(identity);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
+    Queued,
+    Started,
+    Read,
+    Committed,
+}
+
+#[cfg(test)]
+pub(super) enum TestHook {
+    Pause {
+        stage: Stage,
+        entered: tokio::sync::oneshot::Sender<u64>,
+        resume: std::sync::mpsc::Receiver<()>,
+    },
+    Crash {
+        stage: Stage,
+        entered: tokio::sync::oneshot::Sender<u64>,
+    },
+    IdentityDrift {
+        stage: Stage,
+        device: Id,
+        identity: String,
+    },
+}
+#[cfg(test)]
+impl TestHook {
+    fn stage(&self) -> Stage {
+        match self {
+            Self::Pause { stage, .. }
+            | Self::Crash { stage, .. }
+            | Self::IdentityDrift { stage, .. } => *stage,
+        }
+    }
+}

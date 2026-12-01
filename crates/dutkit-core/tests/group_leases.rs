@@ -857,3 +857,95 @@ fn schema_one_is_rejected_without_automatic_migration_or_data_loss() {
     ));
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn dispatch_checks_ttl_again_after_validation_commit_before_calling_adapter() {
+    struct CommitLatencyClock {
+        calls: Arc<AtomicU64>,
+        expire_at: Arc<AtomicU64>,
+    }
+    impl Clock for CommitLatencyClock {
+        fn elapsed(&self) -> Duration {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if call >= self.expire_at.load(Ordering::SeqCst) {
+                Duration::from_secs(15)
+            } else {
+                Duration::ZERO
+            }
+        }
+    }
+    let (_dir, path) = database();
+    let calls = Arc::new(AtomicU64::new(0));
+    let expire_at = Arc::new(AtomicU64::new(u64::MAX));
+    let mut core = GatewayCore::open(
+        &path,
+        catalog(),
+        CommitLatencyClock {
+            calls: calls.clone(),
+            expire_at: expire_at.clone(),
+        },
+    )
+    .unwrap();
+    for (device, identity) in [
+        ("bench-uart-01", "mock-uart"),
+        ("bench-probe-01", "mock-probe"),
+    ] {
+        core.observe(device, ready(identity)).unwrap();
+    }
+    let lease = core
+        .acquire(&alice(), &acquire("bench-uart-01", 15))
+        .unwrap();
+    let job = core
+        .queue_read(&alice(), "bench-uart-01", &lease.lease_id)
+        .unwrap();
+    core.start_read(&alice(), &job.id).unwrap();
+    // First sample in dispatch is valid; the sample after its commit reaches TTL.
+    expire_at.store(calls.load(Ordering::SeqCst) + 1, Ordering::SeqCst);
+    let mut attempted = false;
+    assert_eq!(
+        core.dispatch_read(&alice(), &job.id, || {
+            attempted = true;
+            Ok(vec![1])
+        }),
+        Err(JournalError::Domain(ErrorCode::LeaseExpired))
+    );
+    assert!(!attempted);
+    // The trusted worker knows dispatch did not occur and can safely settle it.
+    core.complete_read(&alice(), &job.id, Completion::SafeFailure)
+        .unwrap();
+}
+
+#[test]
+fn dispatch_callback_rechecks_owner_and_current_role_before_io() {
+    let (_dir, path) = database();
+    let mut core = open(&path, TestClock::default());
+    let lease = core
+        .acquire(&alice(), &acquire("bench-uart-01", 60))
+        .unwrap();
+    let job = core
+        .queue_read(&alice(), "bench-uart-01", &lease.lease_id)
+        .unwrap();
+    core.start_read(&alice(), &job.id).unwrap();
+    let mut attempts = 0;
+    for context in [ctx("bob", Role::Tester), ctx("alice", Role::Observer)] {
+        assert_eq!(
+            core.dispatch_read(&context, &job.id, || {
+                attempts += 1;
+                Ok(vec![0, 255])
+            }),
+            Err(JournalError::Domain(ErrorCode::Forbidden))
+        );
+    }
+    assert_eq!(attempts, 0);
+    assert_eq!(
+        core.dispatch_read(&alice(), &job.id, || {
+            attempts += 1;
+            Ok(vec![0, 255])
+        })
+        .unwrap(),
+        Ok(vec![0, 255])
+    );
+    assert_eq!(attempts, 1);
+    core.complete_read(&alice(), &job.id, Completion::SafeSuccess)
+        .unwrap();
+}

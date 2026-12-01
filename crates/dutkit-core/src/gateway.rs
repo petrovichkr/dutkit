@@ -1,4 +1,5 @@
-//! Serialized, daemon-owned policy/lease/journal boundary. No transport or I/O.
+//! Serialized policy/lease/journal/dispatch boundary. Hardware ownership stays
+//! in the daemon; only trusted synchronous read callbacks may enter this core.
 pub use crate::storage::leases::{
     AccessContext, GatewayCore, LeaseAuditAction, LeaseAuditEvent, LeaseGrant, LeaseMember,
     LeaseState,

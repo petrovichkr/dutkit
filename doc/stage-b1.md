@@ -63,10 +63,10 @@ cargo build --workspace --release --locked
 ## Ограничения / следующий срез
 
 - Leases/TTL, membership/capability/observation snapshots и policy → lease →
-  durable start реализованы в [следующем срезе](group-leases.md). Actual adapter
-  dispatch, безопасный stop и runtime timeout пока не реализованы.
+  durable start реализованы в [lease-срезе](group-leases.md); bounded mock-read
+  подключён через [worker](mock-worker.md). Real hardware dispatch/stop и runtime timeout не реализованы.
 - Нет operator socket/peer authentication/reconciliation/unlock, HTTP/MCP или CLI
-  команд; оба бинарника всё ещё явные failure stubs. Журнал не подключён к mock I/O.
+  команд; оба бинарника всё ещё явные failure stubs. Mock I/O работает только через library runtime/tests.
 - Нет публичного создания UART test jobs, deduplication semantics после потери
   ответа или автоматических retries. Это не согласовано одним storage-контрактом.
 - Audit пока только для успешных durable transitions и recovery: нет полного
@@ -77,6 +77,6 @@ cargo build --workspace --release --locked
   filesystem checks, актуальность/security audit dependencies — отдельные задачи.
 - ARM, CI, real MCP client, SSH/hardware не проверены; coverage не измерен.
 
-Следующий шаг: сохранить проверенную сериализацию validation/start при
-подключении blocking worker и mock I/O, затем реализовать согласованное локальное
-reconciliation. Expiry/release не должны обходить reservation или recovery block.
+Следующий шаг: согласованное локальное reconciliation и решения authentication /
+MCP client compatibility перед транспортами. Worker/mock-read уже реализован;
+expiry/release не обходят reservation или recovery block в проверенном срезе.

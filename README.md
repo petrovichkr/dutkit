@@ -10,7 +10,9 @@ configuration/DTO validation, explicit resource groups, device definitions/obser
 policy, clocks, and a deterministic mock adapter. A daemon-owned SQLite safety
 journal persists job transitions, audit metadata and fail-closed recovery blocks;
 group leases with TTL/snapshots and current-role checks now share that journal.
-Actual adapter execution and transport endpoints are not wired yet.
+A dedicated mock-only worker now executes bounded fixture reads with async handles,
+post-commit TTL checks and durable settlement before replies. No real device I/O
+or transport endpoints are wired yet.
 The CLI and daemon are failure stubs, not a running service. Release binaries
 and verified hardware support are not available. The planned repository is `petrovichkr/dutkit`.
 Publication is deferred until the PoC.
@@ -48,6 +50,7 @@ See the [documentation map](doc/README.md) for their status and authority.
 - [Agreed PoC scope](doc/poc.md) and [stage-A foundation](doc/stage-a.md).
 - [First B1 storage slice](doc/stage-b1.md) — guarantees and remaining boundaries.
 - [Group leases/core boundary](doc/group-leases.md) — TTL, ownership and recovery tests.
+- [Serialized mock worker](doc/mock-worker.md) — bounded dispatch, shutdown and worker-loss behavior.
 - [Roadmap](doc/roadmap.md) — implementation stages and acceptance criteria.
 - [Contributing](CONTRIBUTING.md).
 
@@ -63,7 +66,7 @@ architectural experience; compatibility with labgrid is not claimed.
 ## Development and agent workflow
 
 Start with [AGENTS.md](AGENTS.md) and the [agent workflow guide](.agents/README.md).
-The [current handoff](.agents/handoffs/0005-group-leases.md) captures progress,
+The [current handoff](.agents/handoffs/0006-mock-worker.md) captures progress,
 open questions, verification evidence and the next slice.
 Build the foundation with `cargo build --workspace --locked` (Rust 1.88.0).
 The workspace boundaries follow §4 of the specification.

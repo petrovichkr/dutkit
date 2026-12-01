@@ -18,6 +18,7 @@ serde_json = "=1.0.154"
 serde_yaml_ng = "=0.10.0"
 rusqlite = { version = "=0.37.0", features = ["bundled"] }
 tempfile = "=3.27.0"
+tokio = { version = "=1.54.1", features = ["sync"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

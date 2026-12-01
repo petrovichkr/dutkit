@@ -43,6 +43,11 @@ impl MockAdapter {
     pub fn attempts(&self) -> u64 {
         self.attempts
     }
+
+    /// Local observation only; do not expose physical identities through logs.
+    pub fn identity(&self) -> &str {
+        &self.identity
+    }
 }
 
 impl Adapter for MockAdapter {

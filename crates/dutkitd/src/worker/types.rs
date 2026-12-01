@@ -1,0 +1,90 @@
+use dutkit_core::storage::{JobRecord, JournalError};
+use dutkit_protocol::{ErrorCode, Id, ReadLimit};
+use std::{collections::BTreeMap, fmt};
+
+/// Internal fixed mock-fixture request, not the public UART cursor/log contract.
+#[derive(Debug, Clone)]
+pub struct FixtureReadRequest {
+    pub device_id: Id,
+    pub lease_id: Id,
+    pub limit: ReadLimit,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct FixtureRead {
+    pub job: JobRecord,
+    pub bytes: Vec<u8>,
+    pub truncated: bool,
+}
+
+impl FixtureRead {
+    pub fn is_untrusted(&self) -> bool {
+        true
+    }
+}
+
+impl fmt::Debug for FixtureRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UntrustedFixtureRead")
+            .field("job", &self.job)
+            .field("byte_count", &self.bytes.len())
+            .field("truncated", &self.truncated)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerError {
+    Core(JournalError),
+    Closed,
+    /// An admitted command lost its worker/reply; never automatically replay it.
+    OutcomeUnknown,
+    ReadFailed {
+        job_id: Id,
+        code: ErrorCode,
+    },
+}
+
+impl From<JournalError> for WorkerError {
+    fn from(error: JournalError) -> Self {
+        Self::Core(error)
+    }
+}
+
+impl fmt::Display for WorkerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Core(error) => error.fmt(f),
+            Self::Closed => f.write_str("worker closed; command was not admitted"),
+            Self::OutcomeUnknown => {
+                f.write_str("worker outcome unknown; do not replay the command")
+            }
+            Self::ReadFailed { code, .. } => code.fmt(f),
+        }
+    }
+}
+impl std::error::Error for WorkerError {}
+
+/// Explicit local startup fixture. Never inferred from /dev selectors or client
+/// input. There is no real hardware backend in this worker.
+pub struct MockDevice {
+    pub(super) device_id: Id,
+    pub(super) identity: String,
+    pub(super) fixture: Vec<u8>,
+}
+
+impl MockDevice {
+    pub fn new(device_id: Id, identity: String, fixture: Vec<u8>) -> Self {
+        Self {
+            device_id,
+            identity,
+            fixture,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct WorkerReport {
+    pub processed_commands: u64,
+    pub read_attempts: BTreeMap<String, u64>,
+}

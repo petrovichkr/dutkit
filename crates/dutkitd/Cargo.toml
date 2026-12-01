@@ -9,6 +9,13 @@ publish.workspace = true
 [dependencies]
 dutkit-core.workspace = true
 dutkit-hardware.workspace = true
+dutkit-protocol.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+rusqlite.workspace = true
 
 [lints]
 workspace = true

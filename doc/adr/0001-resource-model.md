@@ -60,7 +60,8 @@
 `dutkit-core::resources`; групповые lease, snapshots и recovery этим не реализованы.
 Позднее добавлен [lease-срез](../group-leases.md): групповые acquire/renew/release,
 snapshot membership/capabilities/observations/epoch, invalidation и durable-start
-проверки. Сериализация actual adapter dispatch и локальное reconciliation впереди;
+проверки. Serialized mock dispatch реализован в [worker-срезе](../mock-worker.md);
+реальные адаптеры и локальное reconciliation впереди;
 это не приёмка всего ADR в работающем сервисе.
 
 Аренда может блокировать больше интерфейсов, чем использует конкретный клиент.

@@ -1,8 +1,9 @@
 # B1: групповые leases и граница core
 
 `dutkit-core::gateway::GatewayCore<C: Clock>` связывает policy, наблюдения и
-SQLite-журнал. Это **не запущенный сервис**: authentication, transports, worker
-и adapter I/O ещё не подключены. Полный B1 и PoC не приняты.
+SQLite-журнал. Это **не запущенный сервис**: authentication и transports ещё
+не подключены. Worker/mock-read добавлен в [следующем срезе](mock-worker.md).
+Полный B1 и PoC не приняты.
 
 ## Реализованный срез
 
@@ -41,12 +42,12 @@ SQLite-журнал. Это **не запущенный сервис**: authenti
 
 ## Важная граница
 
-Все изменяющие вызовы сериализованы через `&mut GatewayCore`; tests используют
-один Mutex-owned core. Это проверяет гонки **логических переходов**, не hardware
-dispatch. Будущий worker должен сохранить одну сериализованную операцию
-validation/start → adapter start, без await/очереди/release/hotplug между ними.
-Также нужно повторно проверить фактический TTL после durable commit: само
-ожидание storage не должно превратиться в разрешение на поздний dispatch.
+Все изменяющие вызовы сериализованы через `&mut GatewayCore`; lease tests используют
+один Mutex-owned core. Следующий [mock worker](mock-worker.md) сохранил эту
+сериализацию через synchronous callback `dispatch_read`, с повторной проверкой
+фактического TTL после validation commit. Это не доказательство hardware dispatch:
+для реального адаптера нельзя передавать разрешение в отдельную очередь или
+делать await между проверкой и start.
 Возврат `start_read` нельзя использовать как переносимый или долговечный I/O permit.
 Safe completion — только реальное подтверждение доверенного адаптера, не клиентский
 параметр HTTP/MCP. Unlock/operator socket всё ещё отсутствуют.

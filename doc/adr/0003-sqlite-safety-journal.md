@@ -18,7 +18,8 @@ durable; SQLite-транзакция не откатывает внешние ф
   не как долгосрочно утверждённая или прошедшая security audit версия.
 - Только daemon владеет соединением; storage kernel находится в core.
   При подключении async transport нужен отдельный blocking worker, не вызовы
-  синхронного SQLite внутри Tokio executor. Worker пока не реализован.
+  синхронного SQLite внутри Tokio executor. Mock-only worker реализован позднее,
+  см. [runtime-срез](../mock-worker.md); транспортный authentication ещё отсутствует.
 - Один runtime держит SQLite `locking_mode=EXCLUSIVE` всю жизнь соединения.
   Второй runtime получает отказ, а не аннулирует работу живого процесса.
   WAL/read replicas/multi-writer здесь не вводятся; новая БД использует default journal mode.
@@ -58,6 +59,12 @@ TTL и current-role policy через GatewayCore. Схема повышена �
 ни start_read **не являются переносимым разрешением на actual I/O**.
 
 ## Проверка
+
+Техническое продолжение: отдельный OS thread, bounded Tokio mpsc/oneshot,
+сериализованный callback с повторным TTL check после commit, settlement до reply,
+drain на shutdown и отсутствие replay после worker loss. Это internal mock API,
+не новый публичный контракт UART jobs или transport cancellation. Tokio 1.54.1
+зафиксирован с sync feature (MSRV metadata 1.85); тестовый runtime/macros — dev features.
 
 [Storage-срез B1](../stage-b1.md): отдельные соединения, competing clients,
 process exit, persistent block, чужой job ID, ошибки audit/start/finish/recovery,
