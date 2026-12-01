@@ -16,6 +16,9 @@ group leases/TTL, snapshots и policy/lease checks, serialized mock worker/read.
 См. [mock reconciliation](mock-reconciliation.md),
 [внутреннюю авторизацию](internal-authentication.md) и предложенный
 [ADR 0005](adr/0005-internal-auth-and-recovery-seams.md).
+Отдельно реализована локальная [CLI config validate](cli-config-validation.md).
+[HTTP/rmcp probe](mcp-compatibility-spike.md) проверен только как test target,
+не продуктовый API/daemon и не приёмка внешнего MCP-клиента.
 
 ## Основные требования к размещению
 
