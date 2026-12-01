@@ -46,9 +46,18 @@ fn one_runtime_owns_the_database_and_only_a_closed_runtime_can_restart() {
 
 #[test]
 fn concurrent_runtime_start_has_exactly_one_winner() {
+    for existing in [false, true] {
+        for _ in 0..16 {
+            concurrent_runtime_start(existing);
+        }
+    }
+}
+
+fn concurrent_runtime_start(existing: bool) {
     let (_dir, path) = database();
-    // Initialize first so this also tests ownership of an existing DB.
-    drop(SafetyJournal::open(&path, catalog()).unwrap());
+    if existing {
+        drop(SafetyJournal::open(&path, catalog()).unwrap());
+    }
     let barrier = Arc::new(Barrier::new(2));
     let results = std::thread::scope(|scope| {
         let workers: Vec<_> = (0..2)
@@ -73,6 +82,124 @@ fn concurrent_runtime_start_has_exactly_one_winner() {
             .collect::<Vec<_>>()
     });
     assert_eq!(results.into_iter().filter(|won| *won).count(), 1);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn rejected_competitor_does_not_release_live_sqlite_posix_locks() {
+    const CHILD: &str = "DUTKIT_TEST_OWNERSHIP_SQLITE_LOCK";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let external = rusqlite::Connection::open(path).unwrap();
+        external.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let read = external.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0));
+        assert!(
+            matches!(read, Err(rusqlite::Error::SqliteFailure(ref error, _)) if error.code == rusqlite::ErrorCode::DatabaseBusy),
+            "{read:?}"
+        );
+        return;
+    }
+    let (_dir, path) = database();
+    let journal = SafetyJournal::open(&path, catalog()).unwrap();
+    assert!(matches!(
+        SafetyJournal::open(&path, catalog()),
+        Err(JournalError::AlreadyOwned)
+    ));
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "rejected_competitor_does_not_release_live_sqlite_posix_locks",
+        ])
+        .env(CHILD, &path)
+        .output()
+        .unwrap();
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
+    drop(journal);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn ownership_sidecar_is_private_persistent_and_preserves_foreign_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, path) = database();
+    let journal = SafetyJournal::open(&path, catalog()).unwrap();
+    let lock = path.with_file_name("runtime.sqlite.dutkit-lock");
+    assert_eq!(
+        std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    drop(journal);
+    assert!(
+        lock.exists(),
+        "never unlink a reusable ownership inode on release"
+    );
+    let foreign = dir.path().join("foreign.txt");
+    std::fs::write(&foreign, b"foreign data").unwrap();
+    std::fs::remove_file(&lock).unwrap();
+    std::os::unix::fs::symlink(&foreign, &lock).unwrap();
+    assert!(matches!(
+        SafetyJournal::open(&path, catalog()),
+        Err(JournalError::Unavailable)
+    ));
+    assert_eq!(std::fs::read(&foreign).unwrap(), b"foreign data");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::write(&lock, b"foreign lock file").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o640)).unwrap();
+    assert!(matches!(
+        SafetyJournal::open(&path, catalog()),
+        Err(JournalError::Unavailable)
+    ));
+    assert_eq!(std::fs::read(&lock).unwrap(), b"foreign lock file");
+    assert_eq!(
+        std::fs::metadata(&lock).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn advisory_ownership_precedes_sqlite_and_rejects_database_aliases() {
+    use rustix::fs::{FlockOperation, flock};
+    let (dir, path) = database();
+    let epoch = SafetyJournal::open(&path, catalog()).unwrap().epoch();
+    let lock_path = path.with_file_name("runtime.sqlite.dutkit-lock");
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    flock(&file, FlockOperation::NonBlockingLockExclusive).unwrap();
+    // SQLite itself has no live runtime owner here. Refusal therefore proves
+    // the pre-SQLite advisory guard rather than SQLite's existing lock.
+    assert!(matches!(
+        SafetyJournal::open(&path, catalog()),
+        Err(JournalError::AlreadyOwned)
+    ));
+    let alias = dir.path().join("alias.sqlite");
+    std::fs::hard_link(&path, &alias).unwrap();
+    assert!(matches!(
+        SafetyJournal::open(&alias, catalog()),
+        Err(JournalError::Unavailable)
+    ));
+    std::fs::remove_file(alias).unwrap();
+    let sql = rusqlite::Connection::open(&path).unwrap();
+    let stored: u64 = sql
+        .query_row(
+            "SELECT epoch FROM metadata WHERE singleton = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, epoch, "rejected startup must not run recovery");
+    drop(sql);
+    drop(file);
+    assert_eq!(
+        SafetyJournal::open(&path, catalog()).unwrap().epoch(),
+        epoch + 1
+    );
 }
 
 #[test]

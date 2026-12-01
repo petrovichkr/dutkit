@@ -18,7 +18,7 @@ use crate::resources::DeviceCatalog;
 use dutkit_protocol::{ErrorCode, Id};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
-    fs::OpenOptions,
+    fs::{File, OpenOptions},
     io::ErrorKind,
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -32,6 +32,9 @@ const SCHEMA_VERSION: i64 = 2;
 #[derive(Debug)]
 pub struct SafetyJournal {
     connection: Connection,
+    // Drop SQLite first, then release the cooperating-runtime ownership lock.
+    // The daemon must still protect the containing directory from replacement.
+    _ownership: Option<File>,
     catalog: DeviceCatalog,
     epoch: u64,
     reconciliation_scope: std::sync::Arc<()>,
@@ -59,6 +62,10 @@ impl SafetyJournal {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(_) => return Err(JournalError::Unavailable),
         }
+        #[cfg(target_os = "linux")]
+        let ownership = Some(lock_runtime_path(path)?);
+        #[cfg(not(target_os = "linux"))]
+        let ownership = None;
         // Literal file paths only: no URI mode/cache parameters or SQLite's
         // default CREATE mode (which could recreate a vanished file as 0644).
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -155,6 +162,7 @@ impl SafetyJournal {
         tx.commit()?;
         Ok(Self {
             connection,
+            _ownership: ownership,
             catalog,
             epoch: epoch as u64,
             reconciliation_scope: std::sync::Arc::new(()),
@@ -319,6 +327,51 @@ impl SafetyJournal {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(events)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn lock_runtime_path(path: &Path) -> Result<File, JournalError> {
+    use rustix::fs::{FlockOperation, OFlags, flock};
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    // Separate file: opening/closing ANY extra DB fd can drop SQLite's process-
+    // scoped POSIX locks. Never lock the database fd, even for a rejected contender.
+    // A private containing directory remains a required daemon precondition.
+    let database = std::fs::symlink_metadata(path).map_err(|_| JournalError::Unavailable)?;
+    if !database.is_file() || database.nlink() != 1 {
+        return Err(JournalError::Unavailable);
+    }
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".dutkit-lock");
+    let lock_path = Path::new(&name);
+    match std::fs::symlink_metadata(lock_path) {
+        Ok(metadata) if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() != 0 => {
+            return Err(JournalError::Unavailable);
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(_) => return Err(JournalError::Unavailable),
+    }
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+        .open(lock_path)
+        .map_err(|_| JournalError::Unavailable)?;
+    let metadata = file.metadata().map_err(|_| JournalError::Unavailable)?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() != 0 {
+        return Err(JournalError::Unavailable);
+    }
+    flock(&file, FlockOperation::NonBlockingLockExclusive).map_err(|error| {
+        if error == rustix::io::Errno::WOULDBLOCK {
+            JournalError::AlreadyOwned
+        } else {
+            JournalError::Unavailable
+        }
+    })?;
+    Ok(file)
 }
 
 fn open_error(error: rusqlite::Error) -> JournalError {

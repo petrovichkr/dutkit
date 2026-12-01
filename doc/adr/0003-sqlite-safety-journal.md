@@ -23,6 +23,9 @@ durable; SQLite-транзакция не откатывает внешние ф
 - Один runtime держит SQLite `locking_mode=EXCLUSIVE` всю жизнь соединения.
   Второй runtime получает отказ, а не аннулирует работу живого процесса.
   WAL/read replicas/multi-writer здесь не вводятся; новая БД использует default journal mode.
+  Техническое продолжение на Linux: [pre-SQLite ownership sidecar](../storage-ownership.md)
+  устраняет одновременный отказ обоих startup при EXCLUSIVE promotion. SQLite
+  locking сохраняется; private runtime directory всё ещё обязан проверять daemon.
 - Durable epoch увеличивается в транзакции startup. Все queued/running jobs
   прошлого процесса становятся `outcome_unknown`, группы получают сохраняемые
   блокировки с причиной/ревизией. Даже queued считается неопределённым
