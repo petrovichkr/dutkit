@@ -139,7 +139,7 @@ pub enum ObservationState {
 
 /// Observation revisions are process-local, not lease epochs or restart tokens.
 /// B1 must bind them to device/group membership and a durable startup epoch.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DeviceObservation {
     state: ObservationState,
     generation: Option<u64>,

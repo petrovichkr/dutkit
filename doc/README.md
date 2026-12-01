@@ -1,6 +1,6 @@
 # Documentation map
 
-DutKit has a stage-A foundation and first B1 safety-journal slice.
+DutKit has a stage-A foundation and partial B1 safety journal/group leases.
 No complete implementation stage has been accepted yet.
 
 ## Sources and status
@@ -15,7 +15,8 @@ No complete implementation stage has been accepted yet.
 | [PoC scope](poc.md) | Mock-only acceptance boundary | Agreed by owner; not completed |
 | [Stage A](stage-a.md) | Foundation behavior, tests and limits | First bounded slice, not a running service |
 | [ADR 0003](adr/0003-sqlite-safety-journal.md) | SQLite and local reconciliation design | Accepted; socket/unlock not implemented |
-| [Stage B1](stage-b1.md) | Safety journal, audit and persistent blocks | First bounded storage slice; leases not implemented |
+| [Stage B1](stage-b1.md) | Safety journal, audit and persistent blocks | First bounded storage slice |
+| [Group leases](group-leases.md) | Current-role policy, TTL, snapshots and durable start | Internal core only; adapter dispatch/transport not implemented |
 
 The Russian specification is currently the authoritative requirements document.
 English README and agent instructions summarize it. Do not silently resolve a
@@ -38,4 +39,4 @@ and verification of its implementation are separate events.
 
 Use only `doc/` for product documentation; `.agents/` contains agent workflows.
 The next implementation session starts with the
-[current handoff](../.agents/handoffs/0004-safety-journal.md).
+[current handoff](../.agents/handoffs/0005-group-leases.md).

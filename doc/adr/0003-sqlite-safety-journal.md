@@ -49,11 +49,13 @@ durable; SQLite-транзакция не откатывает внешние ф
 Exclusive connection упрощает PoC, но исключает стороннее online-чтение БД;
 статус/аудит должны идти через daemon, backup/migrations потребуют отдельного плана.
 
-Текущий kernel сохраняет logical membership, но не полный approved config или
-snapshot identity/capabilities аренды. Topology changes пока запрещены, даже если
-они кажутся безвредными. Lease/TTL и безопасная интеграция с адаптерами — следующий
-срез; journal context содержит trusted principal, но не выполняет authentication
-или role policy. Прямой вызов record_started **не является разрешением на I/O**.
+Первый kernel сохранял только logical membership. Следующий
+[lease-срез](../group-leases.md) добавил capability/observation/epoch snapshots,
+TTL и current-role policy через GatewayCore. Схема повышена до 2; prototype DB 1
+сохраняется, но без отдельной миграции не открывается. Topology changes всё ещё
+запрещены. SafetyJournal остаётся низкоуровневым bookkeeping API без authentication
+и policy: внешний интерфейс должен идти через GatewayCore. Ни record_started,
+ни start_read **не являются переносимым разрешением на actual I/O**.
 
 ## Проверка
 

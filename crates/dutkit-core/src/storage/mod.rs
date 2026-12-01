@@ -3,6 +3,7 @@
 //! Recording a job never activates an adapter or constitutes permission to do so.
 //! Keep this connection on the daemon's future blocking worker; never in the CLI.
 
+pub(crate) mod leases;
 mod types;
 pub use types::{
     AuditAction, AuditEvent, BlockReason, BlockRecord, Completion, JobRecord, JobState,
@@ -20,7 +21,7 @@ use std::{
 };
 
 const APPLICATION_ID: i32 = i32::from_be_bytes(*b"DTKT");
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// Holds SQLite EXCLUSIVE locking mode for its entire lifetime. A second runtime
 /// cannot mistake a live process's jobs for crashed jobs and run recovery on them.
@@ -125,6 +126,7 @@ impl SafetyJournal {
             "UPDATE metadata SET epoch = ?1 WHERE singleton = 1",
             [epoch],
         )?;
+        leases::recover_leases(&tx, epoch as u64, started)?;
         let unfinished = read_jobs(
             &tx,
             "SELECT id, epoch, owner_id, device_id, group_id, state FROM jobs WHERE state IN ('queued', 'running') ORDER BY id",
@@ -169,41 +171,7 @@ impl SafetyJournal {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        require_unblocked(&tx, definition.group_id().as_str())?;
-        let active: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE group_id = ?1 AND state IN ('queued', 'running'))", [definition.group_id().as_str()], |row| row.get(0))?;
-        if active {
-            return Err(ErrorCode::Busy.into());
-        }
-        let previous: i64 = tx.query_row(
-            "SELECT next_job FROM metadata WHERE singleton = 1",
-            [],
-            |row| row.get(0),
-        )?;
-        let next = previous
-            .checked_add(1)
-            .filter(|next| *next > 0)
-            .ok_or(JournalError::SequenceExhausted)?;
-        tx.execute(
-            "UPDATE metadata SET next_job = ?1 WHERE singleton = 1",
-            [next],
-        )?;
-        let job = JobRecord {
-            id: Id::try_from(format!("job-{}-{next}", self.epoch))?,
-            epoch: self.epoch,
-            owner_id: context.principal_id.clone(),
-            device_id: definition.id().clone(),
-            group_id: definition.group_id().clone(),
-            state: JobState::Queued,
-        };
-        tx.execute("INSERT INTO jobs (id, epoch, owner_id, request_id, device_id, group_id, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued')", params![job.id.as_str(), self.epoch, context.principal_id.as_str(), context.request_id.as_str(), job.device_id.as_str(), job.group_id.as_str()])?;
-        audit(
-            &tx,
-            self.epoch,
-            Some(context),
-            &job,
-            AuditAction::Queued,
-            started,
-        )?;
+        let job = queue_in_transaction(&tx, self.epoch, context, definition, started)?;
         tx.commit()?;
         Ok(job)
     }
@@ -218,22 +186,7 @@ impl SafetyJournal {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut job = owned_job(&tx, context, job_id)?;
-        require_state(&job, JobState::Queued)?;
-        require_unblocked(&tx, job.group_id.as_str())?;
-        if job.epoch != self.epoch {
-            return Err(ErrorCode::OutcomeUnknown.into());
-        }
-        tx.execute("UPDATE jobs SET state = 'running' WHERE id = ?1", [job_id])?;
-        job.state = JobState::Running;
-        audit(
-            &tx,
-            self.epoch,
-            Some(context),
-            &job,
-            AuditAction::Started,
-            started,
-        )?;
+        start_in_transaction(&tx, self.epoch, context, job_id, started)?;
         tx.commit()?;
         Ok(())
     }
@@ -374,6 +327,81 @@ fn open_error(error: rusqlite::Error) -> JournalError {
         }
         _ => JournalError::Unavailable,
     }
+}
+
+fn queue_in_transaction(
+    connection: &Connection,
+    epoch: u64,
+    context: &JournalContext,
+    definition: &crate::resources::DeviceDefinition,
+    started: Instant,
+) -> Result<JobRecord, JournalError> {
+    require_unblocked(connection, definition.group_id().as_str())?;
+    let active: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM jobs WHERE group_id = ?1 AND state IN ('queued', 'running'))",
+        [definition.group_id().as_str()],
+        |row| row.get(0),
+    )?;
+    if active {
+        return Err(ErrorCode::Busy.into());
+    }
+    let previous: i64 = connection.query_row(
+        "SELECT next_job FROM metadata WHERE singleton = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    let next = previous
+        .checked_add(1)
+        .filter(|next| *next > 0)
+        .ok_or(JournalError::SequenceExhausted)?;
+    connection.execute(
+        "UPDATE metadata SET next_job = ?1 WHERE singleton = 1",
+        [next],
+    )?;
+    let job = JobRecord {
+        id: Id::try_from(format!("job-{epoch}-{next}"))?,
+        epoch,
+        owner_id: context.principal_id.clone(),
+        device_id: definition.id().clone(),
+        group_id: definition.group_id().clone(),
+        state: JobState::Queued,
+    };
+    connection.execute("INSERT INTO jobs (id, epoch, owner_id, request_id, device_id, group_id, state) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued')", params![job.id.as_str(), epoch, context.principal_id.as_str(), context.request_id.as_str(), job.device_id.as_str(), job.group_id.as_str()])?;
+    audit(
+        connection,
+        epoch,
+        Some(context),
+        &job,
+        AuditAction::Queued,
+        started,
+    )?;
+    Ok(job)
+}
+
+fn start_in_transaction(
+    connection: &Connection,
+    epoch: u64,
+    context: &JournalContext,
+    job_id: &str,
+    started: Instant,
+) -> Result<(), JournalError> {
+    let mut job = owned_job(connection, context, job_id)?;
+    require_state(&job, JobState::Queued)?;
+    require_unblocked(connection, job.group_id.as_str())?;
+    if job.epoch != epoch {
+        return Err(ErrorCode::OutcomeUnknown.into());
+    }
+    connection.execute("UPDATE jobs SET state = 'running' WHERE id = ?1", [job_id])?;
+    job.state = JobState::Running;
+    audit(
+        connection,
+        epoch,
+        Some(context),
+        &job,
+        AuditAction::Started,
+        started,
+    )?;
+    Ok(())
 }
 
 fn check_topology(connection: &Connection, catalog: &DeviceCatalog) -> Result<(), JournalError> {

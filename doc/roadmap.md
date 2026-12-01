@@ -5,15 +5,18 @@
 ни один этап целиком пока не принят. См. [срез A](stage-a.md).
 Продолжение A: явные группы конфигурации, immutable catalog и process-local
 наблюдения identity/availability/generation; это ещё не leases/registry/recovery B1.
-Начат B1: SQLite safety journal/jobs/audit и сохраняемые recovery-блокировки;
-leases/TTL и связь с adapter I/O ещё впереди. См. [срез B1](stage-b1.md).
+Начат B1: SQLite safety journal/jobs/audit, сохраняемые recovery-блокировки,
+group leases/TTL, snapshots и policy/lease checks до durable start. Actual adapter
+I/O и локальное reconciliation впереди. См. [срез B1](stage-b1.md) и
+[групповые leases](group-leases.md).
 
 ## Решения до этапа A
 
 - [x] Выбрать GitHub owner, видимость и лицензию: `petrovichkr`, public, Apache-2.0.
 - [x] Выбрать имена: **DutKit**, `petrovichkr/dutkit`, CLI `dutkit`, daemon `dutkitd`.
 - [x] Согласовать основу [ADR 0001](adr/0001-resource-model.md): групповые аренды,
-  fail-closed recovery; процедура reconciliation остаётся открытой до B1.
+  fail-closed recovery; процедура локального reconciliation согласована в ADR 0003,
+  но пока не реализована.
 - [x] PoC = один gateway и несколько клиентов; федерация вне PoC.
 - [ ] Определить модель аутентификации, provisioning/revocation credentials,
   поддерживаемые MCP-клиенты и их версии. Выбрать `rmcp` после compatibility spike.

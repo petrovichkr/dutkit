@@ -10,6 +10,7 @@ pub enum JournalError {
     IncompatibleDatabase,
     RegistryChanged,
     SequenceExhausted,
+    ClockInvalid,
 }
 
 impl fmt::Display for JournalError {
@@ -27,6 +28,7 @@ impl fmt::Display for JournalError {
                 f.write_str("persisted resource topology differs; explicit migration required")
             }
             Self::SequenceExhausted => f.write_str("journal sequence exhausted"),
+            Self::ClockInvalid => f.write_str("monotonic clock invalid; runtime must stop"),
         }
     }
 }
@@ -74,11 +76,13 @@ stored_enum!(BlockReason {
     RestartedOperation => "restarted_operation",
     UncertainResult => "uncertain_result",
     CleanupFailed => "cleanup_failed",
+    ObservationChanged => "observation_changed",
 });
 
 stored_enum!(AuditAction {
     Queued => "queued", Started => "started", Finished => "finished",
     Canceled => "canceled", Recovered => "recovered",
+    ObservationChanged => "observation_changed",
 });
 
 /// Trusted adapter outcome, not deserializable remote input. "Safe" requires

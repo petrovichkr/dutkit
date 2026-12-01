@@ -2,7 +2,8 @@
 
 Реализован внутренний `dutkit-core::storage::SafetyJournal`, не рабочий daemon
 или публичный jobs API. Решения: [ADR 0003](adr/0003-sqlite-safety-journal.md).
-Leases/TTL и весь B1 ещё не реализованы/не приняты.
+Этот документ описывает первый storage-срез. В следующем срезе добавлены
+[групповые leases/TTL](group-leases.md), но полный B1 ещё не реализован/не принят.
 
 ## Гарантии текущего kernel
 
@@ -61,8 +62,9 @@ cargo build --workspace --release --locked
 
 ## Ограничения / следующий срез
 
-- Нет leases, TTL/renew/release, lease membership/capability/identity snapshots,
-  атомарного policy → lease → dispatch, безопасного stop или runtime timeout.
+- Leases/TTL, membership/capability/observation snapshots и policy → lease →
+  durable start реализованы в [следующем срезе](group-leases.md). Actual adapter
+  dispatch, безопасный stop и runtime timeout пока не реализованы.
 - Нет operator socket/peer authentication/reconciliation/unlock, HTTP/MCP или CLI
   команд; оба бинарника всё ещё явные failure stubs. Журнал не подключён к mock I/O.
 - Нет публичного создания UART test jobs, deduplication semantics после потери
@@ -75,6 +77,6 @@ cargo build --workspace --release --locked
   filesystem checks, актуальность/security audit dependencies — отдельные задачи.
 - ARM, CI, real MCP client, SSH/hardware не проверены; coverage не измерен.
 
-Следующий шаг: связать registry/наблюдения, trusted role policy и транзакционные
-group leases с журналом; fake-clock TTL и expiry/release во время активного job
-не должны обходить reservation или recovery block.
+Следующий шаг: сохранить проверенную сериализацию validation/start при
+подключении blocking worker и mock I/O, затем реализовать согласованное локальное
+reconciliation. Expiry/release не должны обходить reservation или recovery block.

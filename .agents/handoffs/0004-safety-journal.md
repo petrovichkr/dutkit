@@ -4,6 +4,10 @@ Status: in progress
 Date: 2026-12-01
 Base commit: 3cb34d4
 
+Historical handoff. On the next owner request this slice was committed locally
+as 31e04a5. Continue from [handoff 0005](0005-group-leases.md); statements below
+describe the prior session, not the current checkout.
+
 ## Scope and acceptance
 
 Owner requested commit + continuation. Created local commit 3cb34d4 for the

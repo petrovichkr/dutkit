@@ -58,6 +58,10 @@
 независимо от группы. См. §5 спецификации и `config/lab.example.yaml`.
 Первый статический каталог и process-local наблюдения реализованы в
 `dutkit-core::resources`; групповые lease, snapshots и recovery этим не реализованы.
+Позднее добавлен [lease-срез](../group-leases.md): групповые acquire/renew/release,
+snapshot membership/capabilities/observations/epoch, invalidation и durable-start
+проверки. Сериализация actual adapter dispatch и локальное reconciliation впереди;
+это не приёмка всего ADR в работающем сервисе.
 
 Аренда может блокировать больше интерфейсов, чем использует конкретный клиент.
 Это проще и предсказуемее независимых locks на UART/probe. Понадобятся
