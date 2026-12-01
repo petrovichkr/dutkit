@@ -4,8 +4,9 @@
 guidance plus an executable verification gate, not a background agent service.
 It does not depend on a particular model, IDE, or agent framework.
 
-Starting implementation in a fresh session? Read the
-[bootstrap handoff](handoffs/0001-implementation-start.md).
+Continuing implementation in a fresh session? Read the
+[current handoff](handoffs/0002-stage-a-foundation.md).
+The [bootstrap handoff](handoffs/0001-implementation-start.md) retains the original context.
 
 ## Load on demand
 

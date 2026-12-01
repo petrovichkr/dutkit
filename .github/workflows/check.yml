@@ -9,7 +9,11 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -20,3 +24,5 @@ jobs:
         run: python3 -B -m unittest discover -s .agents/scripts -p 'test_*.py'
       - name: Run repository gate
         run: python3 .agents/scripts/check.py
+      - name: Build release binaries
+        run: cargo build --workspace --release --locked

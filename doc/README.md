@@ -1,6 +1,6 @@
 # Documentation map
 
-DutKit is in the design phase. No implementation stage has been accepted yet.
+DutKit has an early stage-A foundation. No complete implementation stage has been accepted yet.
 
 ## Sources and status
 
@@ -9,7 +9,10 @@ DutKit is in the design phase. No implementation stage has been accepted yet.
 | [Specification v1.3](dutkit-spec.md) | Target product requirements, including full MVP | Normative requirements; not a list of working features |
 | [Roadmap](roadmap.md) | Stages, open decisions and publication boundary | Planning |
 | [labgrid review](labgrid-review.md) | Source-backed architectural research | Static research, not a hardware validation |
-| [ADR 0001](adr/0001-resource-model.md) | Resource groups, state and recovery | Proposed; owner approval pending |
+| [ADR 0001](adr/0001-resource-model.md) | Resource groups, state and recovery | Basis accepted by owner; reconciliation procedure pending |
+| [ADR 0002](adr/0002-stage-a-baseline.md) | Toolchain/dependency baseline | Implemented baseline; proposed for further development |
+| [PoC scope](poc.md) | Mock-only acceptance boundary | Agreed by owner; not completed |
+| [Stage A](stage-a.md) | Foundation behavior, tests and limits | First bounded slice, not a running service |
 
 The Russian specification is currently the authoritative requirements document.
 English README and agent instructions summarize it. Do not silently resolve a
@@ -19,7 +22,7 @@ and verification of its implementation are separate events.
 
 ## Before public publication after PoC
 
-- Agree on PoC acceptance criteria and record actual results and limitations.
+- Run the agreed PoC acceptance criteria and record actual results and limitations.
 - Make the README describe what runs, with reproducible start/demo commands.
 - Label planned capabilities separately from tested ones in the specification.
 - Reconcile ADRs with the implementation, retaining honest proposal/acceptance
@@ -32,4 +35,4 @@ and verification of its implementation are separate events.
 
 Use only `doc/` for product documentation; `.agents/` contains agent workflows.
 The next implementation session starts with the
-[bootstrap handoff](../.agents/handoffs/0001-implementation-start.md).
+[current handoff](../.agents/handoffs/0002-stage-a-foundation.md).

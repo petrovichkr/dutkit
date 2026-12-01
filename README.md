@@ -4,8 +4,10 @@ A Rust service for a distributed embedded-development lab. Boards connect to a
 local Linux gateway; developers and CLI agents work on a compute host.
 OpenSSH provides connectivity, with CLI and MCP interfaces for lab operations.
 
-**Status: design phase.** Implementation, release binaries, and verified hardware
-support are not available yet. The planned repository is `petrovichkr/dutkit`.
+**Status: early stage-A implementation.** A five-crate workspace provides tested
+configuration/DTO validation, policy, clocks, and a deterministic mock adapter.
+The CLI and daemon are failure stubs, not a running service. Release binaries
+and verified hardware support are not available. The planned repository is `petrovichkr/dutkit`.
 Publication is deferred until the PoC.
 
 ## Planned capabilities
@@ -35,8 +37,9 @@ See the [documentation map](doc/README.md) for their status and authority.
 
 - [Specification v1.3](doc/dutkit-spec.md) — product requirements.
 - [labgrid review](doc/labgrid-review.md) — source-backed findings and applicability.
-- [Architecture proposal](doc/adr/0001-resource-model.md) — resource groups,
-  ownership, and recovery; pending approval.
+- [Resource architecture](doc/adr/0001-resource-model.md) — group leases and
+  fail-closed recovery accepted; reconciliation procedure still pending.
+- [Agreed PoC scope](doc/poc.md) and [stage-A foundation](doc/stage-a.md).
 - [Roadmap](doc/roadmap.md) — implementation stages and acceptance criteria.
 - [Contributing](CONTRIBUTING.md).
 
@@ -52,10 +55,10 @@ architectural experience; compatibility with labgrid is not claimed.
 ## Development and agent workflow
 
 Start with [AGENTS.md](AGENTS.md) and the [agent workflow guide](.agents/README.md).
-The [implementation handoff](.agents/handoffs/0001-implementation-start.md)
-captures settled decisions, open questions, and the suggested first session.
-Resolve the decisions needed for the current slice and implement stage A.
-The intended Cargo workspace is described in §4 of the specification.
+The [current handoff](.agents/handoffs/0002-stage-a-foundation.md) captures progress,
+open questions, verification evidence and the next slice.
+Build the foundation with `cargo build --workspace --locked` (Rust 1.88.0).
+The workspace boundaries follow §4 of the specification.
 
 Run the repository checks from its root:
 
@@ -63,8 +66,8 @@ Run the repository checks from its root:
 python3 .agents/scripts/check.py
 ```
 
-Today this checks documentation links and repository structure. Once a Cargo
-workspace exists, it also runs formatting, Clippy, and locked workspace tests.
+This checks documentation links, repository structure, formatting, Clippy,
+and locked workspace tests. CI is configured for native Linux x86_64/aarch64 builds.
 Hardware and deployment acceptance are separate from these local checks.
 
 ## License

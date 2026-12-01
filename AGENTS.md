@@ -2,9 +2,9 @@
 
 ## Start here
 
-This repository is in the design phase: there is no Cargo workspace or working
-service yet. The product is DutKit; binaries are `dutkit` (CLI) and `dutkitd`
-(daemon). Do not treat examples as implemented features.
+This repository has a stage-A foundation workspace, but no working service yet.
+The product is DutKit; binaries are `dutkit` (CLI) and `dutkitd` (daemon), currently
+explicit failure stubs. Do not treat examples as implemented features.
 Publication is deferred until the PoC is complete. Do not create the GitHub
 repository or push while the project is in this pre-PoC phase.
 
@@ -14,8 +14,8 @@ repository or push while the project is in this pre-PoC phase.
    `doc/dutkit-spec.md`. Requirements live in the specification;
    `doc/adr/` contains proposals unless explicitly accepted.
 3. Use `.agents/README.md` to load only the workflow needed for the task.
-   For the initial implementation session, start from
-   `.agents/handoffs/0001-implementation-start.md`.
+   For current progress, read `.agents/handoffs/0002-stage-a-foundation.md`;
+   `.agents/handoffs/0001-implementation-start.md` records the original bootstrap.
 4. Define observable acceptance criteria, implement a bounded slice, and verify
    it. Ask about decisions that change public contracts; continue independent work.
 
