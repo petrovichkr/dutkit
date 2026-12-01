@@ -1,5 +1,7 @@
 //! Hardware adapter boundaries and deterministic simulator.
 
+pub mod buffer;
+
 use dutkit_protocol::ErrorCode;
 
 /// Internal fixture-read boundary, not a public UART ring-buffer/cursor API.

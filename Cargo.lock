@@ -300,6 +300,7 @@ name = "dutkit-hardware"
 version = "0.1.0"
 dependencies = [
  "dutkit-protocol",
+ "rustix",
 ]
 
 [[package]]

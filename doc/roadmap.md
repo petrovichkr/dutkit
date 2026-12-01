@@ -19,6 +19,8 @@ group leases/TTL, snapshots и policy/lease checks, serialized mock worker/read.
 Отдельно реализована локальная [CLI config validate](cli-config-validation.md).
 [HTTP/rmcp probe](mcp-compatibility-spike.md) проверен только как test target,
 не продуктовый API/daemon и не приёмка внешнего MCP-клиента.
+Механическая основа C — [bounded byte ring и виртуальная PTY](byte-ring.md);
+collector, публичные UART privacy/cursor semantics и реальная плата впереди.
 
 ## Основные требования к размещению
 
