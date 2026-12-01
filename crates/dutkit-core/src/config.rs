@@ -33,11 +33,12 @@ pub struct ServerConfig {
     pub max_request_bytes: u32,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeviceConfig {
     Uart {
         id: Id,
+        physical_resource_group: Id,
         selector: UartSelector,
         baudrate: u32,
         permissions: Vec<Capability>,
@@ -45,30 +46,32 @@ pub enum DeviceConfig {
     },
     DebugProbe {
         id: Id,
+        physical_resource_group: Id,
         selector: SerialSelector,
         profile: Id,
         permissions: Vec<Capability>,
     },
     Usb {
         id: Id,
+        physical_resource_group: Id,
         selector: UsbSelector,
         permissions: Vec<Capability>,
     },
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UartSelector {
     pub by_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SerialSelector {
     pub serial: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UsbSelector {
     pub vid: String,
@@ -119,6 +122,23 @@ impl Config {
 }
 
 impl DeviceConfig {
+    pub fn group_id(&self) -> &Id {
+        match self {
+            Self::Uart {
+                physical_resource_group,
+                ..
+            }
+            | Self::DebugProbe {
+                physical_resource_group,
+                ..
+            }
+            | Self::Usb {
+                physical_resource_group,
+                ..
+            } => physical_resource_group,
+        }
+    }
+
     pub fn id(&self) -> &Id {
         match self {
             Self::Uart { id, .. } | Self::DebugProbe { id, .. } | Self::Usb { id, .. } => id,

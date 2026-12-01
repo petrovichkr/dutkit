@@ -3,6 +3,8 @@
 Состояние: реализован первый независимый срез A — workspace, строгая конфигурация,
 входные DTO/коды ошибок, role/capability policy, mock и часы. Рабочего сервиса нет;
 ни один этап целиком пока не принят. См. [срез A](stage-a.md).
+Продолжение A: явные группы конфигурации, immutable catalog и process-local
+наблюдения identity/availability/generation; это ещё не leases/registry/recovery B1.
 
 ## Решения до этапа A
 

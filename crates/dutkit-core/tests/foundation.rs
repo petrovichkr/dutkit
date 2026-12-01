@@ -6,7 +6,7 @@ use dutkit_core::{
 use dutkit_protocol::{Capability, DeviceKind, ErrorCode};
 use std::time::Duration;
 
-const CONFIG: &str = "schema_version: 1\nserver:\n  bind: 127.0.0.1\n  port: 8765\n  max_request_bytes: 65536\ndevices:\n  - id: uart-1\n    kind: uart\n    selector:\n      by_id: /dev/serial/by-id/APPROVED_EXAMPLE\n    baudrate: 115200\n    permissions: [read_logs]\n    max_read_bytes: 8192\n";
+const CONFIG: &str = "schema_version: 1\nserver:\n  bind: 127.0.0.1\n  port: 8765\n  max_request_bytes: 65536\ndevices:\n  - id: uart-1\n    kind: uart\n    physical_resource_group: board-1\n    selector:\n      by_id: /dev/serial/by-id/APPROVED_EXAMPLE\n    baudrate: 115200\n    permissions: [read_logs]\n    max_read_bytes: 8192\n";
 
 #[test]
 fn configuration_is_strict_at_each_level() {

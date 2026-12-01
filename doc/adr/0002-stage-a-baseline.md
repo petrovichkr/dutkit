@@ -23,9 +23,9 @@
 - Пять crates; CLI зависит только от protocol, daemon — от core/hardware.
   Все workspace packages имеют `publish = false`; это дополнительная защита,
   не разрешение публикации после приёмки.
-- Конфигурация следует примеру §5; physical groups, runtime mock selection
-  и credentials будут добавлены отдельно до запуска сервиса. Сейчас она
-  не является полной runtime-конфигурацией.
+- Конфигурация следует примеру §5 с согласованным обязательным полем
+  `physical_resource_group` (ADR 0001). Runtime mock selection и credentials
+  будут добавлены до запуска сервиса. Сейчас это не полная runtime-конфигурация.
 - Консервативная policy без наследования tester от operator. Operator пока
   может только inventory/debug status; локальные операторские полномочия не
   моделируются без peer authentication. Любой I/O потребует ещё lease/identity checks.

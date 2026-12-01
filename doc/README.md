@@ -35,4 +35,4 @@ and verification of its implementation are separate events.
 
 Use only `doc/` for product documentation; `.agents/` contains agent workflows.
 The next implementation session starts with the
-[current handoff](../.agents/handoffs/0002-stage-a-foundation.md).
+[current handoff](../.agents/handoffs/0003-resource-model.md).

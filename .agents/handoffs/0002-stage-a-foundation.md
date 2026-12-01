@@ -4,6 +4,10 @@ Status: in progress
 Date: 2026-12-01
 Base commit: 2e7c425 (changes are uncommitted; no commit permission requested)
 
+Historical handoff. On the next owner request this slice was committed locally
+as 23f3b5a. Continue from [handoff 0003](0003-resource-model.md); the statements
+below describe the original pre-commit session, not the current checkout.
+
 ## Scope and acceptance
 
 Continue from handoff 0001. Owner explicitly approved local mock-only PoC:

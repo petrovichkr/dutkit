@@ -5,7 +5,8 @@ local Linux gateway; developers and CLI agents work on a compute host.
 OpenSSH provides connectivity, with CLI and MCP interfaces for lab operations.
 
 **Status: early stage-A implementation.** A five-crate workspace provides tested
-configuration/DTO validation, policy, clocks, and a deterministic mock adapter.
+configuration/DTO validation, explicit resource groups, device definitions/observations,
+policy, clocks, and a deterministic mock adapter.
 The CLI and daemon are failure stubs, not a running service. Release binaries
 and verified hardware support are not available. The planned repository is `petrovichkr/dutkit`.
 Publication is deferred until the PoC.
@@ -55,7 +56,7 @@ architectural experience; compatibility with labgrid is not claimed.
 ## Development and agent workflow
 
 Start with [AGENTS.md](AGENTS.md) and the [agent workflow guide](.agents/README.md).
-The [current handoff](.agents/handoffs/0002-stage-a-foundation.md) captures progress,
+The [current handoff](.agents/handoffs/0003-resource-model.md) captures progress,
 open questions, verification evidence and the next slice.
 Build the foundation with `cargo build --workspace --locked` (Rust 1.88.0).
 The workspace boundaries follow §4 of the specification.
