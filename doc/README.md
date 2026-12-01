@@ -14,13 +14,22 @@ No complete implementation stage has been accepted yet.
 | [ADR 0002](adr/0002-stage-a-baseline.md) | Toolchain/dependency baseline | Implemented baseline; proposed for further development |
 | [PoC scope](poc.md) | Mock-only acceptance boundary | Agreed by owner; not completed |
 | [Stage A](stage-a.md) | Foundation behavior, tests and limits | First bounded slice, not a running service |
-| [ADR 0003](adr/0003-sqlite-safety-journal.md) | SQLite and local reconciliation design | Accepted; socket/unlock not implemented |
+| [ADR 0003](adr/0003-sqlite-safety-journal.md) | SQLite and local reconciliation design | Accepted; internal mock recovery only, no operator socket |
 | [ADR 0004](adr/0004-deployment-roles-and-nat.md) | Composable gateway/compute/workstation/bastion roles and NAT routes | Owner-accepted requirements; no end-to-end implementation |
 | [Topology illustration](assets/nat-engineer-workstation.png) / [SVG source](assets/nat-engineer-workstation.svg) | Engineer on a separate workstation, three independent NATs | Target topology; example ports, not a working deployment |
 | [LAN client/server illustration](assets/lan-client-server.png) / [SVG source](assets/lan-client-server.svg) | Baseline LAN: workstation → SSH compute; compute → restricted SSH gateway with local MCP forwarding | Target topology; not an end-to-end implementation |
 | [Stage B1](stage-b1.md) | Safety journal, audit and persistent blocks | First bounded storage slice |
 | [Group leases](group-leases.md) | Current-role policy, TTL, snapshots and durable start | Internal core; no network authentication |
-| [Mock worker](mock-worker.md) | Serialized bounded fixture reads and durable settlement | Internal library only; transports/reconciliation/hardware not implemented |
+| [Mock worker](mock-worker.md) | Serialized bounded fixture reads and durable settlement | Initial internal worker slice; see continuations below |
+| [Inventory](worker-inventory.md) | Redacted group/lease/availability projection | Internal worker, read-only |
+| [Internal authentication](internal-authentication.md) / [mock recovery](mock-reconciliation.md) | Credential freshness and exact-plan local control | Implemented internals, no public provisioning/operator socket |
+| [ADR 0005](adr/0005-internal-auth-and-recovery-seams.md) | Internal auth/recovery seams | Proposed for product; implemented reversible baseline |
+| [CLI validation](cli-config-validation.md) | Local read-only config validation | Implemented; network CLI absent |
+| [MCP compatibility](mcp-compatibility-spike.md) | Official SDK/network probe | Test-only; external clients not accepted |
+| [Byte ring](byte-ring.md) | Bounded retention and virtual PTY | Mechanics only, not a UART collector |
+| [Storage ownership](storage-ownership.md) | Linux pre-SQLite startup arbitration | Sidecar plus retained EXCLUSIVE locking, private directory still required |
+| [Docker checks](docker-tests.md) | Isolation, provenance and failed source-build distinction | 163 runtime tests passed, not LAN/NAT acceptance |
+| [Open contracts](open-contracts.md) | Specific owner decisions still needed | Questions, not approved defaults |
 
 The Russian specification is currently the authoritative requirements document.
 English README and agent instructions summarize it. Do not silently resolve a
@@ -43,5 +52,5 @@ and verification of its implementation are separate events.
 
 Use only `doc/` for product documentation; `.agents/` contains agent workflows.
 The next implementation session starts with the
-[current handoff](../.agents/handoffs/0007-deployment-roles.md), then the
+[current handoff](../.agents/handoffs/0013-docker-and-current-state.md), then the
 [implementation baseline](../.agents/handoffs/0006-mock-worker.md).

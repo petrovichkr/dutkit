@@ -21,6 +21,8 @@ group leases/TTL, snapshots и policy/lease checks, serialized mock worker/read.
 не продуктовый API/daemon и не приёмка внешнего MCP-клиента.
 Механическая основа C — [bounded byte ring и виртуальная PTY](byte-ring.md);
 collector, публичные UART privacy/cursor semantics и реальная плата впереди.
+Финальная проверка выявила и устранила [гонку startup ownership](storage-ownership.md)
+на Linux; сохраняются SQLite EXCLUSIVE и требование защищённого runtime-каталога.
 
 ## Основные требования к размещению
 

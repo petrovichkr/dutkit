@@ -43,7 +43,10 @@ reset/power, USB/IP, федерация gateway. Это не отменяет т
   устройстве, без угадывания по identity. SQLite и локальное fail-closed
   reconciliation согласованы в [ADR 0003](adr/0003-sqlite-safety-journal.md).
    Safety journal и group leases реализованы во внутреннем core;
-   operator socket/unlock ещё не реализованы.
+   operator socket и операторская CLI-разблокировка ещё не реализованы.
+   Позднее добавлены внутренние [mock-control reconciliation](mock-reconciliation.md)
+   и [credential freshness](internal-authentication.md); аутентифицированная
+   операторская процедура и продуктовый transport всё ещё не завершены.
 - До B2: credentials provisioning/revocation и целевые MCP-клиенты/версии;
   rmcp выбрать по compatibility spike, а не только по успешной компиляции.
 - До UART-среза: владение сбором/логами, приватность предыдущего владельца,

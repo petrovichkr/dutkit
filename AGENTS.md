@@ -17,7 +17,9 @@ repository or push while the project is in this pre-PoC phase.
    `doc/dutkit-spec.md`. Requirements live in the specification;
    `doc/adr/` contains proposals unless explicitly accepted.
 3. Use `.agents/README.md` to load only the workflow needed for the task.
-   For current architecture and Docker test availability, read
+   For current implementation and verification, read
+   `.agents/handoffs/0013-docker-and-current-state.md`.
+   For approved architecture and Docker authorization, read
    `.agents/handoffs/0007-deployment-roles.md`; for implementation progress read
    `.agents/handoffs/0006-mock-worker.md`;
    `.agents/handoffs/0001-implementation-start.md` records the original bootstrap.

@@ -12,11 +12,17 @@ configuration/DTO validation, explicit resource groups, device definitions/obser
 policy, clocks, and a deterministic mock adapter. A daemon-owned SQLite safety
 journal persists job transitions, audit metadata and fail-closed recovery blocks;
 group leases with TTL/snapshots and current-role checks now share that journal.
-A dedicated mock-only worker now executes bounded fixture reads with async handles,
-post-commit TTL checks and durable settlement before replies. No real device I/O
-or transport endpoints are wired yet.
-The CLI and daemon are failure stubs, not a running service. Release binaries
-and verified hardware support are not available. The planned repository is `petrovichkr/dutkit`.
+A dedicated mock-only worker executes bounded fixture reads with async handles,
+post-commit TTL checks and durable settlement before replies. It now provides
+redacted inventory, credential-bound dispatch with revocation freshness, and
+trusted local-control mock reconciliation. No authenticated operator socket or
+real device I/O is implemented.
+`dutkit config validate --file config/lab.example.yaml` is implemented, including
+`--output json`; other CLI commands and the daemon remain unimplemented.
+Test-only HTTP/official-rmcp fixtures are not a product service or external-client
+acceptance. A bounded byte ring and virtual PTY tests are mechanics, not a UART
+collector. Release distribution and verified hardware support are not available.
+The planned repository is `petrovichkr/dutkit`.
 Publication is deferred until the PoC.
 
 ## Planned capabilities
@@ -63,11 +69,16 @@ See the [documentation map](doc/README.md) for their status and authority.
 - [labgrid review](doc/labgrid-review.md) — source-backed findings and applicability.
 - [Resource architecture](doc/adr/0001-resource-model.md) — group leases and
   fail-closed recovery accepted; [local reconciliation design](doc/adr/0003-sqlite-safety-journal.md)
-  agreed, not yet implemented.
+  agreed, internal mock-control slice only; no operator socket.
 - [Agreed PoC scope](doc/poc.md) and [stage-A foundation](doc/stage-a.md).
 - [First B1 storage slice](doc/stage-b1.md) — guarantees and remaining boundaries.
 - [Group leases/core boundary](doc/group-leases.md) — TTL, ownership and recovery tests.
 - [Serialized mock worker](doc/mock-worker.md) — bounded dispatch, shutdown and worker-loss behavior.
+- [Worker inventory](doc/worker-inventory.md), [internal authentication](doc/internal-authentication.md)
+  and [local mock recovery](doc/mock-reconciliation.md).
+- [CLI config validation](doc/cli-config-validation.md), [MCP compatibility probe](doc/mcp-compatibility-spike.md)
+  and [bounded byte ring](doc/byte-ring.md) — scope and limitations.
+- [Isolated Docker tests](doc/docker-tests.md) and [open contracts](doc/open-contracts.md).
 - [Roadmap](doc/roadmap.md) — implementation stages and acceptance criteria.
 - [Contributing](CONTRIBUTING.md).
 
@@ -83,8 +94,9 @@ architectural experience; compatibility with labgrid is not claimed.
 ## Development and agent workflow
 
 Start with [AGENTS.md](AGENTS.md) and the [agent workflow guide](.agents/README.md).
-The [current handoff](.agents/handoffs/0007-deployment-roles.md) captures architecture
-decisions and Docker test availability; the [implementation baseline](.agents/handoffs/0006-mock-worker.md)
+The [current handoff](.agents/handoffs/0013-docker-and-current-state.md) captures
+implementation, verification and blockers; [deployment requirements](.agents/handoffs/0007-deployment-roles.md)
+record the approved roles and Docker authorization. The [implementation baseline](.agents/handoffs/0006-mock-worker.md)
 records runtime progress, verification evidence and open contracts.
 Build the foundation with `cargo build --workspace --locked` (Rust 1.88.0).
 The workspace boundaries follow §4 of the specification.
