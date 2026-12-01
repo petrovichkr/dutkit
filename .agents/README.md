@@ -5,7 +5,8 @@ guidance plus an executable verification gate, not a background agent service.
 It does not depend on a particular model, IDE, or agent framework.
 
 Continuing implementation in a fresh session? Read the
-[current handoff](handoffs/0006-mock-worker.md).
+[current handoff](handoffs/0007-deployment-roles.md), then the
+[implementation baseline](handoffs/0006-mock-worker.md).
 The [bootstrap handoff](handoffs/0001-implementation-start.md) retains the original context.
 
 ## Load on demand

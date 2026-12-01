@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1000" viewBox="0 0 1500 1000" role="img" aria-labelledby="title desc">
+  <title id="title">DutKit в LAN: кто клиент, кто сервер</title>
+  <desc id="desc">Базовая LAN-схема без bastion. Workstation подключается к SSH-серверу compute для терминальной сессии. Compute отдельным SSH-клиентом подключается к SSH-серверу gateway с local forwarding к loopback MCP/API. Агент compute — клиент, dutkitd gateway — сервер инструментов. Машинная учётная запись gateway разрешает только нужный forwarding, без shell и SFTP. Целевая, ещё не реализованная схема.</desc>
+  <defs>
+    <marker id="ssh" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#7c3aed"/></marker>
+    <marker id="mcp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#0f766e"/></marker>
+    <style>
+      text {font-family:"DejaVu Sans",sans-serif;fill:#17243b}
+      .title {font-size:32px;font-weight:700}
+      .head {font-size:24px;font-weight:700}
+      .body {font-size:20px}
+      .small {font-size:17px}
+      .purple {fill:#6d28d9}
+      .green {fill:#0f766e}
+      .muted {fill:#475569}
+    </style>
+  </defs>
+  <rect width="1500" height="1000" fill="#f8fafc"/>
+  <text x="45" y="60" class="title">DutKit в локальной сети · кто клиент, кто сервер?</text>
+  <text x="45" y="99" class="body muted">3 роли = 3 машины · без bastion · compute подключается к gateway с local forwarding</text>
+  <rect x="30" y="130" width="1440" height="405" rx="22" fill="#fff" stroke="#cbd5e1" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="55" y="165" class="small muted">Одна LAN: доступны SSH compute для инженера и ограниченный SSH gateway для туннеля</text>
+
+  <rect x="55" y="190" width="420" height="310" rx="16" fill="#f5f3ff"/>
+  <text x="80" y="232" class="head">WORKSTATION</text>
+  <text x="80" y="265" class="body">Рабочее место инженера</text>
+  <text x="80" y="319" class="head purple">SSH-КЛИЕНТ</text>
+  <text x="80" y="352" class="body">Подключается к compute</text>
+  <text x="80" y="405" class="body">Терминал инженера</text>
+  <text x="80" y="441" class="small muted">Агент выполняется на compute</text>
+  <text x="80" y="472" class="small muted">SSH-сервер здесь не нужен</text>
+
+  <rect x="540" y="190" width="420" height="310" rx="16" fill="#fffbeb"/>
+  <text x="565" y="232" class="head">COMPUTE</text>
+  <text x="565" y="265" class="body">Агентская машина</text>
+  <text x="565" y="319" class="body purple">SSH-СЕРВЕР для workstation</text>
+  <text x="565" y="352" class="body purple">SSH-КЛИЕНТ для gateway</text>
+  <text x="565" y="405" class="head green">MCP-КЛИЕНТ · ИИ-агент</text>
+  <text x="565" y="441" class="body">tmux/zellij · сборка · тесты</text>
+  <text x="565" y="472" class="small muted">Локальный forward: 127.0.0.1:18765</text>
+
+  <rect x="1025" y="190" width="420" height="310" rx="16" fill="#eff6ff"/>
+  <text x="1050" y="232" class="head">GATEWAY</text>
+  <text x="1050" y="265" class="body">Linux-шлюз с платами</text>
+  <text x="1050" y="319" class="head purple">SSH-СЕРВЕР · sshd :22</text>
+  <text x="1050" y="352" class="body">Для compute: только forwarding</text>
+  <text x="1050" y="405" class="head green">MCP-СЕРВЕР · dutkitd</text>
+  <text x="1050" y="441" class="body">127.0.0.1:8765 → платы</text>
+  <text x="1050" y="472" class="small muted">Машинный ключ: без shell / exec / SFTP</text>
+
+  <text x="45" y="583" class="head purple">1. Кто устанавливает SSH-соединение: клиент → сервер</text>
+  <text x="90" y="631" class="body">Workstation: ssh</text>
+  <path d="M280 625 H570" stroke="#7c3aed" stroke-width="4" marker-end="url(#ssh)"/>
+  <text x="585" y="631" class="body">Compute: sshd | ssh</text>
+  <path d="M830 625 H1210" stroke="#7c3aed" stroke-width="4" marker-end="url(#ssh)"/>
+  <text x="1230" y="631" class="body">Gateway: sshd</text>
+  <text x="300" y="665" class="small muted">Терминальная сессия</text>
+  <text x="905" y="665" class="small muted">Отдельный туннель с -L</text>
+
+  <text x="45" y="725" class="head green">2. Кто отправляет MCP-запросы: клиент → сервер</text>
+  <rect x="45" y="750" width="420" height="95" rx="12" fill="#ccfbf1"/>
+  <text x="65" y="787" class="body">Compute: агент → localhost:18765</text>
+  <text x="65" y="820" class="small muted">MCP-клиент обращается к forward</text>
+  <path d="M482 798 H545" stroke="#0f766e" stroke-width="4" marker-end="url(#mcp)"/>
+  <rect x="565" y="750" width="365" height="95" rx="12" fill="#ccfbf1"/>
+  <text x="585" y="787" class="body">Внутри готового SSH-туннеля</text>
+  <text x="585" y="820" class="small muted">По LAN; MCP не слушает LAN</text>
+  <path d="M947 798 H1010" stroke="#0f766e" stroke-width="4" marker-end="url(#mcp)"/>
+  <rect x="1030" y="750" width="425" height="95" rx="12" fill="#ccfbf1"/>
+  <text x="1050" y="787" class="body">Gateway: localhost:8765/mcp</text>
+  <text x="1050" y="820" class="small muted">dutkitd проверяет доступ → платы</text>
+
+  <text x="45" y="898" class="body">Клиент/сервер — роль в конкретном протоколе, а не постоянное свойство машины.</text>
+  <text x="45" y="934" class="body">SSH переносит MCP-трафик; ответы идут обратно. Аутентификация SSH и MCP — отдельная.</text>
+  <text x="45" y="973" class="small muted">Целевая схема, ещё не реализована · порты условные · выход инженера не закрывает машинный туннель</text>
+</svg>

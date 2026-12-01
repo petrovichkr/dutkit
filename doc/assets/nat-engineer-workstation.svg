@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1650" height="1230" viewBox="0 0 1650 1230" role="img" aria-labelledby="title desc">
+  <title id="title">DutKit: четыре роли на отдельных машинах, три сети за NAT</title>
+  <desc id="desc">Целевая, ещё не реализованная топология. Gateway, compute и workstation инженера каждый инициируют исходящее SSH-соединение к публичному bastion. Gateway через reverse forwarding предоставляет MCP/API на loopback bastion. Compute через reverse forwarding предоставляет свой SSH и через local forwarding получает MCP шлюза. Workstation подключается через SSH bastion к SSH compute. Агент и tmux/zellij работают на compute, платы и dutkitd на gateway. Стрелки сверху показывают инициаторов SSH, нижние строки отдельно показывают логические маршруты запросов. Роли можно совмещать на одном хосте; здесь показан случай четырёх отдельных хостов.</desc>
+  <defs>
+    <marker id="blue" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L12 6 L0 12 Z" fill="#2563eb"/></marker>
+    <marker id="amber" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L12 6 L0 12 Z" fill="#b45309"/></marker>
+    <marker id="violet" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0 0 L12 6 L0 12 Z" fill="#7c3aed"/></marker>
+    <marker id="teal" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0 0 L12 6 L0 12 Z" fill="#0f766e"/></marker>
+    <style>
+      text { font-family: "DejaVu Sans", sans-serif; fill: #17243b; }
+      .title { font-size: 34px; font-weight: 700; }
+      .subtitle { font-size: 19px; fill: #475569; }
+      .role { font-size: 23px; font-weight: 700; }
+      .body { font-size: 19px; }
+      .small { font-size: 16px; }
+      .port { font-size: 19px; font-family: "DejaVu Sans Mono", monospace; }
+      .white { fill: #fff; }
+      .muted { fill: #475569; }
+      .blue { fill: #1d4ed8; }
+      .amber { fill: #92400e; }
+      .violet { fill: #6d28d9; }
+      .teal { fill: #0f766e; }
+    </style>
+  </defs>
+  <rect width="1650" height="1230" fill="#f8fafc"/>
+  <text x="45" y="58" class="title">DutKit · инженер на отдельной рабочей станции</text>
+  <text x="45" y="94" class="subtitle">Четыре роли на четырёх хостах · gateway, compute и workstation находятся за разными NAT</text>
+
+  <rect x="525" y="130" width="600" height="260" rx="20" fill="#17243b"/>
+  <text x="555" y="171" class="role white">BASTION / SSH-PROXY</text>
+  <text x="555" y="204" class="body white">SSH-СЕРВЕР для трёх машин · без shell</text>
+  <rect x="550" y="222" width="550" height="48" rx="10" fill="#334155"/>
+  <text x="570" y="253" class="port white">SSH :22 · принимает исходящие подключения</text>
+  <rect x="550" y="282" width="265" height="80" rx="10" fill="#e0ecff"/>
+  <text x="566" y="311" class="small blue">Forward к MCP gateway</text>
+  <text x="566" y="343" class="port blue">127.0.0.1:28765</text>
+  <rect x="830" y="282" width="270" height="80" rx="10" fill="#fff1dc"/>
+  <text x="846" y="311" class="small amber">Forward к SSH compute</text>
+  <text x="846" y="343" class="port amber">127.0.0.1:2222</text>
+
+  <path d="M280 520 V485 H610 V397" fill="none" stroke="#2563eb" stroke-width="5" stroke-linejoin="round" marker-end="url(#blue)"/>
+  <path d="M825 520 V397" fill="none" stroke="#b45309" stroke-width="5" marker-end="url(#amber)"/>
+  <path d="M1370 520 V485 H1040 V397" fill="none" stroke="#7c3aed" stroke-width="5" stroke-linejoin="round" marker-end="url(#violet)"/>
+  <text x="75" y="442" class="body blue">Исходящее SSH №1</text>
+  <text x="75" y="467" class="small muted">Инициатор: gateway</text>
+  <text x="870" y="431" class="body amber">SSH №2</text>
+  <text x="870" y="457" class="small muted">из compute</text>
+  <text x="1180" y="442" class="body violet">Исходящее SSH №3</text>
+  <text x="1180" y="467" class="small muted">Инициатор: workstation</text>
+  <text x="45" y="877" class="small muted">Верхние стрелки показывают инициаторов SSH; логические пути запросов показаны отдельно ниже.</text>
+
+  <rect x="40" y="525" width="480" height="325" rx="18" fill="#eff6ff" stroke="#93b4ee" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="65" y="560" class="small blue">NAT A · частная сеть</text>
+  <text x="65" y="599" class="role">LINUX-ШЛЮЗ · gateway</text>
+  <text x="65" y="639" class="body">MCP-СЕРВЕР · dutkitd :8765</text>
+  <text x="65" y="676" class="body">SSH-КЛИЕНТ bastion · reverse MCP</text>
+  <rect x="65" y="698" width="57" height="43" rx="5" fill="#0f766e"/>
+  <path d="M74 692 V698 M86 692 V698 M98 692 V698 M110 692 V698 M74 741 V747 M86 741 V747 M98 741 V747 M110 741 V747" stroke="#0f766e" stroke-width="4"/>
+  <rect x="82" y="708" width="22" height="21" rx="3" fill="#99f6e4"/>
+  <text x="140" y="726" class="body">Платы подключены здесь</text>
+  <text x="65" y="785" class="small blue">-R: bastion:28765 → gateway:8765</text>
+  <text x="65" y="815" class="small muted">dutkitd слушает только 127.0.0.1:8765</text>
+
+  <rect x="585" y="525" width="480" height="325" rx="18" fill="#fffbeb" stroke="#e7bc70" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="610" y="560" class="small amber">NAT B · частная сеть</text>
+  <text x="610" y="599" class="role">АГЕНТСКАЯ МАШИНА · compute</text>
+  <text x="610" y="639" class="body">MCP-КЛИЕНТ · агент, сборка, тесты</text>
+  <text x="610" y="676" class="body">SSH-КЛИЕНТ bastion · -R и -L</text>
+  <text x="610" y="713" class="body">SSH-СЕРВЕР инженера → tmux/zellij</text>
+  <text x="610" y="746" class="small">sshd :22 · MCP forward: localhost:18765</text>
+  <text x="610" y="785" class="small amber">-R: bastion:2222 → compute:22</text>
+  <text x="610" y="815" class="small amber">-L: compute:18765 → bastion:28765</text>
+
+  <rect x="1130" y="525" width="480" height="325" rx="18" fill="#f5f3ff" stroke="#b9a2e8" stroke-width="2" stroke-dasharray="8 6"/>
+  <text x="1155" y="560" class="small violet">NAT C · частная сеть</text>
+  <text x="1155" y="599" class="role">РАБОЧЕЕ МЕСТО · workstation</text>
+  <text x="1155" y="639" class="body">Инженер · SSH-клиент · терминал</text>
+  <text x="1155" y="676" class="body">Через bastion → SSH compute</text>
+  <text x="1155" y="713" class="body">Управляет удалённой сессией агента</text>
+  <text x="1155" y="750" class="body">Не требует dutkitd или доступа к /dev</text>
+  <text x="1155" y="785" class="small violet">Только исходящее SSH-соединение</text>
+  <text x="1155" y="815" class="small muted">Один хост может выполнять несколько ролей</text>
+
+  <text x="45" y="905" class="role violet">1 · Инженер → рабочая сессия агента</text>
+  <rect x="45" y="926" width="430" height="66" rx="10" fill="#ede9fe"/>
+  <text x="65" y="966" class="body">Workstation: SSH-клиент инженера</text>
+  <path d="M489 959 H572" stroke="#7c3aed" stroke-width="4" marker-end="url(#violet)"/>
+  <rect x="590" y="926" width="450" height="66" rx="10" fill="#ede9fe"/>
+  <text x="610" y="953" class="body">Через SSH bastion → его loopback:2222</text>
+  <text x="610" y="978" class="small muted">Порт 2222 не доступен напрямую из Интернета</text>
+  <path d="M1054 959 H1147" stroke="#7c3aed" stroke-width="4" marker-end="url(#violet)"/>
+  <rect x="1165" y="926" width="440" height="66" rx="10" fill="#ede9fe"/>
+  <text x="1185" y="966" class="body">Compute: sshd → tmux / zellij → агент</text>
+
+  <text x="45" y="1041" class="role teal">2 · Агент → аппаратура через MCP/API</text>
+  <rect x="45" y="1062" width="430" height="66" rx="10" fill="#ccfbf1"/>
+  <text x="65" y="1102" class="body">Агент compute → MCP localhost:18765</text>
+  <path d="M489 1095 H572" stroke="#0f766e" stroke-width="4" marker-end="url(#teal)"/>
+  <rect x="590" y="1062" width="450" height="66" rx="10" fill="#ccfbf1"/>
+  <text x="610" y="1102" class="body">Bastion: только TCP forward :28765</text>
+  <path d="M1054 1095 H1147" stroke="#0f766e" stroke-width="4" marker-end="url(#teal)"/>
+  <rect x="1165" y="1062" width="440" height="66" rx="10" fill="#ccfbf1"/>
+  <text x="1185" y="1102" class="body">Gateway: dutkitd → adapters → платы</text>
+
+  <text x="45" y="1171" class="body">Forward-порты — loopback · машинные ключи — только нужные туннели · SSH и MCP: отдельная аутентификация</text>
+  <text x="45" y="1204" class="small muted">Целевая топология, ещё не проверенная end-to-end · порты условные · роли могут совмещаться на одном хосте</text>
+</svg>

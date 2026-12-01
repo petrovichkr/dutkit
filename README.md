@@ -1,8 +1,10 @@
 # DutKit
 
-A Rust service for a distributed embedded-development lab. Boards connect to a
-local Linux gateway; developers and CLI agents work on a compute host.
-OpenSSH provides connectivity, with CLI and MCP interfaces for lab operations.
+A Rust service for a distributed embedded-development lab. Four composable roles
+define the target topology: `gateway` owns hardware, `compute` runs the AI agent,
+builds and tests, `workstation` is the engineer's machine, and `bastion` connects
+NAT-hidden participants over OpenSSH. One host may perform multiple roles.
+CLI and MCP are the planned interfaces for lab operations.
 
 **Status: early implementation (stage A and partial B1).**
 A five-crate workspace provides tested
@@ -18,6 +20,14 @@ and verified hardware support are not available. The planned repository is `petr
 Publication is deferred until the PoC.
 
 ## Planned capabilities
+
+**Architectural foundation:** gateway is the MCP/API tool server and compute is
+its client. SSH is a restricted transport, not general access to gateway. In LAN,
+compute initiates SSH/local forwarding to gateway. Behind independent NATs,
+gateway reverse-forwards MCP/API to bastion; compute reverse-forwards its SSH
+endpoint and locally forwards gateway MCP/API. Workstation connects to compute
+directly or through bastion. Machine forwarding credentials and engineer SSH
+credentials have separate permissions; MCP/API authentication remains mandatory.
 
 - `dutkitd`: device registry, leases, jobs, audit trail, and hardware adapters.
 - `dutkit`: standalone CLI, structured JSON output, and installation lifecycle.
@@ -37,12 +47,19 @@ Gateway:     dutkitd → policy → registry/leases/jobs → adapters → boards
 MVP, one gateway is the authority for its resources. Gateway federation and
 global scheduling remain outside the defined architecture.
 
+The engineer can work at gateway, compute or a separate workstation. Required
+NAT routes keep engineer-to-agent SSH separate from agent-to-hardware MCP/API;
+only bastion's SSH endpoint is public. These are target MVP requirements, not
+implemented features. The agreed local PoC does not establish NAT support.
+See the [separate-workstation illustration](doc/assets/nat-engineer-workstation.png)
+and [role/topology decision](doc/adr/0004-deployment-roles-and-nat.md).
+
 ## Documentation
 
 The specification and initial design notes are currently in Russian.
 See the [documentation map](doc/README.md) for their status and authority.
 
-- [Specification v1.3](doc/dutkit-spec.md) — product requirements.
+- [Specification v1.4](doc/dutkit-spec.md) — product requirements.
 - [labgrid review](doc/labgrid-review.md) — source-backed findings and applicability.
 - [Resource architecture](doc/adr/0001-resource-model.md) — group leases and
   fail-closed recovery accepted; [local reconciliation design](doc/adr/0003-sqlite-safety-journal.md)
@@ -66,8 +83,9 @@ architectural experience; compatibility with labgrid is not claimed.
 ## Development and agent workflow
 
 Start with [AGENTS.md](AGENTS.md) and the [agent workflow guide](.agents/README.md).
-The [current handoff](.agents/handoffs/0006-mock-worker.md) captures progress,
-open questions, verification evidence and the next slice.
+The [current handoff](.agents/handoffs/0007-deployment-roles.md) captures architecture
+decisions and Docker test availability; the [implementation baseline](.agents/handoffs/0006-mock-worker.md)
+records runtime progress, verification evidence and open contracts.
 Build the foundation with `cargo build --workspace --locked` (Rust 1.88.0).
 The workspace boundaries follow §4 of the specification.
 

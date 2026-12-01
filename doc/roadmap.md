@@ -10,6 +10,41 @@ group leases/TTL, snapshots и policy/lease checks, serialized mock worker/read.
 HTTP/MCP/CLI, реальное оборудование и локальное reconciliation впереди.
 См. [срез B1](stage-b1.md), [leases](group-leases.md), [worker](mock-worker.md).
 
+## Основные требования к размещению
+
+Владелец утвердил 2026-12-02 четыре совмещаемые роли: `gateway`, `compute`,
+`workstation`, `bastion`. Роль не равна машине: хост может выполнять несколько
+ролей. Инженер работает за gateway, compute или отдельным workstation;
+gateway/compute/workstation могут быть за независимыми NAT. Два канала —
+инженер → сессия агента и агент → аппаратура — проходят через OpenSSH bastion,
+без публичных MCP/API listeners. См. TOP-01–09, матрицу LAN-01/NAT-01–03/COLOC-01–03
+в [спецификации §2](dutkit-spec.md) и [ADR 0004](adr/0004-deployment-roles-and-nat.md).
+Это обязательные требования целевого MVP, **пока не реализованные**.
+Архитектурная основа: gateway — MCP/API-сервер инструментов, compute — клиент;
+SSH-инициатор не меняет этих ролей. В LAN compute делает local forwarding к
+gateway, при NAT gateway и compute делают reverse forwarding своих сервисов
+на bastion. В этапе E обязательны forwarding-only профили и отрицательные тесты:
+машинные credentials не дают shell/exec/SFTP или доступ к посторонним портам.
+
+### Последовательность транспортного среза E
+
+1. Согласовать явный host/role-set и маршрут, аккаунты/ключи и поддерживаемые
+   версии OpenSSH; отдельно задать машинный транспорт и SSH инженера.
+2. Реализовать typed lifecycle plans и диагностику для **LAN-01**: workstation →
+   compute, compute → gateway с local forwarding. Приёмка на mock с настоящими
+   CLI/MCP, отдельной API-аутентификацией и отрицательными SSH-тестами.
+3. Добавить bastion-профили: gateway reverse MCP/API, compute reverse SSH и
+   local MCP/API, workstation jump к compute. Выполнить NAT-01–03 с запрещённым
+   входящим доступом к private hosts и loopback-only reverse listeners.
+4. Проверить COLOC-01–03, конфликты портов, host keys, независимый разрыв каналов,
+   сохранение tmux/zellij, fail-closed recovery. Отзыв ключей и завершение уже
+   открытых соединений проверять отдельно.
+5. Проверить повторный setup, отключённые службы, сохранение чужих конфигов и
+   диагностический вывод. Зафиксировать версии, команды и результаты матрицы.
+
+Эти пункты — план работ, не выполненная SSH-приёмка. Начало с LAN не исключает
+обязательных NAT-сценариев и не меняет согласованные границы локального PoC.
+
 ## Решения до этапа A
 
 - [x] Выбрать GitHub owner, видимость и лицензию: `petrovichkr`, public, Apache-2.0.
@@ -41,12 +76,15 @@ HTTP/MCP/CLI, реальное оборудование и локальное re
 | B2 | Авторизованные HTTP API + OpenAPI, CLI и rmcp tools/resources | Одинаковые результаты/ошибки; сквозной конфликт acquire CLI ↔ MCP |
 | C | UART ring buffer/cursors и фиксированные test profiles | PTY: binary/UTF-8, truncation, timeout, cancellation; затем согласованная плата |
 | D | USB inventory, debug status, identity checks | Ambiguous match, unplug/replug, многопортовый USB–UART; утверждённые устройства |
-| E | init/discover/setup/doctor/connect/status/logs, systemd/SSH templates | Чистая VM, повторный setup, SSH/MCP/CLI end-to-end, отсутствие TTY в обычных командах |
+| E | init/discover/setup/doctor/connect/status/logs, явное размещение четырёх совмещаемых ролей, systemd/SSH templates для обоих каналов | Чистая VM, повторный setup, LAN-01/NAT-01–03/COLOC-01–03 на mock с реальным MCP/CLI, отрицательные SSH-тесты, обрывы/переподключение tmux/zellij, loopback-only ports, отсутствие TTY в обычных командах |
 | E2 | Manifest, upgrade/uninstall, backup/rollback | Внешние изменения выявляются, чужие файлы сохраняются, отказ от подтверждения не меняет систему |
 | F | Прошивка/питание/USB-IP и operator approval | Отдельный согласованный набор hardware-приёмок |
 
 B2 на mock — первый сквозной демонстрационный срез, **не завершённый MVP**:
 Definition of Done исходной спеки требует A–E2 с явно учтёнными hardware blockers.
+Топология проверяется на mock независимо от реальных плат; hardware blockers
+не заменяют и не отменяют обязательную матрицу §2.4. Точный CLI/config-синтаксис
+набора ролей и provisioning согласовать до реализации этапа E.
 
 ## Проверки и публикация
 
@@ -54,6 +92,9 @@ Definition of Done исходной спеки требует A–E2 с явно
 GitHub-репозиторий и не выполнять push. Владелец согласовал локальный mock-only
 PoC 2026-12-01: [границы и критерии](poc.md). B2 и ограниченный mock UART-срез C
 составляют его основу; реальные платы, SSH-развёртывание и lifecycle вне приёмки PoC.
+Новые основные требования к ролям/NAT не расширяют эти границы автоматически:
+для переноса SSH-приёмки до публикации нужно отдельное согласование владельца.
+Локальный PoC не доказывает соответствие целевому MVP или работу через NAT.
 Перед публикацией привести README и документацию в соответствие с фактически
 проверенными возможностями PoC; предлагаемые ADR не выдавать за принятые решения.
 

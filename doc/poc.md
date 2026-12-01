@@ -3,6 +3,12 @@
 Согласованы владельцем 2026-12-01 при начале реализации. PoC ещё не выполнен.
 Полный MVP из §11 спецификации остаётся отдельной, более широкой целью.
 
+Уточнение 2026-12-02: четыре совмещаемые роли gateway/compute/workstation/bastion
+и сценарии NAT — основные требования целевого продукта/MVP, см.
+[спецификацию §2](dutkit-spec.md) и [ADR 0004](adr/0004-deployment-roles-and-nat.md).
+Этот локальный PoC их не подтверждает. Его согласованные границы сохраняются;
+включение SSH/NAT в приёмку до публикации требует отдельного решения владельца.
+
 ## Входит
 
 - Один локальный Linux gateway-процесс и несколько клиентов; только mock hardware.
@@ -36,7 +42,8 @@ reset/power, USB/IP, федерация gateway. Это не отменяет т
 - Схема групп согласована: обязательное `physical_resource_group` на каждом
   устройстве, без угадывания по identity. SQLite и локальное fail-closed
   reconciliation согласованы в [ADR 0003](adr/0003-sqlite-safety-journal.md).
-  Safety journal начат; leases и operator socket/unlock ещё не реализованы.
+   Safety journal и group leases реализованы во внутреннем core;
+   operator socket/unlock ещё не реализованы.
 - До B2: credentials provisioning/revocation и целевые MCP-клиенты/версии;
   rmcp выбрать по compatibility spike, а не только по успешной компиляции.
 - До UART-среза: владение сбором/логами, приватность предыдущего владельца,
