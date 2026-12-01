@@ -10,6 +10,10 @@ publish.workspace = true
 dutkit-protocol.workspace = true
 serde.workspace = true
 serde_yaml_ng.workspace = true
+rusqlite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

@@ -34,7 +34,9 @@ reset/power, USB/IP, федерация gateway. Это не отменяет т
 ## Решения до соответствующего среза
 
 - Схема групп согласована: обязательное `physical_resource_group` на каждом
-  устройстве, без угадывания по identity. До B1: SQLite и операторская процедура reconciliation.
+  устройстве, без угадывания по identity. SQLite и локальное fail-closed
+  reconciliation согласованы в [ADR 0003](adr/0003-sqlite-safety-journal.md).
+  Safety journal начат; leases и operator socket/unlock ещё не реализованы.
 - До B2: credentials provisioning/revocation и целевые MCP-клиенты/версии;
   rmcp выбрать по compatibility spike, а не только по успешной компиляции.
 - До UART-среза: владение сбором/логами, приватность предыдущего владельца,

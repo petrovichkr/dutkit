@@ -7,7 +7,9 @@
 ## Контекст
 
 Нужны воспроизводимые Rust edition 2024 workspace и проверки без оборудования.
-Контракты credentials, SQLite и клиентской совместимости MCP ещё открыты.
+На момент первого среза контракты credentials, SQLite и клиентской совместимости
+MCP были открыты. SQLite позднее выбран в [ADR 0003](0003-sqlite-safety-journal.md);
+credentials и MCP client compatibility остаются открытыми.
 
 ## Текущая основа
 

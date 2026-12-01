@@ -2,7 +2,8 @@
 
 ## Start here
 
-This repository has a stage-A foundation workspace, but no working service yet.
+This repository has stage-A foundations and a first B1 safety-journal slice,
+but no working service yet. Leases and adapter dispatch are not implemented.
 The product is DutKit; binaries are `dutkit` (CLI) and `dutkitd` (daemon), currently
 explicit failure stubs. Do not treat examples as implemented features.
 Publication is deferred until the PoC is complete. Do not create the GitHub
@@ -14,7 +15,7 @@ repository or push while the project is in this pre-PoC phase.
    `doc/dutkit-spec.md`. Requirements live in the specification;
    `doc/adr/` contains proposals unless explicitly accepted.
 3. Use `.agents/README.md` to load only the workflow needed for the task.
-   For current progress, read `.agents/handoffs/0003-resource-model.md`;
+   For current progress, read `.agents/handoffs/0004-safety-journal.md`;
    `.agents/handoffs/0001-implementation-start.md` records the original bootstrap.
 4. Define observable acceptance criteria, implement a bounded slice, and verify
    it. Ask about decisions that change public contracts; continue independent work.

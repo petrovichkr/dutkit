@@ -4,3 +4,4 @@ pub mod clock;
 pub mod config;
 pub mod policy;
 pub mod resources;
+pub mod storage;

@@ -1,6 +1,7 @@
 # Documentation map
 
-DutKit has an early stage-A foundation. No complete implementation stage has been accepted yet.
+DutKit has a stage-A foundation and first B1 safety-journal slice.
+No complete implementation stage has been accepted yet.
 
 ## Sources and status
 
@@ -9,10 +10,12 @@ DutKit has an early stage-A foundation. No complete implementation stage has bee
 | [Specification v1.3](dutkit-spec.md) | Target product requirements, including full MVP | Normative requirements; not a list of working features |
 | [Roadmap](roadmap.md) | Stages, open decisions and publication boundary | Planning |
 | [labgrid review](labgrid-review.md) | Source-backed architectural research | Static research, not a hardware validation |
-| [ADR 0001](adr/0001-resource-model.md) | Resource groups, state and recovery | Basis accepted by owner; reconciliation procedure pending |
+| [ADR 0001](adr/0001-resource-model.md) | Resource groups, state and recovery | Basis accepted by owner; implementation incomplete |
 | [ADR 0002](adr/0002-stage-a-baseline.md) | Toolchain/dependency baseline | Implemented baseline; proposed for further development |
 | [PoC scope](poc.md) | Mock-only acceptance boundary | Agreed by owner; not completed |
 | [Stage A](stage-a.md) | Foundation behavior, tests and limits | First bounded slice, not a running service |
+| [ADR 0003](adr/0003-sqlite-safety-journal.md) | SQLite and local reconciliation design | Accepted; socket/unlock not implemented |
+| [Stage B1](stage-b1.md) | Safety journal, audit and persistent blocks | First bounded storage slice; leases not implemented |
 
 The Russian specification is currently the authoritative requirements document.
 English README and agent instructions summarize it. Do not silently resolve a
@@ -35,4 +38,4 @@ and verification of its implementation are separate events.
 
 Use only `doc/` for product documentation; `.agents/` contains agent workflows.
 The next implementation session starts with the
-[current handoff](../.agents/handoffs/0003-resource-model.md).
+[current handoff](../.agents/handoffs/0004-safety-journal.md).

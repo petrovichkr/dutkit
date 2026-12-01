@@ -5,6 +5,8 @@
 ни один этап целиком пока не принят. См. [срез A](stage-a.md).
 Продолжение A: явные группы конфигурации, immutable catalog и process-local
 наблюдения identity/availability/generation; это ещё не leases/registry/recovery B1.
+Начат B1: SQLite safety journal/jobs/audit и сохраняемые recovery-блокировки;
+leases/TTL и связь с adapter I/O ещё впереди. См. [срез B1](stage-b1.md).
 
 ## Решения до этапа A
 
@@ -15,12 +17,14 @@
 - [x] PoC = один gateway и несколько клиентов; федерация вне PoC.
 - [ ] Определить модель аутентификации, provisioning/revocation credentials,
   поддерживаемые MCP-клиенты и их версии. Выбрать `rmcp` после compatibility spike.
-- [ ] Завершить выбор SQLite crate и поддерживаемых Linux ОС. Для среза A
-  зафиксирован Rust 1.88.0 / MSRV 1.88; см. [ADR 0002](adr/0002-stage-a-baseline.md).
+- [x] Выбрать SQLite: rusqlite с bundled SQLite, см. [ADR 0003](adr/0003-sqlite-safety-journal.md).
+- [ ] Выбрать поддерживаемые Linux ОС. Для среза A зафиксирован Rust 1.88.0 /
+  MSRV 1.88; см. [ADR 0002](adr/0002-stage-a-baseline.md).
 - [ ] Уточнить создание jobs: `uart_test_exchange` синхронный или возвращает job?
   Нужны semantics повторного request после потери ответа и idempotency key.
-- [ ] Определить, кто и как снимает блокировку после `outcome_unknown` в MVP;
-  операторские команды §4.1 сейчас отнесены к этапу 2.
+- [x] Согласовать локальное operator reconciliation для PoC: peer credentials,
+  конкретная группа/ревизия, подтверждение safe stop mock и оператора, audit;
+  **процедура ещё не реализована**, см. ADR 0003.
 - [ ] Уточнить UART read: сбор во время отсутствия lease, курсор после рестарта,
   очистка/доступ к логам предыдущего владельца, действие открытия порта на DTR/RTS.
 - [ ] Уточнить rollback миграций БД и источник доверия релизов для upgrade.

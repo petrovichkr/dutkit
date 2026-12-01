@@ -4,9 +4,12 @@ A Rust service for a distributed embedded-development lab. Boards connect to a
 local Linux gateway; developers and CLI agents work on a compute host.
 OpenSSH provides connectivity, with CLI and MCP interfaces for lab operations.
 
-**Status: early stage-A implementation.** A five-crate workspace provides tested
+**Status: early implementation (stage A and first B1 storage slice).**
+A five-crate workspace provides tested
 configuration/DTO validation, explicit resource groups, device definitions/observations,
-policy, clocks, and a deterministic mock adapter.
+policy, clocks, and a deterministic mock adapter. A daemon-owned SQLite safety
+journal persists job transitions, audit metadata and fail-closed recovery blocks;
+it is not wired to adapter execution, leases or transport endpoints yet.
 The CLI and daemon are failure stubs, not a running service. Release binaries
 and verified hardware support are not available. The planned repository is `petrovichkr/dutkit`.
 Publication is deferred until the PoC.
@@ -39,8 +42,10 @@ See the [documentation map](doc/README.md) for their status and authority.
 - [Specification v1.3](doc/dutkit-spec.md) — product requirements.
 - [labgrid review](doc/labgrid-review.md) — source-backed findings and applicability.
 - [Resource architecture](doc/adr/0001-resource-model.md) — group leases and
-  fail-closed recovery accepted; reconciliation procedure still pending.
+  fail-closed recovery accepted; [local reconciliation design](doc/adr/0003-sqlite-safety-journal.md)
+  agreed, not yet implemented.
 - [Agreed PoC scope](doc/poc.md) and [stage-A foundation](doc/stage-a.md).
+- [First B1 storage slice](doc/stage-b1.md) — guarantees and remaining boundaries.
 - [Roadmap](doc/roadmap.md) — implementation stages and acceptance criteria.
 - [Contributing](CONTRIBUTING.md).
 
@@ -56,7 +61,7 @@ architectural experience; compatibility with labgrid is not claimed.
 ## Development and agent workflow
 
 Start with [AGENTS.md](AGENTS.md) and the [agent workflow guide](.agents/README.md).
-The [current handoff](.agents/handoffs/0003-resource-model.md) captures progress,
+The [current handoff](.agents/handoffs/0004-safety-journal.md) captures progress,
 open questions, verification evidence and the next slice.
 Build the foundation with `cargo build --workspace --locked` (Rust 1.88.0).
 The workspace boundaries follow §4 of the specification.

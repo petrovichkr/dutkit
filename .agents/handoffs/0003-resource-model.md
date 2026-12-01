@@ -4,6 +4,10 @@ Status: in progress
 Date: 2026-12-01
 Base commit: 23f3b5a
 
+Historical handoff. On the next owner request this slice was committed locally
+as 3cb34d4. Continue from [handoff 0004](0004-safety-journal.md); the statements
+below describe the prior session, not the current checkout.
+
 ## Scope and acceptance
 
 Owner requested a commit and continued implementation. Created local commit
