@@ -18,6 +18,22 @@ spec.loader.exec_module(verify)
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_toml_example_replaces_deleted_tracked_yaml_in_working_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            (root / "config").mkdir()
+            old = root / "config/lab.example.yaml"
+            old.write_text("old source\n")
+            subprocess.run(["git", "add", "config/lab.example.yaml"], cwd=root, check=True)
+            old.unlink()
+            (root / "config/lab.example.toml").write_text("schema_version = 1\n")
+            (root / "config/topology.example.toml").write_text("schema_version = 1\n")
+            (root / "config/private.toml").write_text("not an automatic source\n")
+            self.assertEqual(verify.source_names(root, []), [
+                "config/lab.example.toml", "config/topology.example.toml",
+            ])
+
     def test_client_harness_sources_but_not_private_artifacts_are_included(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
