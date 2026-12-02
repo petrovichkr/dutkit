@@ -150,6 +150,11 @@ fn nested_aliases_special_nodes_modes_and_managed_overlap_fail_closed() {
     symlink("/etc/passwd", root.path().join("sshd/alias")).unwrap();
     assert!(plan_setup(root.path(), files(b"one"), "v1").is_err());
     fs::remove_file(root.path().join("sshd/alias")).unwrap();
+    let socket_path = root.path().join("sshd/socket");
+    let socket = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+    assert!(plan_setup(root.path(), files(b"one"), "v1").is_err());
+    drop(socket);
+    fs::remove_file(socket_path).unwrap();
     fs::write(root.path().join("sshd/source"), b"foreign").unwrap();
     fs::hard_link(
         root.path().join("sshd/source"),
@@ -239,11 +244,14 @@ fn managed_roots_cannot_overlap_in_either_direction() {
     // Managing the parent must not make its existing private child available
     // as a separate independent managed root.
     apply(&plan_setup(root.path(), files(b"one"), "v1").unwrap());
-    assert!(plan_setup(
-        &root.path().join("systemd"),
-        vec![DesiredFile::new("second", b"two".to_vec())],
-        "v1"
-    ).is_err());
+    assert!(
+        plan_setup(
+            &root.path().join("systemd"),
+            vec![DesiredFile::new("second", b"two".to_vec())],
+            "v1"
+        )
+        .is_err()
+    );
     assert!(!root.path().join("systemd/second").exists());
 }
 
@@ -251,8 +259,94 @@ fn managed_roots_cannot_overlap_in_either_direction() {
 fn snapshot_byte_budget_reserves_journal_and_temporary_files_before_writes() {
     let root = fixture();
     for n in 0..8 {
-        fs::write(root.path().join("systemd").join(format!("large{n}")), vec![b'x'; 1_048_576]).unwrap();
+        fs::write(
+            root.path().join("systemd").join(format!("large{n}")),
+            vec![b'x'; 1_048_576],
+        )
+        .unwrap();
     }
     assert!(plan_setup(root.path(), files(b"one"), "v1").is_err());
     assert!(!root.path().join(".dutkit-pending.json").exists());
+}
+
+#[test]
+fn nested_foreign_collision_and_missing_rollback_parent_do_not_adopt_or_create() {
+    let root = fixture();
+    let leaf = root.path().join("systemd/foo.service");
+    fs::write(&leaf, b"one").unwrap();
+    fs::set_permissions(&leaf, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(plan_setup(root.path(), files(b"one"), "v1").is_err());
+    fs::remove_file(&leaf).unwrap();
+    apply(
+        &plan_setup(
+            root.path(),
+            vec![DesiredFile::new("systemd/foo.service", b"one".to_vec())],
+            "v1",
+        )
+        .unwrap(),
+    );
+    apply(
+        &plan_upgrade(
+            root.path(),
+            vec![DesiredFile::new("sshd/foo.conf", b"two".to_vec())],
+            "v2",
+        )
+        .unwrap(),
+    );
+    fs::remove_dir(root.path().join("systemd")).unwrap();
+    assert!(plan_rollback(root.path()).is_err());
+    assert!(!root.path().join("systemd").exists());
+    assert_eq!(fs::read(root.path().join("sshd/foo.conf")).unwrap(), b"two");
+    assert!(!root.path().join(".dutkit-pending.json").exists());
+}
+
+#[test]
+fn nested_recovery_restores_replaced_and_removed_leaves_without_schema_changes() {
+    let root = fixture();
+    let leaf = root.path().join("systemd/foo.service");
+    fs::write(&leaf, b"after").unwrap();
+    fs::set_permissions(&leaf, fs::Permissions::from_mode(0o600)).unwrap();
+    let marker = root.path().join(".dutkit-pending.json");
+    let journal = serde_json::json!({"schema": 1, "changes": [
+        {"path": "systemd/foo.service", "before": b"before", "after": b"after"},
+        {"path": "sshd/foo.conf", "before": b"restore", "after": null}
+    ]});
+    fs::write(&marker, serde_json::to_vec(&journal).unwrap()).unwrap();
+    fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+    apply(&plan_recovery(root.path()).unwrap());
+    assert_eq!(fs::read(&leaf).unwrap(), b"before");
+    assert_eq!(
+        fs::read(root.path().join("sshd/foo.conf")).unwrap(),
+        b"restore"
+    );
+    assert!(!marker.exists());
+    assert!(!root.path().join(".dutkit-write.tmp").exists());
+}
+
+#[test]
+fn journal_metadata_cannot_target_reserved_nested_components() {
+    let root = fixture();
+    let marker = root.path().join(".dutkit-pending.json");
+    for path in [
+        "systemd/.dutkit-manifest.json",
+        "systemd/../escape",
+        "systemd//file",
+        ".dutkit-manifest.json/file",
+    ] {
+        fs::write(
+            &marker,
+            serde_json::to_vec(&serde_json::json!({
+                "schema": 1,
+                "changes": [{"path": path, "before": null, "after": null}]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(matches!(
+            plan_recovery(root.path()),
+            Err(LifecycleError::CorruptMetadata)
+        ));
+        assert!(marker.exists());
+    }
 }

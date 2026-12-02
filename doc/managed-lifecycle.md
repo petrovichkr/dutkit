@@ -23,8 +23,8 @@ SHA-256 здесь — контроль изменений собственны�
   `contents_after(name)` позволяет доверенному local caller отдельно показать
   точные новые bytes без файлового I/O.
   План содержит конкретные bytes внутри процесса, без serde-входа и публичных
-  mutable fields. Он привязан к пути, inode каталога, снимку всех его файлов,
-  включая чужие, и точному набору изменений.
+  mutable fields. Он привязан к пути, inode каталога, рекурсивному снимку всех
+  файлов и каталогов (включая чужие и пустые), и точному набору изменений.
 - `apply_plan(&plan, Some(LocalApproval::for_plan(&plan)))` применяет именно
   этот план. `None` или approval другого плана дают `Declined` до записи.
   Конструктор — **утверждение доверенного локального caller о review**, а не
@@ -42,13 +42,16 @@ SHA-256 здесь — контроль изменений собственны�
   owned файла — конфликт, даже при совпадающем содержимом. Повторный rollback
   без backup не реализует toggle и отказывается.
 - `plan_uninstall(root)` удаляет только неизменные owned файлы, manifest и
-  проверенный backup. Не удаляет root, сторонние файлы и системные зависимости.
+  проверенный backup. Не удаляет root, никакие вложенные каталоги (даже пустые),
+  сторонние файлы и системные зависимости.
   Это не политика удаления пользовательских данных настоящей установки.
 
 Планирование и обычные отказы не пишут файлы. Перед первой записью application
 повторно сверяет полный snapshot; добавление, замена, chmod или изменение файла
-после планирования дают `StalePlan`. Metadata включает inode, UID, mode, size,
-mtime/ctime с наносекундами и SHA-256. Atime не является drift.
+после планирования дают `StalePlan` либо fail-closed ошибку небезопасного дерева.
+Metadata включает inode, UID, mode, size, mtime/ctime с наносекундами и SHA-256
+файлов; directory stamps входят в deterministic snapshot, включая пустые
+каталоги. Atime не является drift.
 
 ## Файловая граница
 
@@ -60,28 +63,47 @@ Linux-only; на других платформах API возвращает `Uns
 Путь root открывается покомпонентно через rustix `openat` с `NOFOLLOW`;
 недоверенные/writable ancestors отвергаются, кроме root-owned sticky каталога
 вроде `/tmp`. Все последующие чтения/записи/unlink/rename привязаны к retained
-FD. В supplied root разрешены только обычные файлы текущего UID с одним hard
-link; symlink, hardlink, FIFO, socket и вложенный каталог блокируют операции,
-но не удаляются. Это намеренно более узкая граница, чем файловая система хоста.
+FD. В supplied root разрешены обычные файлы текущего UID с одним hard link и
+**заранее существующие** каталоги текущего UID с ровно 0700. Все каталоги дерева
+проверяются, даже если desired files в них не записываются. Symlink, hardlink
+файла, FIFO, socket, каталог с чужим UID/неверным mode или другой filesystem
+блокируют операции, но не удаляются. Повторный directory inode в дереве также
+отвергается. Это намеренно более узкая граница, чем файловая система хоста.
 
-В этом срезе relative paths — **только одно имя**, до 128 ASCII bytes: буквы,
-цифры, пробел, `-`, `_`, `.`; начальная точка запрещена. Absolute paths, `..`,
-separator, nested components и metadata names не принимаются в desired files.
+Relative paths могут содержать до четырёх компонентов-каталогов и одно имя
+файла, например `systemd/foo.service` и `sshd/foo.conf`. Каждый компонент —
+до 128 ASCII bytes: буквы, цифры, пробел, `-`, `_`, `.`; начальная точка
+запрещена **в каждом компоненте**. Absolute paths, `..`, `.`, пустые компоненты,
+повторный/trailing separator и metadata names в desired files не принимаются.
+Прежние одноимённые файлы поддерживаются без переименования/flattening.
 Root также не допускает `..`/symlink components. Version — непустой короткий
 идентификатор из букв/цифр и `._-+`, не URL и не bearer.
+
+Ни library, ни managed CLI не создают каталогов и не меняют их permissions:
+вызывающая сторона заранее предоставляет существующий private root и нужные
+private parents. Отсутствующий parent или directory вместо file leaf — отказ
+плана до записи. Metadata разрешена **только в root**: вложенные manifest,
+backup, pending/temp names блокируют всё дерево, а private managed ancestor
+блокирует использование его подкаталога как отдельного root. Пересекающиеся
+установки не принимаются во владение.
 
 Owned файлы, `.dutkit-manifest.json`, `.dutkit-backup.json`,
 `.dutkit-pending.json` и `.dutkit-write.tmp` создаются exclusive с mode 0600;
 mode фиксируется через descriptor только для нового собственного файла.
-Manifest schema 1 содержит только version и map `owned name -> SHA-256`.
+Manifest schema 1 содержит только version и map `relative path -> SHA-256`.
 Backup schema 1 содержит прежний manifest и bytes его файлов; digests
 проверяются до применения. JSON отвергает неизвестные struct fields.
+Manifest, backup и journal сохраняют schema 1 без новых полей: старые flat keys
+и новые строгие relative paths поддерживаются одним reader, миграции нет.
 Metadata authoritative только внутри доверенного private root: контрольные
 суммы не защищают от владельца UID, намеренно переписывающего сам manifest.
 
 Пределы: 64 desired файла, суммарно до 256 KiB desired bytes, 1 MiB на чтение
-одного файла/JSON, 8 MiB на snapshot. Union старых, новых и чужих имён должен
-оставлять место для journal/temp в пределе 68 entries. JSON-представление
+одного файла/JSON, 8 MiB на snapshot, не более 16 вложенных каталогов и глубина
+каталогов не более 4. Union старых, новых и чужих файлов и каталогов должен
+оставлять место для journal/temp в пределе 128 entries (root не считается).
+План консервативно резервирует byte budget для journal, роста файлов и самого
+большого replacement temp до первой записи. JSON-представление
 плана/backup/journal также ограничено 1 MiB, поэтому эффективный byte budget
 зависит от содержимого. Превышение отвергается до записи.
 
@@ -98,7 +120,10 @@ Metadata authoritative только внутри доверенного private 
 before/after bytes. Это durable record для interruption, **не live-writer lock**.
 Backup записывается до замены managed файлов. Новые файлы создаются exclusive;
 замена существующего файла, включая manifest, использует exclusive private
-temp, file fsync, rename и directory fsync. После всех действий проверяются
+temp **в root**, file fsync, FD-relative rename в проверенный parent и fsync
+destination parent и root. Cross-device/другая ошибка rename не вызывает
+copy fallback или повторный side effect, а оставляет `NeedsRecovery`.
+После всех действий проверяются
 результирующие bytes/modes, затем удаляется marker и fsync-ится каталог.
 Эти служебные journal/temp действия подразумеваются application API и не
 являются отдельными desired файлами в `review()`.
@@ -122,7 +147,12 @@ Unknown bytes/foreign collision не перезаписываются. Recovery 
 требует ручного локального review: автоматического удаления/«adoption» нет.
 
 Внешнее изменение **до** применения проверяется до первой записи; дальнейшие
-шаги повторно проверяют ожидаемые bytes. Граница private UID не защищает от
+шаги повторно проверяют ожидаемые bytes. Parent descriptors первого полного
+snapshot удерживаются до конца application: каждый дальнейший walk и каждая
+запись сверяют directory identity/mode, не принимая replacement parent даже
+при совпадающем содержимом. Собственные записи закономерно меняют parent mtime;
+после начальной проверки полного snapshot это не вызывает ложный `StalePlan`.
+Граница private UID не защищает от
 враждебного concurrent writer того же UID между проверкой и rename/unlink.
 Необходимо исключительное локальное администрирование root; advisory directory
 `flock` сериализует только cooperating callers, включая normal/recovery apply.
@@ -146,8 +176,29 @@ injection реального disk I/O, не VM/systemd acceptance и не hardwa
 и recovery проходят. Проверен Linux lock на RDONLY directory FD без sidecar;
 это не доказательство работы на любой сетевой/необычной файловой системе.
 
+`crates/dutkit-core/tests/lifecycle_nested.rs` дополнительно проверяет private
+`systemd/foo.service` / `sshd/foo.conf`: setup/no-op/upgrade/schema-1 backup/
+rollback/uninstall с сохранением чужих файлов и всех каталогов; восстановление
+созданных, заменённых и удалённых nested leaves; forbidden paths/metadata,
+missing parents, symlink/hardlink/socket, directory mode, ancestor/descendant
+managed overlap, пустые каталоги и replacement parent после review, depth/
+folder/entry/byte bounds. Unit tests отдельно проверяют replacement parent между
+собственными записями (включая сохранение одинаковых bytes) и recovery на границе
+entry budget. Directory creation/removal используется только для подготовки
+изолированных тестов, не как действие lifecycle library.
+
+TDD checkpoints nested-среза: `9a75aa0` — initial nested setup test скомпилирован
+и упал с `Conflict` до поддержки каталогов; `dd7d787` — после первого minimal
+fix оставались два воспроизводимых отказа assertions для ancestor overlap и
+резерва 8 MiB transient budget. После исправления:
+`cargo test -p dutkit-core --locked` — 149 PASS (12 nested integration, 12 прежних
+flat integration, 6 lifecycle unit tests и остальные core tests);
+`cargo clippy -p dutkit-core --all-targets --locked -- -D warnings` — PASS.
+Coverage-процент не измерялся; эти тесты не доказывают 80% coverage,
+mount namespace/fault-injection или power-loss безопасность.
+
 CLI-слой с локальным exact-digest подтверждением описан ниже.
-Host service actions, многокомпонентные пути, миграции БД, release provenance,
+Host service actions, создание/удаление каталогов, миграции БД, release provenance,
 подписи, политика credentials/user-data и power-loss acceptance остаются
 отдельными задачами. Этот срез не расширяет разрешение на хостовые операции.
 
@@ -200,8 +251,10 @@ Enter. Нет trimming, `yes`, argv approval или pipe approval. Неверн�
 cooperating applications могут завершиться, после чего старый план откажет.
 
 Неизвестный/отсутствующий root не создаётся. Нет implicit root,
-неявного исправления permissions или усечения вложенных путей шаблонов топологии
-до flat filenames. Эта группа независима от `setup --topology ... --plan`.
+неявного создания вложенных каталогов, исправления permissions или усечения
+путей шаблонов топологии до flat filenames. Эта группа независима от
+`setup --topology ... --plan`; nested paths лишь закрывают совместимость private
+config files с generated templates, а не устанавливают systemd/SSH на хост.
 
 Bundle — отдельный **локальный TOML** документ, не основной lab/topology config,
 не JSON fallback и не release manifest:

@@ -198,7 +198,7 @@ fn helper_bundle_parser_is_strict_toml_and_bounded() {
         "schema_version=1\nversion='v1'\nfiles=[]\nsource='https://invalid/'",
         "schema_version=1\nversion='v1'\n[[files]]\npath='config'\ncontent='secret'\ncommand='run'",
         "schema_version=1\nversion='v1'\n[[files]]\npath='config'",
-        "schema_version=1\nversion='v1'\n[[files]]\npath='a/b'\ncontent='literal'",
+        "schema_version=1\nversion='v1'\n[[files]]\npath='a//b'\ncontent='literal'",
         "schema_version=1\nversion='v1'\n[[files]]\npath='../config'\ncontent='literal'",
         "schema_version=1\nversion='v1'\n[[files]]\npath='/config'\ncontent='literal'",
         "schema_version=1\nversion='v1'\n[[files]]\npath='config'\ncontent='x'\n[[files]]\npath='config'\ncontent='x'",
@@ -599,6 +599,82 @@ fn apply_actual_pty_setup_upgrade_rollback_uninstall_preserves_foreign() {
     );
     assert_eq!(fs::read(root.join("foreign")).unwrap(), b"keep");
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+}
+
+#[test]
+fn actual_generated_topology_files_apply_only_inside_existing_private_subdirectories() {
+    let input = private_root();
+    let topology = input.path().join("topology.toml");
+    fs::write(
+        &topology,
+        include_bytes!("../../../config/topology.example.toml"),
+    )
+    .unwrap();
+    fs::set_permissions(&topology, fs::Permissions::from_mode(0o600)).unwrap();
+    for host in ["compute", "bastion"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dutkit"))
+            .args(["--output", "json", "setup", "--topology"])
+            .arg(&topology)
+            .args(["--host", host, "--plan"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let plan: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let files = plan["data"]["files"].as_array().unwrap();
+        assert!(!files.is_empty());
+        let root = private_root();
+        let mut bundle = "schema_version=1\nversion='generated-v1'\n".to_owned();
+        for file in files {
+            let path = file["path"].as_str().unwrap();
+            let contents = file["contents"].as_str().unwrap();
+            assert!(contents.is_ascii());
+            let parent = root
+                .path()
+                .join(std::path::Path::new(path).parent().unwrap());
+            if !parent.exists() {
+                fs::create_dir(&parent).unwrap();
+                fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            bundle.push_str(&format!(
+                "[[files]]\npath={}\ncontent={}\n",
+                serde_json::json!(path),
+                serde_json::json!(contents)
+            ));
+        }
+        let bundle_path = input.path().join(format!("{host}-bundle.toml"));
+        fs::write(&bundle_path, bundle).unwrap();
+        fs::set_permissions(&bundle_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let foreign = root.path().join(if host == "compute" {
+            "systemd/foreign.service"
+        } else {
+            "sshd/foreign.conf"
+        });
+        fs::write(&foreign, "foreign configuration, not adopted").unwrap();
+        let applied = terminal_apply(root.path(), "setup", Some(&bundle_path), "approve");
+        assert_eq!(applied["exit"], 0);
+        for file in files {
+            assert_eq!(
+                fs::read_to_string(root.path().join(file["path"].as_str().unwrap())).unwrap(),
+                file["contents"].as_str().unwrap()
+            );
+        }
+        assert_eq!(
+            terminal_apply(root.path(), "setup", Some(&bundle_path), "approve")["output"]["data"]["noop"],
+            true
+        );
+        assert_eq!(
+            terminal_apply(root.path(), "uninstall", None, "approve")["exit"],
+            0
+        );
+        for file in files {
+            assert!(!root.path().join(file["path"].as_str().unwrap()).exists());
+        }
+        assert_eq!(
+            fs::read_to_string(&foreign).unwrap(),
+            "foreign configuration, not adopted"
+        );
+        assert!(foreign.parent().unwrap().is_dir());
+    }
 }
 
 #[test]

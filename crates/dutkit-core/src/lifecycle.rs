@@ -1,5 +1,5 @@
 //! Local managed test/configuration files only; no service or process executor.
-//! Linux descriptor anchors, bounded flat paths, immutable reviewable plans.
+//! Linux descriptor anchors, bounded existing directories, immutable reviewable plans.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -11,6 +11,9 @@ const PENDING: &str = ".dutkit-pending.json";
 const TEMP: &str = ".dutkit-write.tmp";
 const MAX_BYTES: usize = 1_048_576;
 const MAX_FILES: usize = 64;
+const MAX_DEPTH: usize = 4;
+const MAX_FOLDERS: usize = 16;
+const MAX_ENTRIES: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleError {
@@ -185,12 +188,16 @@ fn hash(bytes: &[u8]) -> String {
         .collect()
 }
 fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_ .".contains(&b))
+    let components: Vec<_> = name.split('/').collect();
+    components.len() <= MAX_DEPTH + 1
+        && components.iter().all(|component| {
+            !component.is_empty()
+                && component.len() <= 128
+                && !component.starts_with('.')
+                && component
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_ .".contains(&b))
+        })
 }
 fn metadata_name(name: &str) -> bool {
     [MANIFEST, BACKUP, PENDING, TEMP].contains(&name)
@@ -237,6 +244,8 @@ mod platform {
         process::geteuid,
     };
     use std::{
+        cell::RefCell,
+        collections::BTreeSet,
         fs::File,
         io::{Read, Write},
         os::fd::AsRawFd,
@@ -246,8 +255,10 @@ mod platform {
     pub(super) struct Root {
         pub file: File,
         path: std::path::PathBuf,
+        directories: RefCell<Option<BTreeMap<String, File>>>,
+        reviewed_stamps: RefCell<Option<BTreeMap<String, Stamp>>>,
     }
-    #[derive(Serialize)]
+    #[derive(Clone, PartialEq, Eq, Serialize)]
     struct Stamp {
         dev: u64,
         ino: u64,
@@ -264,6 +275,53 @@ mod platform {
         pub bytes: BTreeMap<String, Vec<u8>>,
         pub modes: BTreeMap<String, u32>,
         pub snapshot: String,
+        pub directories: BTreeSet<String>,
+        stamps: BTreeMap<String, Stamp>,
+    }
+    #[derive(Default)]
+    struct Walk {
+        stamps: BTreeMap<String, Stamp>,
+        bytes: BTreeMap<String, Vec<u8>>,
+        modes: BTreeMap<String, u32>,
+        directories: BTreeMap<String, File>,
+        total: usize,
+    }
+    fn directory_flags() -> OFlags {
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+    }
+    fn private_directory(stat: &fs::Stat) -> bool {
+        FileType::from_raw_mode(stat.st_mode) == FileType::Directory
+            && stat.st_uid == geteuid().as_raw()
+            && stat.st_mode & 0o7777 == 0o700
+    }
+    fn same_identity(before: &fs::Stat, after: &fs::Stat) -> bool {
+        before.st_dev == after.st_dev
+            && before.st_ino == after.st_ino
+            && before.st_mode == after.st_mode
+            && before.st_uid == after.st_uid
+    }
+    fn same_directory(before: &fs::Stat, after: &fs::Stat) -> bool {
+        same_identity(before, after)
+            && before.st_mtime == after.st_mtime
+            && before.st_mtime_nsec == after.st_mtime_nsec
+            && before.st_ctime == after.st_ctime
+            && before.st_ctime_nsec == after.st_ctime_nsec
+    }
+    impl Stamp {
+        fn new(stat: &fs::Stat, digest: String) -> Self {
+            Self {
+                dev: stat.st_dev,
+                ino: stat.st_ino,
+                mode: stat.st_mode,
+                uid: stat.st_uid,
+                size: stat.st_size,
+                mtime: stat.st_mtime,
+                mtimens: stat.st_mtime_nsec,
+                ctime: stat.st_ctime,
+                ctimens: stat.st_ctime_nsec,
+                digest,
+            }
+        }
     }
     impl Root {
         /// Linux flock follows this retained directory open description. Drop
@@ -291,6 +349,18 @@ mod platform {
                 fs::open("/", flags, Mode::empty()).map_err(|_| LifecycleError::UnsafeRoot)?;
             for component in path.components() {
                 if let Component::Normal(name) = component {
+                    // A private managed ancestor owns this whole bounded tree.
+                    // Only lstat the reserved names; never read ancestor data
+                    // or follow a marker alias while checking overlap.
+                    let parent = fs::fstat(&fd).map_err(|_| LifecycleError::UnsafeRoot)?;
+                    if private_directory(&parent) {
+                        for marker in [MANIFEST, BACKUP, PENDING, TEMP] {
+                            match fs::statat(&fd, marker, AtFlags::SYMLINK_NOFOLLOW) {
+                                Err(rustix::io::Errno::NOENT) => {}
+                                _ => return Err(LifecycleError::UnsafeRoot),
+                            }
+                        }
+                    }
                     fd = fs::openat(&fd, name, flags, Mode::empty())
                         .map_err(|_| LifecycleError::UnsafeRoot)?;
                 }
@@ -309,19 +379,63 @@ mod platform {
             Ok(Self {
                 file: File::from(fd),
                 path,
+                directories: RefCell::new(None),
+                reviewed_stamps: RefCell::new(None),
             })
         }
         pub fn snapshot(&self) -> Result<State> {
             let root = fs::fstat(&self.file).map_err(|_| LifecycleError::Io)?;
-            if root.st_uid != geteuid().as_raw() || root.st_mode & 0o7777 != 0o700 {
+            if !private_directory(&root) {
                 return Err(LifecycleError::UnsafeRoot);
             }
-            let mut stamps = BTreeMap::new();
-            let mut bytes = BTreeMap::new();
-            let mut modes = BTreeMap::new();
-            let mut total = 0;
+            let mut walk = Walk::default();
+            self.walk(&self.file, "", 0, root.st_dev, &mut walk)?;
+            let after = fs::fstat(&self.file).map_err(|_| LifecycleError::Io)?;
+            if !same_directory(&root, &after) {
+                return Err(LifecycleError::Conflict);
+            }
+            let mut retained = self.directories.borrow_mut();
+            if let Some(previous) = retained.as_ref() {
+                if previous.len() != walk.directories.len() {
+                    return Err(LifecycleError::Conflict);
+                }
+                for (name, dir) in previous {
+                    let current = walk.directories.get(name).ok_or(LifecycleError::Conflict)?;
+                    if !same_identity(
+                        &fs::fstat(dir).map_err(|_| LifecycleError::Io)?,
+                        &fs::fstat(current).map_err(|_| LifecycleError::Io)?,
+                    ) {
+                        return Err(LifecycleError::Conflict);
+                    }
+                }
+            }
+            let directories = walk.directories.keys().cloned().collect();
+            let snapshot = hash(&encode(&(Stamp::new(&root, String::new()), &walk.stamps))?);
+            // Retain every parent from the first complete snapshot for this
+            // application. Later snapshots may accept our own mtime changes,
+            // but must never adopt a replaced directory, even with equal bytes.
+            if retained.is_none() {
+                *retained = Some(walk.directories);
+                *self.reviewed_stamps.borrow_mut() = Some(walk.stamps.clone());
+            }
+            Ok(State {
+                bytes: walk.bytes,
+                modes: walk.modes,
+                snapshot,
+                directories,
+                stamps: walk.stamps,
+            })
+        }
+        fn walk(
+            &self,
+            dir: &File,
+            prefix: &str,
+            depth: usize,
+            dev: u64,
+            walk: &mut Walk,
+        ) -> Result<()> {
             // procfs refers to our retained directory descriptor, not a supplied symlink.
-            let entries = std::fs::read_dir(format!("/proc/self/fd/{}", self.file.as_raw_fd()))
+            let entries = std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))
                 .map_err(|_| LifecycleError::Io)?;
             for entry in entries {
                 let entry = entry.map_err(|_| LifecycleError::Io)?;
@@ -329,48 +443,101 @@ mod platform {
                     .file_name()
                     .into_string()
                     .map_err(|_| LifecycleError::Conflict)?;
-                if stamps.len() >= MAX_FILES + 4 {
+                if walk.stamps.len() >= MAX_ENTRIES {
                     return Err(LifecycleError::Conflict);
                 }
-                let (data, stamp) = self.read(&name)?;
-                modes.insert(name.clone(), stamp.mode & 0o7777);
-                total += data.len();
-                if total > MAX_BYTES * 8 {
+                let path = if prefix.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{prefix}/{name}")
+                };
+                // Lifecycle metadata is authoritative at the root only. Never
+                // traverse or adopt another managed root inside this one.
+                if !prefix.is_empty() && metadata_name(&name) {
                     return Err(LifecycleError::Conflict);
                 }
-                stamps.insert(name.clone(), stamp);
-                bytes.insert(name, data);
+                let before = fs::statat(dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                    .map_err(|_| LifecycleError::Conflict)?;
+                if FileType::from_raw_mode(before.st_mode) == FileType::Directory {
+                    if depth >= MAX_DEPTH
+                        || walk.directories.len() >= MAX_FOLDERS
+                        || !private_directory(&before)
+                        || before.st_dev != dev
+                        || metadata_name(&name)
+                    {
+                        return Err(LifecycleError::Conflict);
+                    }
+                    let child = File::from(
+                        fs::openat(dir, name.as_str(), directory_flags(), Mode::empty())
+                            .map_err(|_| LifecycleError::Conflict)?,
+                    );
+                    let opened = fs::fstat(&child).map_err(|_| LifecycleError::Io)?;
+                    if !same_directory(&before, &opened) {
+                        return Err(LifecycleError::Conflict);
+                    }
+                    // Reject duplicate directory identities (for example a
+                    // bind-mounted alias) rather than manage one tree twice.
+                    let root = fs::fstat(&self.file).map_err(|_| LifecycleError::Io)?;
+                    if (opened.st_dev, opened.st_ino) == (root.st_dev, root.st_ino) {
+                        return Err(LifecycleError::Conflict);
+                    }
+                    for other in walk.directories.values() {
+                        let other = fs::fstat(other).map_err(|_| LifecycleError::Io)?;
+                        if (opened.st_dev, opened.st_ino) == (other.st_dev, other.st_ino) {
+                            return Err(LifecycleError::Conflict);
+                        }
+                    }
+                    if let Some(retained) = self.directories.borrow().as_ref() {
+                        let previous = retained.get(&path).ok_or(LifecycleError::Conflict)?;
+                        if !same_identity(
+                            &fs::fstat(previous).map_err(|_| LifecycleError::Io)?,
+                            &opened,
+                        ) {
+                            return Err(LifecycleError::Conflict);
+                        }
+                    }
+                    walk.stamps
+                        .insert(path.clone(), Stamp::new(&opened, String::new()));
+                    // Insert before recursion so the global folder bound applies
+                    // to ancestors too, rather than only completed branches.
+                    walk.directories.insert(
+                        path.clone(),
+                        child.try_clone().map_err(|_| LifecycleError::Io)?,
+                    );
+                    self.walk(&child, &path, depth + 1, dev, walk)?;
+                    let after = fs::fstat(&child).map_err(|_| LifecycleError::Io)?;
+                    let linked = fs::statat(dir, name.as_str(), AtFlags::SYMLINK_NOFOLLOW)
+                        .map_err(|_| LifecycleError::Conflict)?;
+                    if !same_directory(&opened, &after) || !same_directory(&after, &linked) {
+                        return Err(LifecycleError::Conflict);
+                    }
+                } else {
+                    let (data, stamp) = Self::read_at(dir, &name, &path)?;
+                    walk.modes.insert(path.clone(), stamp.mode & 0o7777);
+                    walk.total += data.len();
+                    if walk.total > MAX_BYTES * 8 {
+                        return Err(LifecycleError::Conflict);
+                    }
+                    walk.stamps.insert(path.clone(), stamp);
+                    walk.bytes.insert(path, data);
+                }
             }
-            let snapshot = hash(&encode(&(
-                root.st_dev,
-                root.st_ino,
-                root.st_mode,
-                root.st_mtime,
-                root.st_mtime_nsec,
-                root.st_ctime,
-                root.st_ctime_nsec,
-                stamps,
-            ))?);
-            Ok(State {
-                bytes,
-                modes,
-                snapshot,
-            })
+            Ok(())
         }
-        fn read(&self, name: &str) -> Result<(Vec<u8>, Stamp)> {
-            let before = fs::statat(&self.file, name, AtFlags::SYMLINK_NOFOLLOW)
+        fn read_at(dir: &File, name: &str, path: &str) -> Result<(Vec<u8>, Stamp)> {
+            let before = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)
                 .map_err(|_| LifecycleError::Conflict)?;
             if FileType::from_raw_mode(before.st_mode) != FileType::RegularFile
                 || before.st_uid != geteuid().as_raw()
                 || before.st_nlink != 1
                 || before.st_size < 0
                 || before.st_size as u64 > MAX_BYTES as u64
-                || (metadata_name(name) && before.st_mode & 0o7777 != 0o600)
+                || (metadata_name(path) && before.st_mode & 0o7777 != 0o600)
             {
                 return Err(LifecycleError::Conflict);
             }
             let fd = fs::openat(
-                &self.file,
+                dir,
                 name,
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
                 Mode::empty(),
@@ -400,26 +567,48 @@ mod platform {
             {
                 return Err(LifecycleError::Conflict);
             }
-            Ok((
-                bytes.clone(),
-                Stamp {
-                    dev: after.st_dev,
-                    ino: after.st_ino,
-                    mode: after.st_mode,
-                    uid: after.st_uid,
-                    size: after.st_size,
-                    mtime: after.st_mtime,
-                    mtimens: after.st_mtime_nsec,
-                    ctime: after.st_ctime,
-                    ctimens: after.st_ctime_nsec,
-                    digest: hash(&bytes),
-                },
-            ))
+            Ok((bytes.clone(), Stamp::new(&after, hash(&bytes))))
+        }
+        fn parent(&self, path: &str) -> Result<(File, String)> {
+            if !valid_name(path) && !metadata_name(path) {
+                return Err(LifecycleError::InvalidInput);
+            }
+            let mut parts: Vec<_> = path.split('/').collect();
+            let leaf = parts.pop().ok_or(LifecycleError::InvalidInput)?.to_owned();
+            let mut dir = self.file.try_clone().map_err(|_| LifecycleError::Io)?;
+            let mut prefix = String::new();
+            for component in parts {
+                if !prefix.is_empty() {
+                    prefix.push('/');
+                }
+                prefix.push_str(component);
+                let child = File::from(
+                    fs::openat(&dir, component, directory_flags(), Mode::empty())
+                        .map_err(|_| LifecycleError::Conflict)?,
+                );
+                let opened = fs::fstat(&child).map_err(|_| LifecycleError::Io)?;
+                let retained = self.directories.borrow();
+                let previous = retained
+                    .as_ref()
+                    .and_then(|d| d.get(&prefix))
+                    .ok_or(LifecycleError::Conflict)?;
+                if !private_directory(&opened)
+                    || !same_identity(
+                        &fs::fstat(previous).map_err(|_| LifecycleError::Io)?,
+                        &opened,
+                    )
+                {
+                    return Err(LifecycleError::Conflict);
+                }
+                dir = child;
+            }
+            Ok((dir, leaf))
         }
         pub fn create(&self, name: &str, bytes: &[u8]) -> Result<()> {
+            let (parent, leaf) = self.parent(name)?;
             let fd = fs::openat(
-                &self.file,
-                name,
+                &parent,
+                leaf.as_str(),
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::RUSR | Mode::WUSR,
             )
@@ -429,18 +618,32 @@ mod platform {
             file.write_all(bytes)
                 .and_then(|()| file.sync_all())
                 .map_err(|_| LifecycleError::Io)?;
-            self.sync()
+            parent.sync_all().map_err(|_| LifecycleError::Io)
         }
         pub fn sync(&self) -> Result<()> {
             self.file.sync_all().map_err(|_| LifecycleError::Io)
         }
         pub fn remove(&self, name: &str) -> Result<()> {
-            fs::unlinkat(&self.file, name, AtFlags::empty()).map_err(|_| LifecycleError::Io)?;
-            self.sync()
+            let (parent, leaf) = self.parent(name)?;
+            fs::unlinkat(&parent, leaf.as_str(), AtFlags::empty())
+                .map_err(|_| LifecycleError::Io)?;
+            parent.sync_all().map_err(|_| LifecycleError::Io)
         }
         pub fn change(&self, change: &Change) -> Result<()> {
             let current = self.snapshot()?;
             if current.bytes.get(&change.path) != change.before.as_ref() {
+                return Err(LifecycleError::Conflict);
+            }
+            // Each immutable plan changes a leaf at most once. Its inode and
+            // metadata must therefore still be the reviewed one before that
+            // change; equal bytes alone must not adopt a foreign replacement.
+            if self
+                .reviewed_stamps
+                .borrow()
+                .as_ref()
+                .and_then(|stamps| stamps.get(&change.path))
+                != current.stamps.get(&change.path)
+            {
                 return Err(LifecycleError::Conflict);
             }
             match (&change.before, &change.after) {
@@ -448,8 +651,10 @@ mod platform {
                 (Some(_), None) => self.remove(&change.path),
                 (Some(_), Some(bytes)) => {
                     self.create(TEMP, bytes)?;
-                    fs::renameat(&self.file, TEMP, &self.file, change.path.as_str())
+                    let (parent, leaf) = self.parent(&change.path)?;
+                    fs::renameat(&self.file, TEMP, &parent, leaf.as_str())
                         .map_err(|_| LifecycleError::Io)?;
+                    parent.sync_all().map_err(|_| LifecycleError::Io)?;
                     self.sync()
                 }
                 (None, None) => Ok(()),
@@ -512,13 +717,26 @@ fn build_plan(
     target: BTreeMap<String, Option<Vec<u8>>>,
     recovery: bool,
 ) -> Result<ManagedPlan> {
+    // Every parent must already exist in the reviewed tree. No operation ever
+    // creates/adopts a directory, including recovery and rollback.
+    for path in target.keys() {
+        if (!valid_name(path) && ![MANIFEST, BACKUP].contains(&path.as_str()))
+            || state.directories.contains(path)
+            || path
+                .rsplit_once('/')
+                .is_some_and(|(parent, _)| !state.directories.contains(parent))
+        {
+            return Err(LifecycleError::InvalidInput);
+        }
+    }
     // Reserve room for journal/temp throughout the application, not just at
     // the final state. Refuse an oversized union before creating anything.
     let new_names = target
         .iter()
         .filter(|(p, b)| b.is_some() && !state.bytes.contains_key(*p))
         .count();
-    if state.bytes.len() + new_names > MAX_FILES + 2 {
+    let reserved = if recovery { 1 } else { 2 };
+    if state.bytes.len() + state.directories.len() + new_names > MAX_ENTRIES - reserved {
         return Err(LifecycleError::InvalidInput);
     }
     let changes: Vec<_> = target
@@ -532,11 +750,38 @@ fn build_plan(
             })
         })
         .collect();
-    if !recovery {
+    let journal_bytes = if !recovery {
         encode(&Journal {
             schema: 1,
             changes: changes.clone(),
-        })?;
+        })?
+        .len()
+    } else {
+        0
+    };
+    // Conservative peak: keep all old bytes, reserve each positive growth,
+    // plus the journal and the largest replacement temp. Never first discover
+    // an over-budget tree after writing its pending marker.
+    let growth: usize = changes
+        .iter()
+        .map(|change| {
+            change
+                .after
+                .as_ref()
+                .map_or(0, Vec::len)
+                .saturating_sub(change.before.as_ref().map_or(0, Vec::len))
+        })
+        .sum();
+    let temporary = changes
+        .iter()
+        .filter(|change| change.before.is_some())
+        .filter_map(|change| change.after.as_ref().map(Vec::len))
+        .max()
+        .unwrap_or(0);
+    if state.bytes.values().map(Vec::len).sum::<usize>() + growth + journal_bytes + temporary
+        > MAX_BYTES * 8
+    {
+        return Err(LifecycleError::InvalidInput);
     }
     let digest = hash(&encode(&(
         root.path(),
@@ -753,7 +998,7 @@ pub fn plan_recovery(path: &Path) -> Result<ManagedPlan> {
     root.lock_exclusive()?;
     let state = root.snapshot()?;
     let journal: Journal = decode(state.bytes.get(PENDING).ok_or(LifecycleError::Conflict)?)?;
-    if journal.schema != 1 || journal.changes.len() > MAX_FILES + 2 {
+    if journal.schema != 1 || journal.changes.len() > MAX_ENTRIES - 2 {
         return Err(LifecycleError::CorruptMetadata);
     }
     let mut target = BTreeMap::new();
@@ -810,6 +1055,110 @@ pub fn apply_plan(_: &ManagedPlan, _: Option<LocalApproval>) -> Result<()> {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    #[test]
+    fn retained_parent_descriptors_reject_replacement_between_owned_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let folder = directory.path().join("systemd");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let root = Root::open(directory.path()).unwrap();
+        root.snapshot().unwrap();
+        root.create("systemd/first", b"own").unwrap();
+        // Our write legitimately changes the parent's mtime. It must not be
+        // mistaken for replacement or prevent the next file operation.
+        root.snapshot().unwrap();
+        fs::rename(&folder, directory.path().join("original")).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(folder.join("first"), b"own").unwrap();
+        assert_eq!(
+            root.create("systemd/second", b"new"),
+            Err(LifecycleError::Conflict)
+        );
+        assert_eq!(root.remove("systemd/first"), Err(LifecycleError::Conflict));
+        assert_eq!(
+            root.change(&Change {
+                path: "systemd/first".into(),
+                before: Some(b"own".to_vec()),
+                after: Some(b"replace".to_vec()),
+            }),
+            Err(LifecycleError::Conflict)
+        );
+        assert_eq!(fs::read(folder.join("first")).unwrap(), b"own");
+        assert!(!folder.join("second").exists());
+        assert_eq!(
+            fs::read(directory.path().join("original/first")).unwrap(),
+            b"own"
+        );
+    }
+
+    #[test]
+    fn nested_recovery_has_entry_room_at_the_approved_union_limit() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let folder = directory.path().join("systemd");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        for n in 0..123 {
+            fs::write(folder.join(format!("foreign{n}")), b"keep").unwrap();
+        }
+        let plan = plan_setup(
+            directory.path(),
+            vec![DesiredFile::new("systemd/file", b"own".to_vec())],
+            "v1",
+        )
+        .unwrap();
+        let root = Root::open(directory.path()).unwrap();
+        root.snapshot().unwrap();
+        root.create(
+            PENDING,
+            &encode(&Journal {
+                schema: 1,
+                changes: plan.changes.clone(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        for change in &plan.changes {
+            root.change(change).unwrap();
+        }
+        // 123 foreign leaves + one folder + two owned/metadata leaves + marker.
+        assert_eq!(root.snapshot().unwrap().bytes.len(), 126);
+        let recovery = plan_recovery(directory.path()).unwrap();
+        apply_plan(&recovery, Some(LocalApproval::for_plan(&recovery))).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 123);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn same_bytes_foreign_leaf_replacement_between_writes_is_not_adopted() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let folder = directory.path().join("systemd");
+        fs::create_dir(&folder).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        let path = folder.join("file");
+        fs::write(&path, b"one").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let root = Root::open(directory.path()).unwrap();
+        root.snapshot().unwrap();
+        // Keep the original inode alive: replacement cannot accidentally reuse it.
+        fs::rename(&path, folder.join("original")).unwrap();
+        fs::write(&path, b"one").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            root.change(&Change {
+                path: "systemd/file".into(),
+                before: Some(b"one".to_vec()),
+                after: Some(b"two".to_vec()),
+            }),
+            Err(LifecycleError::Conflict)
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+        assert!(!directory.path().join(TEMP).exists());
+    }
 
     #[test]
     fn interrupted_apply_requires_explicit_recovery_and_never_replays() {
