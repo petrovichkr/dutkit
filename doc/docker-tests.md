@@ -1,5 +1,14 @@
 # Изолированная Docker-проверка mock workspace
 
+## Compute-only OS setup
+
+`python3 tests/docker/verify.py` прошёл форматирование, Clippy и **498 выполнений
+Rust-тестов** со срезом product OS setup и обновлённым lockfile. Снимок исходников
+`ae4f79b7b185059aebc1758a204043a2023303bf17486ffe707ce45189b00c16`,
+образ linux/amd64
+`sha256:59b733203d8e6922911d239d2a651ed19fea7be44d95af70cadbb179a29fcbd4`.
+Само применение проверялось отдельно в [одноразовой Debian 13 VM](vm-acceptance.md).
+
 ## Контрольная точка `4757391`
 
 Чистый checkout `4757391` прошёл `python3 tests/docker/verify.py`:
