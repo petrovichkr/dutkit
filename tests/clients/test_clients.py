@@ -91,6 +91,13 @@ class ClientsTest(unittest.TestCase):
             self.assertEqual(list(server["tools"]), ["uart_read_logs"])
             self.assertEqual(server["tools"]["uart_read_logs"]["approval_mode"], "approve")
 
+    def test_responses_fixture_preserves_exact_tool_arguments(self):
+        arguments = {"device_id": "bench-uart-01", "lease_id": "lease-1-1"}
+        with LocalLLM(tool="uart_read_logs", arguments=arguments) as fixture:
+            item = fixture.response_events("mcp__dutkit.uart_read_logs")[1]["item"]
+            self.assertEqual(json.loads(item["arguments"]), arguments)
+            self.assertEqual(item["namespace"], "mcp__dutkit")
+
     def test_ready_accepts_only_ephemeral_loopback(self):
         for address, valid in (("127.0.0.1:12345", True), ("0.0.0.0:12345", False),
                                ("127.0.0.1:0", False), ("127.0.0.1:99999", False)):
