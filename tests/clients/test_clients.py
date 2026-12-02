@@ -15,6 +15,19 @@ from run import configure, isolated_env, native_tool_envelope, ready, redact, st
 
 
 class ClientsTest(unittest.TestCase):
+    def test_timed_source_evidence_is_bounded_binary_and_lease_private(self):
+        import base64
+        from run import uart_evidence
+        fixed = {"untrusted": True, "lease_id": "lease-1-1", "data_base64": base64.b64encode(bytes([0,255,194,163,10])).decode()}
+        self.assertEqual(uart_evidence(fixed, "lease-1-1", False), 5)
+        ticks = {**fixed, "data_base64": base64.b64encode(bytes([0,255,84,10])*3).decode()}
+        self.assertEqual(uart_evidence(ticks, "lease-1-1", True), 12)
+        for bad in [{**ticks, "lease_id": "lease-2-1"}, {**ticks, "untrusted": False},
+                    {**ticks, "data_base64": ""}, {**ticks, "data_base64": "AA=="},
+                    {**ticks, "data_base64": base64.b64encode(bytes([0,255,84,10])*1025).decode()}, fixed]:
+            with self.assertRaises((ValueError, RuntimeError)):
+                uart_evidence(bad, "lease-1-1", True)
+
     def test_native_cli_profile_proposals_are_used_without_raw_bearers_or_global_changes(self):
         import tomllib
         endpoint = "http://127.0.0.1:12345/mcp"
