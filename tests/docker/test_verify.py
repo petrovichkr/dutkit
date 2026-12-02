@@ -18,6 +18,18 @@ spec.loader.exec_module(verify)
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_client_harness_sources_but_not_private_artifacts_are_included(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            (root / "tests/clients").mkdir(parents=True)
+            (root / "tests/clients/run.py").write_text("# source\n")
+            (root / "tests/clients/token.txt").write_text("private\n")
+            (root / "tests/clients/config.json").write_text("private\n")
+            self.assertEqual(verify.source_names(root, []), ["tests/clients/run.py"])
+            self.assertFalse(verify.allowed("tests/clients/config.json"))
+            self.assertFalse(verify.allowed("tests/clients/token.txt"))
+
     def test_cli_rejects_secret_path_before_docker_or_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
             archive = Path(directory) / "context.tar"
