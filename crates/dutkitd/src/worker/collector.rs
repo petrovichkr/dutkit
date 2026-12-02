@@ -137,3 +137,5 @@ impl<C: Clock> State<C> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(all(test, target_os = "linux"))]
+mod file_tests;
