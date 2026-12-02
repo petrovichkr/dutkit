@@ -371,6 +371,24 @@ fn dispatch_checks_ttl_again_after_durable_marker_commit() {
         Err(JournalError::Domain(ErrorCode::LeaseExpired))
     );
     assert!(!called);
+    assert_eq!(core.job(&alice, &job.id).unwrap().state, JobState::Failed);
+    let replay = core.queue_exchange(&alice, &request).unwrap();
+    assert!(!replay.created);
+    assert_eq!(replay.job.id, job.id);
+    assert_eq!(replay.job.state, JobState::Failed);
+    assert!(core.blocked_group("bench-board-01").unwrap().is_none());
+    clock.jump.store(false, Ordering::SeqCst);
+    core.release(&alice, &request.lease_id).unwrap();
+    let successor = core
+        .acquire(
+            &alice,
+            &AcquireRequest {
+                device_id: id("bench-uart-01"),
+                ttl_seconds: Default::default(),
+            },
+        )
+        .unwrap();
+    assert_ne!(successor.lease_id, request.lease_id);
 }
 
 #[test]
