@@ -159,7 +159,7 @@ class GeneratedSafety(unittest.TestCase):
         self.assertEqual(result["status"], "pass")
         self.assertEqual(result["count"], 1)
         args = lab.exec.call_args.args[1]
-        self.assertEqual(args, ["systemd-analyze", "--offline=yes", "--generators=no", "--man=no", "--no-pager",
+        self.assertEqual(args, ["systemd-analyze", "--generators=no", "--man=no", "--no-pager",
                                 "verify", "/fixture/test/systemd/dutkit-lab-machine.service"])
         self.assertEqual(lab.exec.call_args.kwargs, {"expected": None, "timeout": 30})
 
@@ -174,6 +174,24 @@ class GeneratedSafety(unittest.TestCase):
         self.assertLessEqual(len(detail["diagnostic"]), 4096)
         self.assertNotIn("private-token", detail["diagnostic"])
         self.assertNotIn("/fixture/test", detail["diagnostic"])
+
+    def test_rejected_generated_unit_cannot_be_a_passing_host_case(self):
+        effective = "".join(key + " " + value + "\n" for key, value in generated.ENGINEER_POLICY.items()).encode()
+        lab = SimpleNamespace(exec=unittest.mock.Mock(return_value=SimpleNamespace(stdout=effective)))
+        rejected = {"status": "fail", "count": 1, "units": {"fixture": {"exit": 1}}}
+        plan = {"files": [{"path": "systemd/dutkit-lab-machine.service", "contents": "[Service]\n"}]}
+        with tempfile.TemporaryDirectory() as temporary, patch.object(generated, "verify_units", return_value=rejected):
+            result = generated.accept_host(lab, Path(temporary), "lan-compute", plan, {})
+        self.assertEqual(result["status"], "fail")
+        self.assertEqual(result["systemd"], rejected)
+
+    def test_negative_control_requires_specific_execstart_rejection(self):
+        lab = SimpleNamespace(exec=unittest.mock.Mock())
+        for status, diagnostic in (("pass", ""), ("fail", "unrelated setup failure")):
+            result = {"status": status, "units": {"systemd/dutkit-negative-control.service": {
+                "exit": 1, "diagnostic": diagnostic}}}
+            with patch.object(generated, "verify_units", return_value=result), self.assertRaises(RuntimeError):
+                generated.invalid_unit_control(lab)
 
 
 if __name__ == "__main__":

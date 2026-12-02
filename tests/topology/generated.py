@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Parse actual CLI-generated SSH policy in one network-isolated owned container."""
+"""Statically verify actual CLI-generated SSH/systemd in one isolated container."""
 import argparse
 import hashlib
 import json
@@ -112,6 +112,14 @@ def plan_data(raw):
 
 
 def sshd_files(plan):
+    return selected_files(plan, "sshd", "conf")
+
+
+def systemd_files(plan):
+    return selected_files(plan, "systemd", "service")
+
+
+def selected_files(plan, directory, extension):
     result = []
     seen = set()
     files = plan.get("files")
@@ -119,11 +127,11 @@ def sshd_files(plan):
         raise ValueError("missing or excessive generated files")
     for item in files:
         path = item["path"]
-        if not path.startswith("sshd/"):
+        if not path.startswith(directory + "/"):
             continue
-        if (not re.fullmatch(r"sshd/dutkit-[a-z0-9_-]+\.conf", path) or path in seen
+        if (not re.fullmatch(directory + r"/dutkit-[a-z0-9_-]+\." + extension, path) or path in seen
                 or not isinstance(item["contents"], str) or len(item["contents"].encode()) > 65536):
-            raise ValueError("unsafe, duplicate or excessive generated sshd file")
+            raise ValueError("unsafe, duplicate or excessive generated " + directory + " file")
         seen.add(path)
         result.append(item)
     return result
@@ -168,16 +176,61 @@ def config(directory, include):
             + "".join(key + " " + value + "\n" for key, value in ENGINEER_POLICY.items()))
 
 
+def stream_files(lab, remote, payload):
+    # Create files as container root without relying on docker cp ownership.
+    lab.exec("gateway", ["python3", "-c",
+             "import json,os,sys; from pathlib import Path; os.umask(0o077); "
+             "root=Path(sys.argv[1]); root.mkdir(mode=0o700); "
+             "[( (root/name).parent.mkdir(mode=0o700,parents=True,exist_ok=True), "
+             "(root/name).write_text(text)) for name,text in json.load(sys.stdin).items()]", remote],
+             data=json.dumps(payload).encode())
+
+
+def verify_units(lab, remote, units):
+    result = {"status": "not-applicable" if not units else "pass", "count": len(units), "units": {}}
+    for unit in units:
+        # verify builds an in-process test manager, not a connection to PID 1.
+        # systemd 257 rejects --offline=yes here (it is security-only).
+        checked = lab.exec("gateway", ["systemd-analyze", "--generators=no", "--man=no", "--no-pager",
+                                      "verify", remote + "/" + unit["path"]], expected=None, timeout=30)
+        diagnostic = (checked.stdout + checked.stderr).decode(errors="replace")
+        diagnostic = diagnostic.replace(remote, "[fixture]")
+        diagnostic = re.sub(r"(?i)Bearer\s+\S+", "Bearer [REDACTED]", diagnostic)
+        diagnostic = re.sub(r"[0-9a-fA-F]{64}", "[REDACTED]", diagnostic)
+        if "PRIVATE KEY" in diagnostic:
+            diagnostic = "[private-key diagnostic omitted]"
+        result["units"][unit["path"]] = {"exit": checked.returncode, "diagnostic": diagnostic[:4096],
+                                         "sha256": hashlib.sha256(unit["contents"].encode()).hexdigest()}
+        if checked.returncode != 0:
+            result["status"] = "fail"
+    return result
+
+
+def invalid_unit_control(lab):
+    unit = {"path": "systemd/dutkit-negative-control.service",
+            "contents": "[Service]\nType=simple\nExecStart=/fixture/dutkit-intentionally-absent\n"}
+    remote = "/fixture/unit-negative-control"
+    stream_files(lab, remote, {unit["path"]: unit["contents"]})
+    result = verify_units(lab, remote, [unit])
+    detail = result["units"][unit["path"]]
+    if (result["status"] != "fail" or "dutkit-intentionally-absent" not in detail["diagnostic"]
+            or "not executable" not in detail["diagnostic"]):
+        raise RuntimeError("systemd verifier did not specifically reject missing ExecStart executable")
+    return {"status": "pass-rejected-missing-executable", "verification": result}
+
+
 def accept_host(lab, owned, name, plan, expected):
     selected = sshd_files(plan)
+    units = systemd_files(plan)
     if len(selected) != len(expected):
         raise RuntimeError("generated sshd file count disagrees with independent fixture")
-    if name == "colocated-all" and any(item["path"].startswith("systemd/") for item in plan["files"]):
+    if name == "colocated-all" and units:
         raise RuntimeError("fully co-located plan generated a redundant SSH unit")
     local = owned / name
     local.mkdir(mode=0o700)
     (local / "sshd").mkdir(mode=0o700)
-    for item in selected:
+    for item in selected + units:
+        (local / item["path"]).parent.mkdir(mode=0o700, exist_ok=True)
         run.private(local / item["path"], item["contents"])
     remote = "/fixture/" + name
     run.private(local / "sshd_config", config(remote, bool(selected)))
@@ -185,13 +238,8 @@ def accept_host(lab, owned, name, plan, expected):
     # cannot bypass that private owner's mode. Stream only our explicit files
     # and create them as the container user instead; no mounts or host keys.
     payload = {"sshd_config": (local / "sshd_config").read_text()}
-    payload.update({item["path"]: item["contents"] for item in selected})
-    lab.exec("gateway", ["python3", "-c",
-             "import json,os,sys; from pathlib import Path; os.umask(0o077); "
-             "root=Path(sys.argv[1]); root.mkdir(mode=0o700); "
-             "[( (root/name).parent.mkdir(mode=0o700,parents=True,exist_ok=True), "
-             "(root/name).write_text(text)) for name,text in json.load(sys.stdin).items()]", remote],
-             data=json.dumps(payload).encode())
+    payload.update({item["path"]: item["contents"] for item in selected + units})
+    stream_files(lab, remote, payload)
     args = ["/usr/sbin/sshd", "-f", remote + "/sshd_config"]
     lab.exec("gateway", args + ["-t"])
     effective = {}
@@ -203,10 +251,11 @@ def accept_host(lab, owned, name, plan, expected):
         else:
             assert_machine(value, expected[user])
         effective[user] = value
-    return {"status": "pass", "sshd_syntax": "pass", "effective": effective,
+    systemd = verify_units(lab, remote, units)
+    return {"status": "fail" if systemd["status"] == "fail" else "pass", "sshd_syntax": "pass", "effective": effective,
             "generated_sha256": {item["path"]: hashlib.sha256(item["contents"].encode()).hexdigest()
                                  for item in selected},
-            "systemd": "not-executed"}
+            "systemd": systemd}
 
 
 def main():
@@ -226,7 +275,7 @@ def main():
     binary.chmod(0o700)
     report = {"status": "incomplete", "base": args.base_image, "image": args.image,
               "dutkit_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(), "cases": {},
-              "scope": "generated sshd parser/effective policy only; no SSH connections or systemd execution"}
+              "scope": "generated sshd effective policy and static systemd unit verification; no SSH connections or service execution"}
     lab = ParserLab(args.image)
     def terminate(_signal, _frame):
         raise RuntimeError("generated parser acceptance terminated or exceeded 15 minutes")
@@ -240,8 +289,14 @@ def main():
         report["dutkit_version"] = run.command([str(binary), "--version"]).stdout.decode().strip()
         # Host key never leaves this disposable container or enters any report.
         lab.exec("gateway", ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/fixture/parser-host"])
-        systemd = lab.exec("gateway", ["sh", "-c", "command -v systemd-analyze"], expected=None)
-        report["systemd"] = "skip: systemd-analyze unavailable" if systemd.returncode else "not-run: no target systemd lifecycle acceptance"
+        report["systemd_version"] = lab.exec("gateway", ["systemd-analyze", "--version"]).stdout.decode()[:4096]
+        help_text = lab.exec("gateway", ["systemd-analyze", "--help"]).stdout.decode()
+        for flag in ("--generators", "--man", "--no-pager"):
+            if flag not in help_text:
+                raise RuntimeError("systemd-analyze lacks required bounded static-verification option: " + flag)
+        counts = {"lan-compute": 1, "nat-gateway": 1, "nat-compute": 1}
+        report["systemd"] = {"status": "incomplete", "expected_units": sum(counts.values()), "verified_units": 0}
+        report["systemd"]["mode"] = "static verify with generators disabled; --offline is security-only in systemd 257"
         for scenario, fixture in fixtures().items():
             topology = owned / (scenario + ".toml")
             run.private(topology, fixture["toml"])
@@ -251,9 +306,16 @@ def main():
                 raw = run.command([str(binary), "--output", "json", "setup", "--topology", str(topology),
                                    "--host", host, "--plan"]).stdout
                 plan = plan_data(raw)
+                if len(systemd_files(plan)) != counts.get(name, 0):
+                    raise RuntimeError("generated service count disagrees with independent fixture: " + name)
                 report["cases"][name] = accept_host(lab, owned, name, plan, expected)
+                if report["cases"][name]["status"] != "pass":
+                    raise RuntimeError("generated systemd unit rejected: " + name + "; inspect case diagnostics")
+                report["systemd"]["verified_units"] += report["cases"][name]["systemd"]["count"]
                 print("PASS " + name, flush=True)
-        report["status"] = "pass-bounded-generated-sshd-parser"
+        report["systemd_negative_control"] = invalid_unit_control(lab)
+        report["systemd"]["status"] = "pass-static-verification"
+        report["status"] = "pass-bounded-generated-templates-static"
     except Exception as error:
         report["status"] = "fail"
         report["error"] = str(error)
