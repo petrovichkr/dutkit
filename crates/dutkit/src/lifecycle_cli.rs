@@ -78,6 +78,8 @@ pub struct DoctorCheck {
     pub id: &'static str,
     pub status: &'static str,
     pub description: &'static str,
+    pub required_role: &'static str,
+    pub hint: &'static str,
 }
 
 /// Reports plan validation only. A successful result is not operational health.
@@ -87,26 +89,36 @@ pub fn doctor_checks() -> Vec<DoctorCheck> {
             id: "topology_plan",
             status: "pass",
             description: "Protected TOML and selected-host review plan validated",
+            required_role: "local_config_owner",
+            hint: "Review the host-scoped plan; validation does not apply it",
         },
         DoctorCheck {
             id: "target_os",
             status: "skipped",
             description: "Debian 13 is the target; running OS not probed",
+            required_role: "local_admin",
+            hint: "Verify the target OS separately in an approved disposable environment",
         },
         DoctorCheck {
             id: "packages_services",
             status: "skipped",
             description: "Package availability and systemd service health not probed",
+            required_role: "local_admin",
+            hint: "Inspect the declared package checks; do not install or start services implicitly",
         },
         DoctorCheck {
             id: "ssh_keys_transport",
             status: "skipped",
             description: "SSH keys, host keys, network and forwarding policy not probed",
+            required_role: "local_admin",
+            hint: "Validate approved SSH paths and generated policy before separate transport acceptance",
         },
         DoctorCheck {
             id: "api_hardware",
             status: "skipped",
             description: "MCP/API authentication, leases and hardware not probed",
+            required_role: "observer",
+            hint: "Use explicit --gateway with protected credentials for read-only API/MCP checks; hardware remains separate",
         },
     ]
 }
