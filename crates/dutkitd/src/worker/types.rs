@@ -73,6 +73,15 @@ pub struct MockDevice {
     pub(super) fixture: Vec<u8>,
     pub(super) test_profiles: Vec<Id>,
     pub(super) debug_service: Option<MockDebugService>,
+    pub(super) log_source: Option<MockLogSource>,
+}
+
+/// Fixed trusted-local synthetic source. Not a wire-client capability, device
+/// path, command, or arbitrary payload/profile parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub enum MockLogSource {
+    #[serde(rename = "mock-uart-ticks-v1")]
+    MockUartTicksV1,
 }
 
 /// Explicit trusted-local synthetic service state, not an OS service probe.
@@ -90,11 +99,17 @@ impl MockDevice {
             fixture,
             test_profiles: Vec::new(),
             debug_service: None,
+            log_source: None,
         }
     }
 
     pub fn with_debug_service(mut self, service: Option<MockDebugService>) -> Self {
         self.debug_service = service;
+        self
+    }
+
+    pub fn with_log_source(mut self, source: Option<MockLogSource>) -> Self {
+        self.log_source = source;
         self
     }
 

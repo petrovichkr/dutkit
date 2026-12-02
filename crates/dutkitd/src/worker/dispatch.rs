@@ -21,11 +21,17 @@ pub(super) struct Entry {
     pub(super) log_fixture: Option<Vec<u8>>,
     pub(super) log_enabled: bool,
     pub(super) history: Option<super::logs::History>,
+    pub(super) log_source: Option<super::MockLogSource>,
+    pub(super) collector: Option<super::collector::Collector>,
+    pub(super) collection_attempts: u64,
     fault: Option<MockFault>,
     fixture_len: usize,
 }
 
 impl Entry {
+    pub(super) fn collection_healthy(&self) -> bool {
+        self.fault.is_none() && matches!(self.observation(), Ok(ObservationState::Ready { .. }))
+    }
     fn observation(&self) -> Result<ObservationState, WorkerError> {
         let actual = self
             .adapter
@@ -79,6 +85,12 @@ pub(super) fn validate_devices(
                 .iter()
                 .any(|id| id.as_str() != "mock-loopback-v1")
             || (max_read.is_none() && !device.test_profiles.is_empty())
+            || (device.log_source.is_some()
+                && (max_read.is_none()
+                    || !definition
+                        .capabilities()
+                        .contains(&dutkit_protocol::Capability::ReadLogs)
+                    || !device.fixture.is_empty()))
         {
             return Err(WorkerError::Core(JournalError::Domain(
                 ErrorCode::InvalidArgument,
@@ -103,6 +115,9 @@ pub(super) fn validate_devices(
                 log_fixture,
                 log_enabled,
                 history: None,
+                log_source: device.log_source,
+                collector: None,
+                collection_attempts: 0,
                 fault: None,
                 fixture_len,
             },

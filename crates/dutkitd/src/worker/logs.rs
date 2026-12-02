@@ -11,9 +11,9 @@ use dutkit_protocol::{AcquireRequest, ErrorCode, Id, ReadLimit, ReadLogsOutput, 
 pub(super) const RETENTION: usize = 8192;
 
 pub(super) struct History {
-    lease: Id,
+    pub(super) lease: Id,
     scope: String,
-    ring: ByteRing,
+    pub(super) ring: ByteRing,
 }
 
 fn invalid() -> WorkerError {
@@ -81,7 +81,7 @@ impl<C: Clock> State<C> {
         self.core.release(context, lease)?;
         self.purge_logs()
     }
-    /// Maintenance occurs in serialized command turns, not a background timer.
+    /// Maintenance occurs in serialized worker turns, including collector turns.
     pub(super) fn purge_logs(&mut self) -> Result<(), WorkerError> {
         let active = self.core.active_log_leases()?;
         for entry in self.entries.values_mut() {
@@ -91,6 +91,7 @@ impl<C: Clock> State<C> {
                 .is_some_and(|h| !active.contains(&h.lease))
             {
                 entry.history = None;
+                entry.collector = None;
             }
         }
         Ok(())
@@ -100,6 +101,7 @@ impl<C: Clock> State<C> {
         &mut self,
         context: &AccessContext,
         request: AcquireRequest,
+        authority: super::collector::Authority,
     ) -> Result<LeaseGrant, WorkerError> {
         self.refresh()?;
         let grant = self.core.acquire(context, &request)?;
@@ -121,6 +123,9 @@ impl<C: Clock> State<C> {
                 ReadLimit::try_from(1).map_err(|_| invalid())?,
                 || {
                     entry.history = Some(history);
+                    entry.collector = entry.log_source.map(|_| {
+                        super::collector::Collector::new(grant.lease_id.clone(), authority.clone())
+                    });
                     if let Some(fixture) = entry.log_fixture.take() {
                         entry
                             .history

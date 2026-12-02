@@ -223,7 +223,14 @@ impl AuthCommand {
                 state.core.get_device(ctx, &device).map_err(Into::into)
             }),
             Self::Acquire(ticket, request, reply) => {
-                dispatch_reply(auth, ticket, reply, |ctx| state.acquire_logs(ctx, request))
+                let captured = ticket.clone();
+                dispatch_reply(auth, ticket, reply, |ctx| {
+                    state.acquire_logs(
+                        ctx,
+                        request,
+                        super::collector::Authority::Authenticated(captured),
+                    )
+                })
             }
             Self::Renew(ticket, lease, ttl, reply) => dispatch_reply(auth, ticket, reply, |ctx| {
                 state.core.renew(ctx, &lease, ttl).map_err(Into::into)

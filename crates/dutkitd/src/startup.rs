@@ -64,6 +64,8 @@ struct Fixture {
     test_profiles: Vec<Id>,
     #[serde(default)]
     debug_service: Option<crate::worker::MockDebugService>,
+    #[serde(default)]
+    log_source: Option<crate::worker::MockLogSource>,
 }
 
 struct Loaded {
@@ -96,6 +98,7 @@ impl Loaded {
                 MockDevice::new(fixture.device_id, fixture.identity, fixture.bytes)
                     .with_test_profiles(fixture.test_profiles)
                     .with_debug_service(fixture.debug_service)
+                    .with_log_source(fixture.log_source)
             })
             .collect();
         let runtime = Arc::new(

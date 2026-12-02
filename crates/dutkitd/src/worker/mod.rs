@@ -2,6 +2,7 @@
 //! AuthenticatedClient, never MockClient, MockControl or raw core/SQLite/adapter.
 
 mod authenticated;
+mod collector;
 mod debug;
 mod dispatch;
 mod exchange;
@@ -10,7 +11,8 @@ mod reconciliation;
 mod types;
 pub use authenticated::AuthenticatedClient;
 pub use types::{
-    FixtureRead, FixtureReadRequest, MockDebugService, MockDevice, WorkerError, WorkerReport,
+    FixtureRead, FixtureReadRequest, MockDebugService, MockDevice, MockLogSource, WorkerError,
+    WorkerReport,
 };
 
 use crate::auth::{Authenticator, Credential};
@@ -51,6 +53,7 @@ enum Command {
     Identity(Id, String, Reply<()>),
     Fault(Id, Option<MockFault>, Reply<()>),
     Attempts(Id, Reply<u64>),
+    CollectionAttempts(Id, Reply<u64>),
     Blocked(Id, Reply<Option<BlockRecord>>),
     PrepareReconciliation(Id, Reply<ReconciliationPlan>),
     ConfirmReconciliation(ReconciliationPlan, JournalContext, Reply<BlockRecord>),
@@ -223,6 +226,12 @@ pub struct MockControl {
     endpoint: Endpoint,
 }
 impl MockControl {
+    /// Read-only local evidence counter; never requests collection or exposes bytes.
+    pub async fn collection_attempts(&self, device_id: Id) -> Result<u64, WorkerError> {
+        self.endpoint
+            .call(|reply| Command::CollectionAttempts(device_id, reply))
+            .await
+    }
     /// Local synthetic fixture control only; never supplied to handlers.
     pub async fn set_debug_service(
         &self,
@@ -423,17 +432,36 @@ fn run<C: Clock>(
     stopping: Arc<AtomicBool>,
     auth: Option<Authenticator>,
 ) -> WorkerReport {
+    // Constructed and driven INSIDE the dedicated OS thread, never nested in
+    // the caller's Tokio executor. All synchronous core/adapter work stays here.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("worker timer runtime");
     let mut processed_commands = 0u64;
     let mut budget = state.pending_capacity;
     loop {
         if stopping.load(Ordering::Acquire) {
             receiver.close();
+            state.stop_collectors();
+        } else {
+            state.collect_due(auth.as_ref(), std::time::Instant::now());
         }
         // Pending I/O is a separate turn AFTER the queued reply. Prefer mailbox
         // commands (including cancellation), but execute one pending job after
         // at most capacity commands so sustained ingress cannot starve jobs.
         let command = if state.pending_exchanges.is_empty() {
-            receiver.blocking_recv()
+            if let Some(deadline) = state.next_collection_deadline() {
+                runtime.block_on(async {
+                    tokio::select! {
+                        biased;
+                        command = receiver.recv() => command,
+                        _ = tokio::time::sleep_until(deadline.into()) => None,
+                    }
+                })
+            } else {
+                receiver.blocking_recv()
+            }
         } else if budget == 0 {
             state.run_pending_exchange(auth.as_ref());
             budget = state.pending_capacity;
@@ -448,7 +476,12 @@ fn run<C: Clock>(
                 }
             }
         };
-        let Some(command) = command else { break };
+        let Some(command) = command else {
+            if !receiver.is_closed() {
+                continue;
+            }
+            break;
+        };
         budget = budget.saturating_sub(1);
         processed_commands = processed_commands.saturating_add(1);
         let had_pending = !state.pending_exchanges.is_empty();
@@ -467,7 +500,12 @@ fn run<C: Clock>(
                 let _ = reply.send(state.core.get_device(&ctx, &device).map_err(Into::into));
             }
             Command::Acquire(ctx, request, reply) => {
-                let _ = reply.send(state.acquire_logs(&ctx, request));
+                let ctx = Arc::new(ctx);
+                let _ = reply.send(state.acquire_logs(
+                    &ctx,
+                    request,
+                    collector::Authority::TrustedLocal(ctx.clone()),
+                ));
             }
             Command::Renew(ctx, lease, ttl, reply) => {
                 let _ = reply.send(state.core.renew(&ctx, &lease, ttl).map_err(Into::into));
@@ -498,6 +536,14 @@ fn run<C: Clock>(
             }
             Command::Attempts(device, reply) => {
                 let _ = reply.send(state.attempts(&device));
+            }
+            Command::CollectionAttempts(device, reply) => {
+                let result = state
+                    .entries
+                    .get(device.as_str())
+                    .map(|entry| entry.collection_attempts)
+                    .ok_or_else(|| JournalError::Domain(ErrorCode::NotFound).into());
+                let _ = reply.send(result);
             }
             Command::Blocked(group, reply) => {
                 let _ = reply.send(state.core.blocked_group(group.as_str()).map_err(Into::into));
