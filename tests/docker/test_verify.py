@@ -18,6 +18,15 @@ spec.loader.exec_module(verify)
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_release_acceptance_sources_never_include_signing_keys_or_signed_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            (root / "tests/releases").mkdir(parents=True)
+            for name in ["run.py", "test_guards.py", "private.pem", "pin.toml", "manifest.ed25519", "report.json", "dutkit"]:
+                (root / "tests/releases" / name).write_text("source or private fixture\n")
+            self.assertEqual(verify.source_names(root, []), ["tests/releases/run.py", "tests/releases/test_guards.py"])
+
     def test_vm_source_allowlist_never_imports_guest_images_keys_or_runtime(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
