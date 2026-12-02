@@ -4,6 +4,8 @@
 //! peer and obtain explicit confirmation of the displayed immutable plan.
 
 use super::{Command, MockControl, WorkerError, dispatch::State};
+#[cfg(target_os = "linux")]
+use crate::operator_socket::OperatorApply;
 use dutkit_core::{
     clock::Clock,
     storage::{
@@ -14,6 +16,15 @@ use dutkit_core::{
 use dutkit_protocol::Id;
 
 impl MockControl {
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn confirm_operator_reconciliation(
+        &self,
+        request: OperatorApply,
+    ) -> Result<BlockRecord, WorkerError> {
+        self.endpoint
+            .call(|reply| Command::ConfirmOperatorReconciliation(request, reply))
+            .await
+    }
     /// Prepare a snapshot for display and subsequent explicit local confirmation.
     pub async fn prepare_reconciliation(
         &self,
@@ -40,6 +51,15 @@ impl MockControl {
 }
 
 impl<C: Clock> State<C> {
+    #[cfg(target_os = "linux")]
+    pub(super) fn confirm_operator_reconciliation(
+        &mut self,
+        request: OperatorApply,
+    ) -> Result<BlockRecord, WorkerError> {
+        // Filesystem reload and authorization are on the serialized worker, not
+        // merely before admission. No queued request retains revoked permission.
+        request.apply(|plan, context| self.confirm_reconciliation(plan, context))
+    }
     pub(super) fn prepare_reconciliation(
         &mut self,
         group_id: &Id,

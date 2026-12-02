@@ -4,7 +4,11 @@ use dutkit_protocol::ErrorCode;
 use serde_json::json;
 use std::{io::Read, path::PathBuf, process::ExitCode};
 
+mod lifecycle_cli;
+mod managed_cli;
 mod network;
+#[cfg(target_os = "linux")]
+mod operator;
 
 const MAX_CONFIG_BYTES: u64 = 1_048_576;
 
@@ -12,7 +16,7 @@ const MAX_CONFIG_BYTES: u64 = 1_048_576;
 #[command(
     version,
     about = "DutKit authenticated loopback HTTP client and local configuration validation",
-    after_help = "Network commands require --token-file or DUTKIT_TOKEN_FILE (protected file pathname). UART, debug, operator and lifecycle commands are not implemented. No physical devices are opened by this client."
+    after_help = "Network commands require --token-file or DUTKIT_TOKEN_FILE (protected file pathname). UART logs are untrusted base64 binary mock data. UART test-exchange queues an explicitly enabled fixed mock profile with a required idempotency key. Linux operator reconciliation uses a local Unix socket and interactive confirmation. Init creates a local topology draft; setup --plan and doctor validate review-only plans, not installed services. Debug status reads explicit mock state only, not OpenOCD health; infrastructure execution is not implemented. No physical devices are opened by this client."
 )]
 struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = Output::Text)]
@@ -36,6 +40,22 @@ enum Output {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Read explicit mock debug state; never start services or access target memory.
+    Debug {
+        #[command(subcommand)]
+        command: network::DebugCommand,
+    },
+    /// Inspect or plan changes in an explicit private managed-file root; no executor.
+    Managed {
+        #[command(subcommand)]
+        command: managed_cli::ManagedCommand,
+    },
+    /// Exclusively create a private local topology draft; no services are changed.
+    Init(lifecycle_cli::InitArgs),
+    /// Review the selected host's Debian 13 plan; never install or execute it.
+    Setup(lifecycle_cli::SetupArgs),
+    /// Validate a local topology plan; OS, packages and services remain unchecked.
+    Doctor(lifecycle_cli::DoctorArgs),
     /// Query authenticated daemon health.
     Health,
     Devices {
@@ -49,6 +69,15 @@ enum Command {
     Jobs {
         #[command(subcommand)]
         command: network::JobsCommand,
+    },
+    Uart {
+        #[command(subcommand)]
+        command: network::UartCommand,
+    },
+    #[cfg(target_os = "linux")]
+    Operator {
+        #[command(subcommand)]
+        command: operator::Command,
     },
     /// Validate local configuration without opening devices, SQLite or sockets.
     Config {
@@ -89,8 +118,8 @@ fn validate(path: &std::path::Path) -> Result<(usize, usize), &'static str> {
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err("configuration exceeds 1 MiB");
     }
-    let yaml = std::str::from_utf8(&bytes).map_err(|_| "configuration must be UTF-8")?;
-    let config = Config::parse(yaml)
+    let toml = std::str::from_utf8(&bytes).map_err(|_| "configuration must be UTF-8")?;
+    let config = Config::parse(toml)
         .map_err(|_| "invalid configuration: check schema, fields, selectors and limits")?;
     let catalog = DeviceCatalog::from_config(&config);
     Ok((catalog.devices().len(), catalog.groups().len()))
@@ -116,6 +145,24 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Command::Operator { command } = &cli.command {
+        return ExitCode::from(operator::run(command, matches!(cli.output, Output::Json)).await);
+    }
+    let output_json = matches!(cli.output, Output::Json);
+    match &cli.command {
+        Command::Managed { command } => {
+            return ExitCode::from(managed_cli::run(command, output_json).await);
+        }
+        Command::Init(args) => return ExitCode::from(lifecycle_cli::init(args, output_json).await),
+        Command::Setup(args) => {
+            return ExitCode::from(lifecycle_cli::setup(args, output_json).await);
+        }
+        Command::Doctor(args) => {
+            return ExitCode::from(lifecycle_cli::doctor(args, output_json).await);
+        }
+        _ => {}
+    }
     let Command::Config {
         command: ConfigCommand::Validate { file },
     } = &cli.command

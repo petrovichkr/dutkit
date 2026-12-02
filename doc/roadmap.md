@@ -1,5 +1,20 @@
 # План разработки
 
+Текущий программный результат: **проверенный локальный mock PoC** — TOML-only
+конфигурация, выдача/отзыв credentials, реальные HTTP/MCP/CLI, private UART logs,
+идемпотентные exchange jobs и локальный Unix operator flow. Проверены реальные
+OpenCode/Codex inventory/logs/exchange и общий job key, а не только SDK fixtures.
+См. [quickstart](quickstart.md) и [актуальный handoff](../.agents/handoffs/0016-software-roadmap.md).
+
+Продолжения D/E/E2: ambiguity-safe synthetic inventory matching, typed topology,
+review-only systemd/sshd templates и managed-file manifest/backup/recovery ядро.
+CLI init/setup --plan/doctor и private-file `managed --apply` не означают готовый OS installer. Отдельная
+[Docker SSH-приёмка](topology-acceptance.md) фиксирует только выполненную матрицу.
+Физические adapters, timed UART collector, настоящий systemd/udev lifecycle,
+release trust/миграции и ARM-приёмка не объявляются завершёнными.
+
+Ниже — историческая последовательность срезов; полный MVP не принят.
+
 Состояние: реализован первый независимый срез A — workspace, строгая конфигурация,
 входные DTO/коды ошибок, role/capability policy, mock и часы. Теперь есть mock gateway;
 ни один этап целиком пока не принят. См. [срез A](stage-a.md).
@@ -59,8 +74,9 @@ gateway, при NAT gateway и compute делают reverse forwarding свои�
 5. Проверить повторный setup, отключённые службы, сохранение чужих конфигов и
    диагностический вывод. Зафиксировать версии, команды и результаты матрицы.
 
-Эти пункты — план работ, не выполненная SSH-приёмка. Начало с LAN не исключает
-обязательных NAT-сценариев и не меняет согласованные границы локального PoC.
+Фактическая transport-приёмка LAN-01/NAT-01–03/COLOC-01–03 выполнена в отдельных
+Docker namespaces: см. [протокол](topology-acceptance.md). Это не исполнение
+generated lifecycle plans и не полная VM/systemd-приёмка этапа E.
 
 ## Решения до этапа A
 
@@ -68,25 +84,29 @@ gateway, при NAT gateway и compute делают reverse forwarding свои�
 - [x] Выбрать имена: **DutKit**, `petrovichkr/dutkit`, CLI `dutkit`, daemon `dutkitd`.
 - [x] Согласовать основу [ADR 0001](adr/0001-resource-model.md): групповые аренды,
   fail-closed recovery; процедура локального reconciliation согласована в ADR 0003,
-  но пока не реализована.
+  реализована для mock через Unix peer UID и exact-plan terminal approval.
 - [x] PoC = один gateway и несколько клиентов; федерация вне PoC.
-- [ ] Определить модель аутентификации, provisioning/revocation credentials,
+- [x] Определить модель аутентификации, provisioning/revocation credentials локального PoC,
   поддерживаемые MCP-клиенты и их версии. Выбрать `rmcp` после compatibility spike.
   Основа PoC согласована в [ADR 0006](adr/0006-poc-auth-policy-and-uart.md): OpenCode,
    Codex interoperability, файловые personal bearer до отзыва; gateway и клиенты
-   проверены, пользовательский provisioning ещё не завершён.
+   проверены; `dutkitd credentials init/issue/revoke` и фактический daemon reload проверены.
 - [x] Выбрать SQLite: rusqlite с bundled SQLite, см. [ADR 0003](adr/0003-sqlite-safety-journal.md).
-- [ ] Выбрать поддерживаемые Linux ОС. Для среза A зафиксирован Rust 1.88.0 /
+- [x] Выбрать первую целевую Linux ОС: Debian 13 (ADR 0009), без автоматического
+  заявления о полной VM/systemd/udev-поддержке. Для среза A зафиксирован Rust 1.88.0 /
   MSRV 1.88; см. [ADR 0002](adr/0002-stage-a-baseline.md).
-- [ ] Уточнить создание jobs: `uart_test_exchange` синхронный или возвращает job?
-  Нужны semantics повторного request после потери ответа и idempotency key.
+- [x] `uart_test_exchange` возвращает job с обязательным principal-scoped
+  idempotency key и exact-parameter deduplication (ADR 0008). Повторного I/O нет;
+  persistent schema 3 сохраняет ключи и unknown outcomes при restart.
 - [x] Согласовать локальное operator reconciliation для PoC: peer credentials,
   конкретная группа/ревизия, подтверждение safe stop mock и оператора, audit;
-  **процедура ещё не реализована**, см. ADR 0003.
+   процедура реализована только для mock с реальным Unix peer UID и interactive CLI,
+   см. [operator socket](operator-socket.md).
 - [ ] Уточнить UART read: сбор во время отсутствия lease, курсор после рестарта,
   очистка/доступ к логам предыдущего владельца, действие открытия порта на DTR/RTS.
   Privacy по lease, сбор только с lease, renew retention и overwritten truncation
-  уже согласованы (ADR 0006); restart/реальный порт и test jobs ещё не приняты.
+   уже согласованы (ADR 0006); restart/cursor и test jobs программно реализованы.
+   Настоящий порт и DTR/RTS остаются отдельным hardware-согласованием.
 - [ ] Уточнить rollback миграций БД и источник доверия релизов для upgrade.
 
 ## Порядок реализации
@@ -110,13 +130,15 @@ Definition of Done исходной спеки требует A–E2 с явно
 
 ## Проверки и публикация
 
-Публикация отложена до завершения **PoC**, а не полного MVP. До этого не создавать
-GitHub-репозиторий и не выполнять push. Владелец согласовал локальный mock-only
+Первоначально публикация была отложена до завершения **PoC**, а не полного MVP.
+Локальная программная PoC-проверка теперь выполнена; владелец дополнительно явно
+поручил при остановке сделать коммит и публикацию с AI co-authorship после
+проверок/secret review. Это не приёмка полного MVP. Владелец согласовал локальный mock-only
 PoC 2026-12-01: [границы и критерии](poc.md). B2 и ограниченный mock UART-срез C
 составляют его основу; реальные платы, SSH-развёртывание и lifecycle вне приёмки PoC.
-Новые основные требования к ролям/NAT не расширяют эти границы автоматически:
-для переноса SSH-приёмки до публикации нужно отдельное согласование владельца.
-Локальный PoC не доказывает соответствие целевому MVP или работу через NAT.
+Впоследствии владелец разрешил программную Docker SSH/NAT-приёмку до публикации;
+её отдельный протокол не расширяет границы локального PoC автоматически.
+Локальный PoC сам по себе не доказывает соответствие целевому MVP или работу через NAT.
 Перед публикацией привести README и документацию в соответствие с фактически
 проверенными возможностями PoC; предлагаемые ADR не выдавать за принятые решения.
 

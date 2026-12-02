@@ -9,15 +9,27 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
-use dutkit_protocol::{ErrorCode, Id};
+use dutkit_protocol::{ErrorCode, Id, ReadLimit};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct LogsQuery {
+    lease_id: Id,
+    cursor: Option<Id>,
+    #[serde(default)]
+    limit_bytes: ReadLimit,
+}
 
 pub(super) fn routes() -> Router<Application> {
     Router::new()
         .route("/api/v1/health", get(handle))
         .route("/api/v1/devices", get(handle))
         .route("/api/v1/devices/{id}", get(handle))
+        .route("/api/v1/devices/{id}/logs", get(handle))
+        .route("/api/v1/devices/{id}/debug-status", get(handle))
+        .route("/api/v1/uart/test-exchange", post(handle))
         .route("/api/v1/leases", post(handle))
         .route("/api/v1/leases/{id}/renew", post(handle))
         .route("/api/v1/leases/{id}", delete(handle))
@@ -35,7 +47,9 @@ async fn handle(State(app): State<Application>, request: Request) -> Response {
     let request_id = access.request_id.clone();
     let path = request.uri().path().to_owned();
     let list = path == "/api/v1/devices";
-    let query = if list {
+    let query = if path.ends_with("/logs") {
+        Query::<LogsQuery>::try_from_uri(request.uri()).map(|q| json!(q.0))
+    } else if list {
         Query::<ListInput>::try_from_uri(request.uri()).map(|q| json!({"kind":q.kind}))
     } else {
         Query::<EmptyInput>::try_from_uri(request.uri()).map(|_| json!({}))
@@ -56,7 +70,9 @@ async fn handle(State(app): State<Application>, request: Request) -> Response {
         Ok(b) => b,
         Err(_) => return error_response(ErrorCode::InvalidArgument, request_id),
     };
-    let is_body_route = path == "/api/v1/leases" || path.ends_with("/renew");
+    let is_body_route = path == "/api/v1/leases"
+        || path.ends_with("/renew")
+        || path == "/api/v1/uart/test-exchange";
     let mut args = if is_body_route {
         let json_content = parts
             .headers
@@ -85,11 +101,16 @@ async fn handle(State(app): State<Application>, request: Request) -> Response {
         "/api/v1/health" => "lab_health",
         "/api/v1/devices" => "lab_list_devices",
         "/api/v1/leases" => "lab_acquire",
+        "/api/v1/uart/test-exchange" => "uart_test_exchange",
         _ => {
             let Some(id) = params.get("id") else {
                 return error_response(ErrorCode::InvalidArgument, request_id);
             };
-            let (operation, key) = if path.starts_with("/api/v1/devices/") {
+            let (operation, key) = if path.ends_with("/debug-status") {
+                ("debug_status", "device_id")
+            } else if path.ends_with("/logs") {
+                ("uart_read_logs", "device_id")
+            } else if path.starts_with("/api/v1/devices/") {
                 ("lab_get_device", "device_id")
             } else if path.ends_with("/renew") {
                 ("lab_renew", "lease_id")

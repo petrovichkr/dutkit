@@ -9,7 +9,7 @@
 - Пять crates, Rust 1.88.0, edition 2024, pinned dependencies и Cargo.lock.
 - `dutkit-protocol`: строгие acquire/read DTO, IDs и TTL/read bounds, коды ошибок.
   Owner/client_id не принимаются; транспортный response envelope пока не реализован.
-- `dutkit-core`: read-only YAML parser для примера §5, unknown/duplicate fields,
+- `dutkit-core`: read-only TOML parser для примера §5, unknown/duplicate fields,
   IDs/selectors, kind/capabilities и лимиты; loopback bind; безопасные сообщения
   ошибок без содержимого конфига. Обязательные явные группы связывают интерфейсы;
   одинаковые selector отвергаются независимо от группы. Реальное сопоставление
@@ -26,7 +26,7 @@
   offline/timeout/outcome_unknown injection и счётчик попыток без retry.
   Это не UART collector, ring buffer, profile executor или cursor API.
 
-Пример [config/lab.example.yaml](../config/lab.example.yaml) проверяется тестом,
+Пример [config/lab.example.toml](../config/lab.example.toml) проверяется тестом,
 но не разрешает доступ к реальным устройствам и не задаёт полный runtime.
 
 ## Команды проверки

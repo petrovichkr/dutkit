@@ -1,0 +1,153 @@
+//! Local draft creation and review-only stage-E helpers. No process executor.
+use clap::Args;
+use dutkit_core::{
+    protected_file::read_private_file,
+    topology::{ReviewablePlan, Topology},
+};
+use serde::Serialize;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+const MAX_BYTES: usize = 1_048_576;
+const INPUT_ERROR: &str =
+    "topology unavailable, unsafe or invalid; use a protected regular TOML file";
+
+#[derive(Debug, Args)]
+pub struct SetupArgs {
+    #[arg(long)]
+    pub topology: PathBuf,
+    #[arg(long)]
+    pub host: String,
+    /// Required: this command cannot install or apply changes.
+    #[arg(long, required = true)]
+    pub plan: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Exclusively create a private local draft; never overwrite existing files.
+    #[arg(long)]
+    pub topology: PathBuf,
+}
+
+#[derive(Debug, Args)]
+pub struct DoctorArgs {
+    #[arg(long)]
+    pub topology: PathBuf,
+    #[arg(long)]
+    pub host: String,
+}
+
+/// Protected read and pure plan construction, also usable by embedding callers.
+pub fn load_plan(path: &Path, host: &str) -> Result<ReviewablePlan, &'static str> {
+    let bytes = read_private_file(path, MAX_BYTES).map_err(|_| INPUT_ERROR)?;
+    let input = std::str::from_utf8(&bytes).map_err(|_| INPUT_ERROR)?;
+    let topology = Topology::parse(input).map_err(|_| INPUT_ERROR)?;
+    ReviewablePlan::for_host(&topology, host).map_err(|_| INPUT_ERROR)
+}
+
+pub async fn setup(args: &SetupArgs, output_json: bool) -> u8 {
+    if !args.plan {
+        return failure(
+            "setup requires --plan; applying infrastructure changes is not implemented",
+            output_json,
+        );
+    }
+    match load_plan(&args.topology, &args.host) {
+        Ok(plan) => emit(&json!({"ok": true, "data": plan}), output_json),
+        Err(error) => failure(error, output_json),
+    }
+}
+
+pub async fn init(args: &InitArgs, output_json: bool) -> u8 {
+    match create_draft(&args.topology) {
+        Ok(()) => emit(
+            &json!({"ok": true, "data": {"created": true, "draft": true, "services_changed": false}}),
+            output_json,
+        ),
+        Err(error) => failure(error, output_json),
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DoctorCheck {
+    pub id: &'static str,
+    pub status: &'static str,
+    pub description: &'static str,
+}
+
+/// Reports plan validation only. A successful result is not operational health.
+pub fn doctor_checks() -> Vec<DoctorCheck> {
+    vec![
+        DoctorCheck {
+            id: "topology_plan",
+            status: "pass",
+            description: "Protected TOML and selected-host review plan validated",
+        },
+        DoctorCheck {
+            id: "target_os",
+            status: "skipped",
+            description: "Debian 13 is the target; running OS not probed",
+        },
+        DoctorCheck {
+            id: "packages_services",
+            status: "skipped",
+            description: "Package availability and systemd service health not probed",
+        },
+        DoctorCheck {
+            id: "ssh_keys_transport",
+            status: "skipped",
+            description: "SSH keys, host keys, network and forwarding policy not probed",
+        },
+        DoctorCheck {
+            id: "api_hardware",
+            status: "skipped",
+            description: "MCP/API authentication, leases and hardware not probed",
+        },
+    ]
+}
+
+pub async fn doctor(args: &DoctorArgs, output_json: bool) -> u8 {
+    match load_plan(&args.topology, &args.host) {
+        Ok(plan) => emit(
+            &json!({"ok": true, "data": {"scope": "plan_only", "operational_health_verified": false, "plan": plan, "checks": doctor_checks()}}),
+            output_json,
+        ),
+        Err(error) => failure(error, output_json),
+    }
+}
+
+fn emit(value: &serde_json::Value, output_json: bool) -> u8 {
+    use std::io::Write;
+    let serialized = if output_json {
+        serde_json::to_string(value)
+    } else {
+        serde_json::to_string_pretty(value)
+    };
+    let Ok(serialized) = serialized else {
+        return 1;
+    };
+    if writeln!(std::io::stdout().lock(), "{serialized}").is_err() {
+        return 1;
+    }
+    0
+}
+
+fn failure(message: &'static str, output_json: bool) -> u8 {
+    if output_json {
+        let _ = emit(
+            &json!({"ok": false, "error": {"code": "INVALID_ARGUMENT", "message": message, "retryable": false}}),
+            true,
+        );
+    } else {
+        eprintln!("dutkit: {message}");
+    }
+    2
+}
+
+/// Linux-only exclusive creation through pinned, non-symlink directory handles.
+/// No other files are created; failure may leave only this new partial draft.
+pub fn create_draft(path: &Path) -> Result<(), &'static str> {
+    dutkit_core::topology::create_local_topology_draft(path)
+        .map_err(|_| "draft not created: target exists or local path is unsafe or unavailable")
+}

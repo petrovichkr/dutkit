@@ -4,6 +4,8 @@ pub mod auth;
 pub mod auth_file;
 mod http_auth;
 pub mod operator_policy;
+#[cfg(target_os = "linux")]
+pub mod operator_socket;
 pub mod protected_file;
 #[cfg(target_os = "linux")]
 pub mod runtime_dir;

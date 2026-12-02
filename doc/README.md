@@ -1,6 +1,6 @@
 # Documentation map
 
-DutKit has A/B1 foundations and a verified mock-only B2 HTTP/MCP/CLI gateway slice.
+DutKit has a verified local mock HTTP/MCP/CLI PoC and bounded software continuations.
 No complete implementation stage has been accepted yet.
 
 ## Sources and status
@@ -31,6 +31,11 @@ No complete implementation stage has been accepted yet.
 | [Docker checks](docker-tests.md) | Isolation and source provenance | Source-build gate passed, 216 Rust tests; not LAN/NAT acceptance |
 | [Product gateway](http-mcp-cli.md) / [client acceptance](client-acceptance.md) | Protected-file auth, shared HTTP/MCP/CLI | Real mock gateway and OpenCode/Codex verified; UART/operator/lifecycle incomplete |
 | [ADR 0006](adr/0006-poc-auth-policy-and-uart.md) | PoC auth/operator/UART decisions | Owner-accepted requirements; partially implemented |
+| [ADR 0007](adr/0007-toml-configuration.md) | TOML-only main configuration | Owner-approved format; strict parser and fixtures migrated |
+| [Quickstart](quickstart.md) | Actual private mock setup and commands | No hardware, host service installation or signed release distribution |
+| [Credentials](credential-admin.md), [UART](uart-logs.md) / [exchange jobs](uart-exchange.md), [operator socket](operator-socket.md) | Local PoC continuation | Actual binaries and common worker paths tested; physical collection absent |
+| [Topology plans](topology-plans.md), [managed lifecycle](managed-lifecycle.md), [SSH acceptance](topology-acceptance.md) | E/E2 bounded software work | Topology plans, approved private-file apply; actual isolated transport evidence separately scoped |
+| [Debug status](debug-status.md) | Shared read-only status endpoint | Explicit mock service state only, no physical/debug-service probe |
 | [Open contracts](open-contracts.md) | Specific owner decisions still needed | Questions, not approved defaults |
 
 The Russian specification is currently the authoritative requirements document.
@@ -54,5 +59,5 @@ and verification of its implementation are separate events.
 
 Use only `doc/` for product documentation; `.agents/` contains agent workflows.
 The next implementation session starts with the
-[current handoff](../.agents/handoffs/0015-product-gateway.md), then the
+[current handoff](../.agents/handoffs/0016-software-roadmap.md), then the
 [implementation baseline](../.agents/handoffs/0006-mock-worker.md).

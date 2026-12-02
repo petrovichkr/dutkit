@@ -308,17 +308,38 @@ fn review_templates_are_host_scoped_hardened_and_never_install_interactive_ssh()
     assert_eq!(compute.files.len(), 1);
     let unit = &compute.files[0];
     assert_eq!(unit.path, "systemd/dutkit-lab-machine.service");
-    for required in ["User=dutkit", "ExecStart=/usr/bin/ssh", "Restart=on-failure", "StrictHostKeyChecking=yes", "127.0.0.1:2222:127.0.0.1:22", "127.0.0.1:18765:127.0.0.1:28765"] {
+    for required in [
+        "User=dutkit",
+        "ExecStart=/usr/bin/ssh",
+        "Restart=on-failure",
+        "StrictHostKeyChecking=yes",
+        "127.0.0.1:2222:127.0.0.1:22",
+        "127.0.0.1:18765:127.0.0.1:28765",
+    ] {
         assert!(unit.contents.contains(required), "missing {required}");
     }
     assert!(!unit.contents.contains("User=root"));
     assert!(!unit.contents.contains("ProxyCommand"));
-    assert!(ReviewablePlan::for_host(&topology, "w").unwrap().files.is_empty());
+    assert!(
+        ReviewablePlan::for_host(&topology, "w")
+            .unwrap()
+            .files
+            .is_empty()
+    );
     let bastion = ReviewablePlan::for_host(&topology, "b").unwrap();
     assert_eq!(bastion.files.len(), 3);
     for file in &bastion.files {
         assert!(file.path.starts_with("sshd/"));
-        for required in ["MaxSessions 0", "ForceCommand /usr/bin/false", "PermitTTY no", "AllowAgentForwarding no", "X11Forwarding no", "PermitTunnel no", "GatewayPorts no", "AllowStreamLocalForwarding no"] {
+        for required in [
+            "MaxSessions 0",
+            "ForceCommand /usr/bin/false",
+            "PermitTTY no",
+            "AllowAgentForwarding no",
+            "X11Forwarding no",
+            "PermitTunnel no",
+            "GatewayPorts no",
+            "AllowStreamLocalForwarding no",
+        ] {
             assert!(file.contents.contains(required), "missing {required}");
         }
         assert!(file.contents.ends_with("Match all\n"));
@@ -327,5 +348,61 @@ fn review_templates_are_host_scoped_hardened_and_never_install_interactive_ssh()
         assert!(!file.contents.contains("/home/dutkit/.ssh/"));
     }
     let local = Topology::parse(&fixture(true, ["all"; 4])).unwrap();
-    assert!(ReviewablePlan::for_host(&local, "all").unwrap().files.is_empty());
+    assert!(
+        ReviewablePlan::for_host(&local, "all")
+            .unwrap()
+            .files
+            .is_empty()
+    );
+}
+
+#[test]
+fn lan_machine_account_profile_has_an_exact_review_snapshot() {
+    let topology = Topology::parse(&fixture(false, ["g", "c", "w", "b"])).unwrap();
+    let gateway = ReviewablePlan::for_host(&topology, "g").unwrap();
+    assert_eq!(gateway.files.len(), 1);
+    assert_eq!(gateway.files[0].path, "sshd/dutkit-lab-machine.conf");
+    assert_eq!(
+        gateway.files[0].contents,
+        "# Review only: merge and validate with existing sshd policy before any install.\nMatch User machine\n    AuthenticationMethods publickey\n    PasswordAuthentication no\n    KbdInteractiveAuthentication no\n    MaxSessions 0\n    ForceCommand /usr/bin/false\n    PermitTTY no\n    AllowAgentForwarding no\n    X11Forwarding no\n    PermitTunnel no\n    AllowStreamLocalForwarding no\n    GatewayPorts no\n    AllowTcpForwarding local\n    PermitOpen 127.0.0.1:8765\n    PermitListen none\nMatch all\n"
+    );
+    assert_eq!(
+        gateway.restrictions[0].authorized_key_options,
+        gateway.restrictions[0].authorized_key_options()
+    );
+}
+
+#[test]
+fn repeated_routes_have_unique_templates_and_never_merge_account_permissions() {
+    let valid = fixture(false, ["g", "c", "w", "b"]);
+    let route = valid.split("[[routes]]").nth(1).unwrap();
+    let second = route
+        .replace("id = \"lab\"", "id = \"other\"")
+        .replace("mcp_port = 8765", "mcp_port = 8766")
+        .replace("agent_port = 18765", "agent_port = 18766")
+        .replace(
+            "machine_access = \"machine\"",
+            "machine_access = \"second\"",
+        );
+    let access = "\n[[ssh_access]]\nid = 'second'\ninitiator = 'c'\ntarget = 'g'\nuser = 'second'\nkey_file = '/home/dutkit/.ssh/second'\nknown_hosts_file = '/home/dutkit/.ssh/known_hosts'\n";
+    let input = format!("{valid}{access}\n[[routes]]{second}");
+    let topology = Topology::parse(&input).unwrap();
+    let compute = ReviewablePlan::for_host(&topology, "c").unwrap();
+    assert_eq!(compute.files.len(), 2);
+    assert_ne!(compute.files[0].path, compute.files[1].path);
+    let gateway = ReviewablePlan::for_host(&topology, "g").unwrap();
+    assert_eq!(gateway.files.len(), 2);
+    assert_ne!(gateway.files[0].path, gateway.files[1].path);
+    let conflicting =
+        Topology::parse(&input.replace("user = 'second'", "user = 'machine'")).unwrap();
+    assert!(ReviewablePlan::for_host(&conflicting, "g").is_err());
+    let long_ids = fixture(false, ["g", "c", "w", "b"])
+        .replace("id = \"lab\"", &format!("id = \"{}\"", "r".repeat(128)))
+        .replace("id = \"machine\"", &format!("id = \"{}\"", "a".repeat(128)))
+        .replace(
+            "machine_access = \"machine\"",
+            &format!("machine_access = \"{}\"", "a".repeat(128)),
+        );
+    let topology = Topology::parse(&long_ids).unwrap();
+    assert!(ReviewablePlan::for_host(&topology, "c").is_err());
 }

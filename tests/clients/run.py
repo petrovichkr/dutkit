@@ -2,6 +2,7 @@
 """Actual-client acceptance in an owned network/mount namespace. No Cargo build."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -156,10 +157,10 @@ stream_max_retries = 0
 url = {json.dumps(endpoint)}
 bearer_token_env_var = "DUTKIT_ACCEPTANCE_TOKEN"
 required = true
-enabled_tools = ["lab_health"]
+enabled_tools = [{json.dumps(tool)}]
 startup_timeout_sec = 10
 tool_timeout_sec = 10
-[mcp_servers.dutkit.tools.lab_health]
+[mcp_servers.dutkit.tools.{tool}]
 approval_mode = "approve"
 '''
         write_private(root / "codex" / "config.toml", config)
@@ -245,6 +246,58 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
             "--output", "json", "--timeout", "10"]
     bob = base + ["--token-file", "/acceptance/bob-token"]
     alice = base + ["--token-file", "/acceptance/token"]
+    inventory = json.loads(command(alice + ["devices", "list"], cli_root, env, cli_root,
+                                   "inventory", timeout=15, token=alice_token))
+    expected_ids = sorted(item["device_id"] for item in inventory["data"])
+    debug = json.loads(command(alice + ["debug", "status", "bench-probe-01"], cli_root, env, cli_root,
+                              "debug-status", timeout=15, token=alice_token))["data"]
+    if debug.get("service_state") != "running" or debug.get("backend") != "mock":
+        raise RuntimeError("actual CLI did not expose the explicitly configured mock debug status")
+    uart = json.loads(command(alice + ["uart", "logs", "bench-uart-01", "--lease", lease_id],
+                             cli_root, env, cli_root, "uart", timeout=15, token=alice_token))
+    expected_bytes = bytes([0, 255, 194, 163, 10])
+    if (uart["data"].get("untrusted") is not True
+            or base64.b64decode(uart["data"].get("data_base64", ""), validate=True) != expected_bytes):
+        raise RuntimeError("actual CLI did not receive bounded binary untrusted UART fixture")
+    client_operations = []
+    exchange_jobs = []
+    for client in ("opencode", "codex"):
+        listed = run_client(client, root / (client + "-inventory"), endpoint, alice_token, False,
+                            tool="lab_list_devices")
+        if sorted(item["device_id"] for item in listed["tool_envelope"]["data"]) != expected_ids:
+            raise RuntimeError("actual MCP client inventory differs from the real CLI")
+        debugged = run_client(client, root / (client + "-debug"), endpoint, alice_token, False,
+                              tool="debug_status", arguments={"device_id": "bench-probe-01"})
+        if debugged["tool_envelope"]["data"] != debug:
+            raise RuntimeError("actual MCP client debug status differs from the real CLI")
+        logs = run_client(client, root / (client + "-uart"), endpoint, alice_token, False,
+                          tool="uart_read_logs", arguments={"device_id": "bench-uart-01", "lease_id": lease_id})
+        data = logs["tool_envelope"]["data"]
+        if (data.get("untrusted") is not True or data.get("lease_id") != lease_id
+                or base64.b64decode(data.get("data_base64", ""), validate=True) != expected_bytes):
+            raise RuntimeError("actual MCP client UART bytes or lease scope differs from the real CLI")
+        exchanged = run_client(client, root / (client + "-exchange"), endpoint, alice_token, False,
+                               tool="uart_test_exchange", arguments={"device_id": "bench-uart-01",
+                                   "lease_id": lease_id, "test_profile_id": "mock-loopback-v1",
+                                   "timeout_ms": 1000, "idempotency_key": "actual-client-one-shot"})
+        exchange_jobs.append(exchanged["tool_envelope"]["data"]["job_id"])
+        client_operations.append({"client": client, "inventory": listed, "debug": debugged,
+                                  "uart": logs, "exchange": exchanged})
+    if exchange_jobs[0] != exchange_jobs[1]:
+        raise RuntimeError("actual MCP clients did not resolve the same principal/key to the same job")
+    deadline = time.monotonic() + 5
+    index = 0
+    while True:
+        job = json.loads(command(alice + ["jobs", "status", exchange_jobs[0]], cli_root, env, cli_root,
+                                 "exchange-status-" + str(index), timeout=15, token=alice_token))
+        if job["data"].get("state") not in ("queued", "running"):
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError("fixed mock job did not settle within the acceptance deadline")
+        index += 1
+        time.sleep(0.01)  # Read-only status queries; no exchange submission is retried.
+    if job["data"].get("state") != "succeeded":
+        raise RuntimeError("fixed immediate mock exchange did not settle successfully")
     conflict = command(bob + ["lease", "acquire", "bench-probe-01", "--ttl", "60"],
                        cli_root, env, cli_root, "bob-busy", timeout=15, token=bob_token, expected_code=4)
     conflict = json.loads(conflict)
@@ -270,7 +323,8 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
               "mcp_acquire": acquired, "cli_conflict": conflict,
               "group": "bench-board-01", "different_principals": ["alice", "bob"],
               "different_interfaces": ["bench-uart-01", "bench-probe-01"],
-              "cli_version": cli_version,
+               "cli_version": cli_version,
+               "client_operations": client_operations, "exchange_job": job["data"],
               "cli_busy_exit": 4, "after_release_acquire": "PASS", "final_release": "PASS"}
     write_private(root / "report.json", json.dumps(report, indent=2) + "\n")
     return report
@@ -299,10 +353,14 @@ def inside(args):
             fixtures = {"schema_version": 1, "devices": [
                 {"device_id": name, "identity": "client-acceptance-" + name, "bytes": []}
                 for name in ("bench-uart-01", "bench-probe-01", "bench-usb-01")]}
+            if args.cross_lease:
+                fixtures["devices"][0]["bytes"] = [0, 255, 194, 163, 10]
+                fixtures["devices"][0]["test_profiles"] = ["mock-loopback-v1"]
+                fixtures["devices"][1]["debug_service"] = {"running": True}
             write_private(workspace / "fixtures.json", json.dumps(fixtures))
-            write_private(workspace / "lab.yaml", Path("/repo/config/lab.example.yaml").read_text())
+            write_private(workspace / "lab.toml", Path("/repo/config/lab.example.toml").read_text())
             (workspace / "dutkit-runtime").mkdir(mode=0o700)
-            daemon = subprocess.Popen(["/acceptance/dutkitd", "serve", "--config", "/acceptance/lab.yaml",
+            daemon = subprocess.Popen(["/acceptance/dutkitd", "serve", "--config", "/acceptance/lab.toml",
                 "--credentials", "/acceptance/credentials.json", "--runtime-dir", "/acceptance/dutkit-runtime",
                 "--mock-fixtures", "/acceptance/fixtures.json", "--listen-port", "0"],
                 env=env, cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,

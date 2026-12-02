@@ -11,7 +11,10 @@ use dutkit_core::{
     gateway::{AccessContext, DeviceView, LeaseGrant},
     storage::{JobRecord, JournalError},
 };
-use dutkit_protocol::{AcquireRequest, DeviceKind, ErrorCode, Id, TtlSeconds};
+use dutkit_protocol::{
+    AcquireRequest, DebugStatusOutput, DeviceKind, ErrorCode, Id, ReadLogsOutput, ReadLogsRequest,
+    TestExchangeRequest, TtlSeconds,
+};
 
 /// Bound by trusted worker ownership to its fixed authority and one credential.
 /// The underlying Endpoint uses the same bounded mailbox as local commands.
@@ -29,6 +32,38 @@ impl std::fmt::Debug for AuthenticatedClient {
 }
 
 impl AuthenticatedClient {
+    pub async fn debug_status(
+        &self,
+        request_id: Id,
+        device_id: Id,
+    ) -> Result<DebugStatusOutput, WorkerError> {
+        let ticket = self.ticket(request_id)?;
+        self.endpoint
+            .call(|reply| {
+                Command::Authenticated(AuthCommand::DebugStatus(ticket, device_id, reply))
+            })
+            .await
+    }
+    pub async fn test_exchange(
+        &self,
+        request_id: Id,
+        request: TestExchangeRequest,
+    ) -> Result<JobRecord, WorkerError> {
+        let ticket = self.ticket(request_id)?;
+        self.endpoint
+            .call(|reply| Command::Authenticated(AuthCommand::Exchange(ticket, request, reply)))
+            .await
+    }
+    pub async fn read_logs(
+        &self,
+        request_id: Id,
+        request: ReadLogsRequest,
+    ) -> Result<ReadLogsOutput, WorkerError> {
+        let ticket = self.ticket(request_id)?;
+        self.endpoint
+            .call(|reply| Command::Authenticated(AuthCommand::Logs(ticket, request, reply)))
+            .await
+    }
     pub(super) fn new(
         endpoint: Endpoint,
         auth: Authenticator,
@@ -140,12 +175,15 @@ impl AuthenticatedClient {
 
 /// Entirely typed internal commands, never deserialized transport arguments.
 pub(super) enum AuthCommand {
+    DebugStatus(AuthTicket, Id, Reply<DebugStatusOutput>),
+    Exchange(AuthTicket, TestExchangeRequest, Reply<JobRecord>),
     List(AuthTicket, Option<DeviceKind>, Reply<Vec<DeviceView>>),
     Get(AuthTicket, Id, Reply<DeviceView>),
     Acquire(AuthTicket, AcquireRequest, Reply<LeaseGrant>),
     Renew(AuthTicket, Id, TtlSeconds, Reply<LeaseGrant>),
     Release(AuthTicket, Id, Reply<()>),
     Read(AuthTicket, FixtureReadRequest, Reply<FixtureRead>),
+    Logs(AuthTicket, ReadLogsRequest, Reply<ReadLogsOutput>),
     Job(AuthTicket, Id, Reply<JobRecord>),
     Cancel(AuthTicket, Id, Reply<()>),
 }
@@ -155,23 +193,49 @@ impl AuthCommand {
     /// core/read/settlement turn, before even queuing a core job or touching I/O.
     pub(super) fn run<C: Clock>(self, state: &mut State<C>, auth: &Authenticator) {
         match self {
+            Self::DebugStatus(ticket, device, reply) => {
+                dispatch_reply(auth, ticket, reply, |ctx| state.debug_status(ctx, &device))
+            }
+            Self::Exchange(ticket, request, reply) => {
+                let result = auth
+                    .dispatch(&ticket, |ctx| state.queue_exchange(ctx, request))
+                    .map_err(auth_error)
+                    .and_then(|result| result);
+                let result = result.map(|grant| {
+                    if grant.created {
+                        state
+                            .pending_exchanges
+                            .push_back(super::exchange::PendingExchange {
+                                ticket,
+                                job: grant.job.clone(),
+                            });
+                    }
+                    grant.job
+                });
+                let _ = reply.send(result);
+                #[cfg(test)]
+                state.at(super::dispatch::Stage::ExchangeQueued);
+            }
             Self::List(ticket, kind, reply) => dispatch_reply(auth, ticket, reply, |ctx| {
                 state.core.list_devices(ctx, kind).map_err(Into::into)
             }),
             Self::Get(ticket, device, reply) => dispatch_reply(auth, ticket, reply, |ctx| {
                 state.core.get_device(ctx, &device).map_err(Into::into)
             }),
-            Self::Acquire(ticket, request, reply) => dispatch_reply(auth, ticket, reply, |ctx| {
-                state.core.acquire(ctx, &request).map_err(Into::into)
-            }),
+            Self::Acquire(ticket, request, reply) => {
+                dispatch_reply(auth, ticket, reply, |ctx| state.acquire_logs(ctx, request))
+            }
             Self::Renew(ticket, lease, ttl, reply) => dispatch_reply(auth, ticket, reply, |ctx| {
                 state.core.renew(ctx, &lease, ttl).map_err(Into::into)
             }),
-            Self::Release(ticket, lease, reply) => dispatch_reply(auth, ticket, reply, |ctx| {
-                state.core.release(ctx, &lease).map_err(Into::into)
-            }),
+            Self::Release(ticket, lease, reply) => {
+                dispatch_reply(auth, ticket, reply, |ctx| state.release_logs(ctx, &lease))
+            }
             Self::Read(ticket, request, reply) => {
                 dispatch_reply(auth, ticket, reply, |ctx| state.read(ctx, request))
+            }
+            Self::Logs(ticket, request, reply) => {
+                dispatch_reply(auth, ticket, reply, |ctx| state.read_logs(ctx, request))
             }
             Self::Job(ticket, job, reply) => dispatch_reply(auth, ticket, reply, |ctx| {
                 state.core.job(ctx, &job).map_err(Into::into)
@@ -186,6 +250,12 @@ impl AuthCommand {
     /// to caller-provided identity or drop a reply as an uncertain side effect.
     pub(super) fn reject(self, error: WorkerError) {
         match self {
+            Self::DebugStatus(_, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Exchange(_, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
             Self::List(_, _, reply) => {
                 let _ = reply.send(Err(error));
             }
@@ -199,6 +269,9 @@ impl AuthCommand {
                 let _ = reply.send(Err(error));
             }
             Self::Read(_, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Logs(_, _, reply) => {
                 let _ = reply.send(Err(error));
             }
             Self::Job(_, _, reply) => {

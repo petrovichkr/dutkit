@@ -1,10 +1,12 @@
 mod data;
+mod exchange;
 mod inventory;
 mod reconciliation;
 use data::*;
 pub use data::{
     AccessContext, LeaseAuditAction, LeaseAuditEvent, LeaseGrant, LeaseMember, LeaseState,
 };
+pub use exchange::{ExchangeGrant, ExchangeSpec};
 pub use inventory::{Availability, DeviceView};
 
 use super::{
@@ -326,6 +328,67 @@ impl<C: Clock> GatewayCore<C> {
         }
     }
 
+    /// Serialized, non-transferable authorization for a synchronous log-buffer
+    /// operation. No job is created and no reusable I/O permit escapes. The
+    /// caller must refresh observations first and keep current authentication
+    /// valid over this whole turn. Check TTL again after the validation commit.
+    pub fn with_log_access<T>(
+        &mut self,
+        context: &AccessContext,
+        device_id: &str,
+        lease_id: &Id,
+        limit: ReadLimit,
+        operation: impl FnOnce() -> T,
+    ) -> Result<T, JournalError> {
+        self.validate_read_request(context, device_id, limit)?;
+        let now = self.now()?;
+        let started = Instant::now();
+        let result = (|| {
+            let tx = self
+                .journal
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let checks = LeaseChecks {
+                catalog: &self.journal.catalog,
+                observations: &self.observations,
+                epoch: self.journal.epoch,
+                now,
+                started,
+            };
+            let result = checks
+                .validate(&tx, context, lease_id, Some(device_id), Action::ReadLogs)
+                .map(|lease| lease.deadline_ns);
+            commit_domain(tx, result)
+        })();
+        let deadline = self.outcome(result)?;
+        if self.now()? >= deadline {
+            return Err(ErrorCode::LeaseExpired.into());
+        }
+        Ok(operation())
+    }
+
+    /// Trusted local retention maintenance, not an access permit. Bounded by
+    /// configured physical groups; expires leases before reporting live IDs.
+    pub fn active_log_leases(&mut self) -> Result<Vec<Id>, JournalError> {
+        let now = self.now()?;
+        let result = (|| {
+            let tx = self
+                .journal
+                .connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            expire(&tx, self.journal.epoch, now, Instant::now())?;
+            let ids = {
+                let mut stmt =
+                    tx.prepare("SELECT id FROM leases WHERE state = 'active' AND epoch = ?1")?;
+                stmt.query_map([self.journal.epoch], |row| super::read_id(row, 0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            tx.commit()?;
+            Ok(ids)
+        })();
+        self.outcome(result)
+    }
+
     /// Authorize and reserve a bounded read's journal entry. No UART I/O, ring
     /// buffer, public job creation or test-exchange contract is implemented here.
     pub fn queue_read(
@@ -389,6 +452,14 @@ impl<C: Clock> GatewayCore<C> {
             };
             let operation = (|| {
                 let job = owned_job(&tx, &context.journal, job_id.as_str())?;
+                let exchange: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM exchange_requests WHERE job_id = ?1)",
+                    [job_id.as_str()],
+                    |row| row.get(0),
+                )?;
+                if exchange {
+                    return Err(ErrorCode::InvalidArgument.into());
+                }
                 require_state(&job, JobState::Queued)?;
                 let lease: String = tx
                     .query_row(
@@ -446,6 +517,14 @@ impl<C: Clock> GatewayCore<C> {
             };
             let operation = (|| {
                 let job = owned_job(&tx, &context.journal, job_id.as_str())?;
+                let exchange: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM exchange_requests WHERE job_id = ?1)",
+                    [job_id.as_str()],
+                    |row| row.get(0),
+                )?;
+                if exchange {
+                    return Err(ErrorCode::InvalidArgument.into());
+                }
                 require_state(&job, JobState::Running)?;
                 let lease: String = tx
                     .query_row(
@@ -484,9 +563,19 @@ impl<C: Clock> GatewayCore<C> {
         completion: Completion,
     ) -> Result<(), JournalError> {
         self.check_health()?;
-        let result = self
-            .journal
-            .record_finished(&context.journal, job_id.as_str(), completion);
+        let result = (|| {
+            owned_job(&self.journal.connection, &context.journal, job_id.as_str())?;
+            let exchange: bool = self.journal.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM exchange_requests WHERE job_id = ?1)",
+                [job_id.as_str()],
+                |row| row.get(0),
+            )?;
+            if exchange {
+                return Err(ErrorCode::InvalidArgument.into());
+            }
+            self.journal
+                .record_finished(&context.journal, job_id.as_str(), completion)
+        })();
         self.outcome(result)
     }
 

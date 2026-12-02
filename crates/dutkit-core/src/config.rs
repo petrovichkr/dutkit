@@ -80,13 +80,13 @@ pub struct UsbSelector {
 }
 
 impl Config {
-    /// Read-only parsing; does not open devices, sockets, or a runtime DB.
-    pub fn parse(yaml: &str) -> Result<Self, ConfigError> {
+    /// Read-only TOML parsing; does not open devices, sockets, or a runtime DB.
+    pub fn parse(toml: &str) -> Result<Self, ConfigError> {
         // Bound parser input as well as future HTTP requests.
-        if yaml.len() > 1_048_576 {
+        if toml.len() > 1_048_576 {
             return Err(ConfigError);
         }
-        let raw: RawConfig = serde_yaml_ng::from_str(yaml).map_err(|_| ConfigError)?;
+        let raw: RawConfig = toml::from_str(toml).map_err(|_| ConfigError)?;
         if raw.schema_version != 1
             || !raw.server.bind.is_loopback()
             || raw.server.port == 0

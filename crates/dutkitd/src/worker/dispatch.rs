@@ -11,9 +11,16 @@ use dutkit_protocol::{ErrorCode, Id};
 use std::{collections::BTreeMap, path::PathBuf};
 
 pub(super) struct Entry {
-    identity: String,
+    pub(super) debug_probe: bool,
+    pub(super) debug_service: Option<super::MockDebugService>,
+    pub(super) debug_service_identity: Option<String>,
+    pub(super) identity: String,
+    pub(super) test_profiles: Vec<Id>,
     observed_identity: String,
-    adapter: Option<MockAdapter>,
+    pub(super) adapter: Option<MockAdapter>,
+    pub(super) log_fixture: Option<Vec<u8>>,
+    pub(super) log_enabled: bool,
+    pub(super) history: Option<super::logs::History>,
     fault: Option<MockFault>,
     fixture_len: usize,
 }
@@ -27,6 +34,9 @@ impl Entry {
             .unwrap_or(&self.observed_identity);
         if self.fault == Some(MockFault::Offline) {
             return Ok(ObservationState::Offline);
+        }
+        if self.adapter.is_none() && self.fault.is_some() {
+            return Ok(ObservationState::Faulted);
         }
         if actual != self.identity {
             return Ok(ObservationState::Faulted);
@@ -59,21 +69,40 @@ pub(super) fn validate_devices(
             _ => None,
         };
         if entries.contains_key(device.device_id.as_str())
+            || (device.debug_service.is_some()
+                && definition.kind() != dutkit_protocol::DeviceKind::DebugProbe)
             || device.fixture.len() > 1_048_576
             || (max_read.is_none() && !device.fixture.is_empty())
+            || device.test_profiles.len() > 1
+            || device
+                .test_profiles
+                .iter()
+                .any(|id| id.as_str() != "mock-loopback-v1")
+            || (max_read.is_none() && !device.test_profiles.is_empty())
         {
             return Err(WorkerError::Core(JournalError::Domain(
                 ErrorCode::InvalidArgument,
             )));
         }
         let fixture_len = device.fixture.len();
+        let log_enabled = definition
+            .capabilities()
+            .contains(&dutkit_protocol::Capability::ReadLogs);
+        let log_fixture = log_enabled.then(|| device.fixture.clone());
         let adapter = max_read.map(|_| MockAdapter::new(device.identity.clone(), device.fixture));
         entries.insert(
             device.device_id.as_str().to_owned(),
             Entry {
+                debug_probe: definition.kind() == dutkit_protocol::DeviceKind::DebugProbe,
+                debug_service: device.debug_service,
+                debug_service_identity: Some(device.identity.clone()),
                 observed_identity: device.identity.clone(),
                 identity: device.identity,
+                test_profiles: device.test_profiles,
                 adapter,
+                log_fixture,
+                log_enabled,
+                history: None,
                 fault: None,
                 fixture_len,
             },
@@ -84,7 +113,9 @@ pub(super) fn validate_devices(
 
 pub(super) struct State<C: Clock> {
     pub core: GatewayCore<C>,
-    entries: BTreeMap<String, Entry>,
+    pub(super) entries: BTreeMap<String, Entry>,
+    pub(super) pending_exchanges: std::collections::VecDeque<super::exchange::PendingExchange>,
+    pub(super) pending_capacity: usize,
     #[cfg(test)]
     pub hook: Option<TestHook>,
 }
@@ -95,11 +126,14 @@ impl<C: Clock> State<C> {
         catalog: DeviceCatalog,
         clock: C,
         entries: BTreeMap<String, Entry>,
+        capacity: usize,
     ) -> Result<Self, WorkerError> {
         let core = GatewayCore::open(&path, catalog, clock)?;
         let mut state = Self {
             core,
             entries,
+            pending_exchanges: std::collections::VecDeque::with_capacity(capacity),
+            pending_capacity: capacity,
             #[cfg(test)]
             hook: None,
         };
@@ -107,7 +141,7 @@ impl<C: Clock> State<C> {
         Ok(state)
     }
 
-    fn refresh(&mut self) -> Result<(), WorkerError> {
+    pub(super) fn refresh(&mut self) -> Result<(), WorkerError> {
         for (id, entry) in &self.entries {
             self.core.observe(id, entry.observation()?)?;
         }
@@ -149,6 +183,11 @@ impl<C: Clock> State<C> {
             .entries
             .get_mut(device_id.as_str())
             .ok_or(JournalError::Domain(ErrorCode::NotFound))?;
+        if entry.identity != identity {
+            // A later return to the same spelling must not revive stale service
+            // evidence after an intervening replacement identity.
+            entry.debug_service_identity = None;
+        }
         entry.identity = identity.clone();
         entry.observed_identity = identity.clone();
         if let Some(adapter) = &mut entry.adapter {
@@ -283,11 +322,25 @@ impl<C: Clock> State<C> {
                 .iter()
                 .map(|(id, entry)| (id.clone(), entry.attempts()))
                 .collect(),
+            exchange_attempts: self
+                .entries
+                .iter()
+                .map(|(id, entry)| {
+                    (
+                        id.clone(),
+                        entry
+                            .adapter
+                            .as_ref()
+                            .map(MockAdapter::exchange_attempts)
+                            .unwrap_or(0),
+                    )
+                })
+                .collect(),
         }
     }
 
     #[cfg(test)]
-    fn at(&mut self, stage: Stage) {
+    pub(super) fn at(&mut self, stage: Stage) {
         if self.hook.as_ref().is_some_and(|hook| hook.stage() == stage) {
             let attempts = self
                 .entries
@@ -323,6 +376,9 @@ impl<C: Clock> State<C> {
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Stage {
+    ExchangeQueued,
+    ExchangeStarted,
+    ExchangePerformed,
     Queued,
     Started,
     Read,
@@ -348,7 +404,7 @@ pub(super) enum TestHook {
 }
 #[cfg(test)]
 impl TestHook {
-    fn stage(&self) -> Stage {
+    pub(super) fn stage(&self) -> Stage {
         match self {
             Self::Pause { stage, .. }
             | Self::Crash { stage, .. }

@@ -46,6 +46,13 @@ pub struct Cursor {
     sequence: u64,
 }
 
+impl Cursor {
+    /// External encoding mechanics only; this position conveys no authority.
+    pub fn position(&self) -> u64 {
+        self.sequence
+    }
+}
+
 impl fmt::Debug for Cursor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ByteRingCursor").finish_non_exhaustive()
@@ -142,6 +149,13 @@ impl ByteRing {
         self.cursor(self.end)
     }
 
+    /// Trusted caller's external position bridge. A numeric position is NOT an
+    /// authorization or scope check: callers must validate their external scope
+    /// before using it. The resulting local cursor still checks future bounds.
+    pub fn read_position(&self, sequence: u64, limit: ReadLimit) -> Result<ReadChunk, BufferError> {
+        self.read(&self.cursor(sequence), limit)
+    }
+
     /// Account for every input byte, retaining only the newest capacity bytes.
     /// Work is O(min(input length, capacity)); skipped prefixes are never copied.
     /// Overflow is checked before modifying any data or cursor position.
@@ -203,6 +217,22 @@ impl ByteRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_position_bridge_preserves_binary_overwrite_and_future_checks() {
+        let mut ring = ByteRing::new(3).unwrap();
+        ring.append(&[0, 255, 0xe2, 0x82, 0xac]).unwrap();
+        let chunk = ring
+            .read_position(0, ReadLimit::try_from(2).unwrap())
+            .unwrap();
+        assert_eq!(chunk.bytes, [0xe2, 0x82]);
+        assert!(chunk.truncated);
+        assert_eq!(chunk.next_cursor.position(), 4);
+        assert!(matches!(
+            ring.read_position(6, ReadLimit::default()),
+            Err(BufferError::InvalidCursor)
+        ));
+    }
 
     #[test]
     fn checked_sequence_exhaustion_preserves_data_and_never_wraps_even_after_reset() {

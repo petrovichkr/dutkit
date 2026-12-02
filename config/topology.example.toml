@@ -1,0 +1,83 @@
+# Proposed technical syntax; no host is accessed by parsing or planning.
+# Key and known-host paths refer to LOCAL files on each initiator.
+schema_version = 1
+
+[[hosts]]
+id = "gateway"
+roles = ["gateway"]
+ssh_address = "gateway.example.test"
+ssh_port = 22
+user = "dutkit"
+uid = 1000
+
+[[hosts]]
+id = "compute"
+roles = ["compute"]
+ssh_address = "compute.example.test"
+ssh_port = 22
+user = "dutkit"
+uid = 1000
+
+[[hosts]]
+id = "workstation"
+roles = ["workstation"]
+ssh_address = "workstation.example.test"
+ssh_port = 22
+user = "engineer"
+uid = 1000
+
+[[hosts]]
+id = "bastion"
+roles = ["bastion"]
+ssh_address = "bastion.example.test"
+ssh_port = 22
+user = "transport"
+uid = 1000
+
+[[ssh_access]]
+id = "gateway-reverse"
+initiator = "gateway"
+target = "bastion"
+user = "gateway_forward"
+key_file = "/home/dutkit/.ssh/gateway_transport"
+known_hosts_file = "/home/dutkit/.ssh/known_hosts"
+
+[[ssh_access]]
+id = "compute-transport"
+initiator = "compute"
+target = "bastion"
+user = "compute_forward"
+key_file = "/home/dutkit/.ssh/compute_transport"
+known_hosts_file = "/home/dutkit/.ssh/known_hosts"
+
+[[ssh_access]]
+id = "engineer-compute"
+initiator = "workstation"
+target = "compute"
+user = "engineer"
+key_file = "/home/engineer/.ssh/compute_interactive"
+known_hosts_file = "/home/engineer/.ssh/known_hosts"
+
+[[ssh_access]]
+id = "workstation-jump"
+initiator = "workstation"
+target = "bastion"
+user = "workstation_forward"
+key_file = "/home/engineer/.ssh/bastion_jump"
+known_hosts_file = "/home/engineer/.ssh/known_hosts"
+
+[[routes]]
+id = "lab"
+mode = "nat"
+gateway = "gateway"
+compute = "compute"
+workstation = "workstation"
+bastion = "bastion"
+mcp_port = 8765
+agent_port = 18765
+bastion_mcp_port = 28765
+bastion_ssh_port = 2222
+gateway_access = "gateway-reverse"
+machine_access = "compute-transport"
+engineer_access = "engineer-compute"
+jump_access = "workstation-jump"

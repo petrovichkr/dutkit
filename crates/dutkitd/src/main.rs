@@ -23,6 +23,11 @@ mod linux {
     }
     #[derive(Subcommand)]
     enum Command {
+        /// Local-only administration of protected personal bearer files.
+        Credentials {
+            #[command(subcommand)]
+            command: crate::credential_admin::Command,
+        },
         /// Start HTTP/MCP using explicit protected configuration and mock fixtures.
         Serve {
             #[arg(long)]
@@ -42,12 +47,36 @@ mod linux {
             /// Additional exact loopback Host authority, including forwarding port.
             #[arg(long)]
             allow_host: Vec<String>,
+            /// Enable the fixed local operator socket using a protected UID policy file.
+            #[arg(long)]
+            operator_policy: Option<PathBuf>,
         },
     }
 
     #[tokio::main]
     pub async fn run() -> ExitCode {
-        let cli = Cli::parse();
+        let cli = match Cli::try_parse() {
+            Ok(cli) => cli,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                ) =>
+            {
+                print!("{error}");
+                return ExitCode::SUCCESS;
+            }
+            Err(_) => {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"event":"error","message":"invalid command arguments"})
+                );
+                return ExitCode::from(2);
+            }
+        };
+        if let Command::Credentials { command } = cli.command {
+            return crate::credential_admin::run(command);
+        }
         let Command::Serve {
             config,
             runtime_dir,
@@ -55,14 +84,25 @@ mod linux {
             mock_fixtures,
             listen_port,
             allow_host,
-        } = cli.command;
+            operator_policy,
+        } = cli.command
+        else {
+            unreachable!()
+        };
         let paths = StartupPaths {
             config,
             runtime_dir,
             credentials,
             fixtures: mock_fixtures,
         };
-        let server = match GatewayServer::bind(&paths, listen_port, allow_host).await {
+        let server = match GatewayServer::bind_with_operator(
+            &paths,
+            listen_port,
+            allow_host,
+            operator_policy.as_deref(),
+        )
+        .await
+        {
             Ok(server) => server,
             Err(error) => {
                 eprintln!(
@@ -125,3 +165,5 @@ fn main() -> std::process::ExitCode {
         std::process::ExitCode::FAILURE
     }
 }
+#[cfg(target_os = "linux")]
+mod credential_admin;

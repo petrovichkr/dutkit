@@ -1,6 +1,7 @@
 //! Hardware adapter boundaries and deterministic simulator.
 
 pub mod buffer;
+pub mod inventory;
 
 use dutkit_protocol::ErrorCode;
 
@@ -22,6 +23,7 @@ pub struct MockAdapter {
     fixture: Vec<u8>,
     fault: Option<MockFault>,
     attempts: u64,
+    exchange_attempts: u64,
 }
 
 impl MockAdapter {
@@ -31,6 +33,7 @@ impl MockAdapter {
             fixture,
             fault: None,
             attempts: 0,
+            exchange_attempts: 0,
         }
     }
 
@@ -44,6 +47,46 @@ impl MockAdapter {
 
     pub fn attempts(&self) -> u64 {
         self.attempts
+    }
+
+    pub fn exchange_attempts(&self) -> u64 {
+        self.exchange_attempts
+    }
+
+    /// Immediate synthetic transport: fixed PING is transmitted into an
+    /// in-memory loopback and received/compared byte-for-byte. Never calls the
+    /// fixture-read adapter, opens a port or accepts arbitrary caller payload.
+    pub fn fixed_loopback_exchange(
+        &mut self,
+        expected_identity: &str,
+        profile: &str,
+        timeout_ms: u64,
+    ) -> Result<(), ErrorCode> {
+        if profile != "mock-loopback-v1" || !(100..=5000).contains(&timeout_ms) {
+            return Err(ErrorCode::InvalidArgument);
+        }
+        self.exchange_attempts = self.exchange_attempts.saturating_add(1);
+        if expected_identity != self.identity {
+            return Err(ErrorCode::IdentityChanged);
+        }
+        if let Some(fault) = self.fault {
+            return Err(match fault {
+                MockFault::Offline => ErrorCode::DeviceOffline,
+                MockFault::Timeout => ErrorCode::Timeout,
+                MockFault::OutcomeUnknown => ErrorCode::OutcomeUnknown,
+            });
+        }
+        let mut transport = std::collections::VecDeque::with_capacity(4);
+        transport.extend(b"PING");
+        let mut response = [0; 4];
+        for byte in &mut response {
+            *byte = transport.pop_front().ok_or(ErrorCode::OutcomeUnknown)?;
+        }
+        if response == *b"PING" && transport.is_empty() {
+            Ok(())
+        } else {
+            Err(ErrorCode::OutcomeUnknown)
+        }
     }
 
     /// Local observation only; do not expose physical identities through logs.

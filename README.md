@@ -6,7 +6,7 @@ builds and tests, `workstation` is the engineer's machine, and `bastion` connect
 NAT-hidden participants over OpenSSH. One host may perform multiple roles.
 CLI and MCP share the local mock gateway; SSH deployment remains planned.
 
-**Status: mock-only implementation (A/B1 foundations and a verified B2 gateway slice).**
+**Status: verified local mock PoC; not a hardware-ready or deployment-complete MVP.**
 A five-crate workspace provides tested
 configuration/DTO validation, explicit resource groups, device definitions/observations,
 policy, clocks, and a deterministic mock adapter. A daemon-owned SQLite safety
@@ -15,16 +15,22 @@ group leases with TTL/snapshots and current-role checks now share that journal.
 A dedicated mock-only worker executes bounded fixture reads with async handles,
 post-commit TTL checks and durable settlement before replies. It now provides
 redacted inventory, credential-bound dispatch with revocation freshness, and
-trusted local-control mock reconciliation. No authenticated operator socket or
-real device I/O is implemented.
+trusted local-control mock reconciliation. An authenticated local Unix operator
+socket and exact-plan interactive CLI now implement mock recovery; no real device I/O is implemented.
 `dutkitd serve` exposes authenticated HTTP/OpenAPI and official-rmcp tools/resources;
 the CLI supports health, inventory, leases and jobs with protected token files.
 OpenCode 2.2.7 and Codex 0.172.0 have invoked the real mock service. See the
 [gateway guide](doc/http-mcp-cli.md) and [client evidence](doc/client-acceptance.md).
-Local config validation remains available. A bounded byte ring and virtual PTY tests are mechanics, not a UART
-collector. Release distribution and verified hardware support are not available.
-The planned repository is `petrovichkr/dutkit`.
-Publication is deferred until the PoC.
+Local config validation remains available. UART logs are lease-private bounded
+base64 bytes, and fixed opt-in mock exchanges return durable idempotent jobs.
+The synthetic startup byte source is one-shot, not a physical or timed UART collector.
+Topology commands are review-only. Managed-file lifecycle can apply changes only
+inside an explicit private root after exact interactive approval; it does not install
+or start host services. Signed release distribution and verified hardware support are unavailable.
+Main configuration uses **TOML only**: [example](config/lab.example.toml).
+YAML configurations are not supported; credential and operator-policy files use JSON.
+Repository: `petrovichkr/dutkit`. See the [local mock quickstart](doc/quickstart.md)
+and the latest handoff for exact evidence and remaining limits.
 
 ## Planned capabilities
 
@@ -81,6 +87,11 @@ See the [documentation map](doc/README.md) for their status and authority.
   and [bounded byte ring](doc/byte-ring.md) — scope and limitations.
 - [Isolated Docker tests](doc/docker-tests.md) and [open contracts](doc/open-contracts.md).
 - [Authenticated HTTP/MCP/CLI](doc/http-mcp-cli.md) and [actual-client acceptance](doc/client-acceptance.md).
+- [Credential administration](doc/credential-admin.md), [UART logs](doc/uart-logs.md),
+  [exchange jobs](doc/uart-exchange.md) and [local operator recovery](doc/operator-socket.md).
+- [Topology plans](doc/topology-plans.md), [managed-file lifecycle](doc/managed-lifecycle.md)
+  and [isolated SSH acceptance](doc/topology-acceptance.md) — explicit scope, not full deployment readiness.
+- [Mock debug status](doc/debug-status.md) — safe read-only state, not an OpenOCD or hardware probe.
 - [Roadmap](doc/roadmap.md) — implementation stages and acceptance criteria.
 - [Contributing](CONTRIBUTING.md).
 
@@ -96,7 +107,7 @@ architectural experience; compatibility with labgrid is not claimed.
 ## Development and agent workflow
 
 Start with [AGENTS.md](AGENTS.md) and the [agent workflow guide](.agents/README.md).
-The [current handoff](.agents/handoffs/0015-product-gateway.md) captures
+The [current handoff](.agents/handoffs/0016-software-roadmap.md) captures
 implementation, verification and blockers; [deployment requirements](.agents/handoffs/0007-deployment-roles.md)
 record the approved roles and Docker authorization. The [implementation baseline](.agents/handoffs/0006-mock-worker.md)
 records runtime progress, verification evidence and open contracts.

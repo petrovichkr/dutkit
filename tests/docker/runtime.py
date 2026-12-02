@@ -115,13 +115,13 @@ def main():
         report["test_executables"] = test_exes
         report["binaries"] = binaries
         report["runtime_cases"] = [*sorted(test_exes), "dutkit --help",
-                                   "dutkit --output json config validate --file config/lab.example.yaml"]
+                                   "dutkit --output json config validate --file config/lab.example.toml"]
         runner = owned / "run.sh"
         lines = ["#!/bin/sh", "set -eu", "id", "uname -m", "ldd --version", "cd " + shlex.quote(str(source))]
         for executable in sorted(test_exes):
             lines += ["echo " + shlex.quote("CASE " + executable), shlex.quote(executable) + " --nocapture"]
         lines += ["echo CASE dutkit-help", shlex.quote(cli) + " --help",
-                  "echo CASE dutkit-config-json", shlex.quote(cli) + " --output json config validate --file config/lab.example.yaml"]
+                  "echo CASE dutkit-config-json", shlex.quote(cli) + " --output json config validate --file config/lab.example.toml"]
         runner.write_text("\n".join(lines) + "\n")
         payload = owned / "runtime.tar"
         runtime_tar(payload, source, report["source_files"], {**test_exes, **binaries}, runner)

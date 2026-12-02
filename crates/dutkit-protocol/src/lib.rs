@@ -7,7 +7,10 @@ mod output;
 pub use output::*;
 
 pub use error::ErrorCode;
-pub use input::{AcquireRequest, Id, ReadLimit, ReadLogsRequest, TtlSeconds};
+pub use input::{
+    AcquireRequest, ExchangeTimeout, Id, ReadLimit, ReadLogsRequest, TestExchangeRequest,
+    TtlSeconds,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]

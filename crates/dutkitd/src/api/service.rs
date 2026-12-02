@@ -95,6 +95,21 @@ fn device(view: DeviceView) -> DeviceOutput {
         reconciliation_required: view.reconciliation_required,
     }
 }
+fn job_output(job: dutkit_core::storage::JobRecord) -> JobOutput {
+    JobOutput {
+        job_id: job.id,
+        owner: job.owner_id,
+        device_id: job.device_id,
+        state: match job.state {
+            JobState::Queued => JobStatus::Queued,
+            JobState::Running => JobStatus::Running,
+            JobState::Succeeded => JobStatus::Succeeded,
+            JobState::Failed => JobStatus::Failed,
+            JobState::Canceled => JobStatus::Canceled,
+            JobState::OutcomeUnknown => JobStatus::OutcomeUnknown,
+        },
+    }
+}
 impl Application {
     fn lease(&self, grant: LeaseGrant) -> LeaseOutput {
         LeaseOutput {
@@ -128,6 +143,15 @@ impl Application {
         let client = &access.client;
         let request_id = access.request_id.clone();
         match name {
+            "debug_status" => {
+                let input: DeviceInput = parse(args)?;
+                value(
+                    client
+                        .debug_status(request_id, input.device_id)
+                        .await
+                        .map_err(worker_error)?,
+                )
+            }
             "lab_health" => {
                 let _: EmptyInput = parse(args)?;
                 let devices = client
@@ -196,25 +220,30 @@ impl Application {
                     .map_err(worker_error)?;
                 value(EmptyOutput {})
             }
+            "uart_test_exchange" => {
+                let input: TestExchangeRequest = parse(args)?;
+                let job = client
+                    .test_exchange(request_id, input)
+                    .await
+                    .map_err(worker_error)?;
+                value(job_output(job))
+            }
+            "uart_read_logs" => {
+                let input: ReadLogsRequest = parse(args)?;
+                value(
+                    client
+                        .read_logs(request_id, input)
+                        .await
+                        .map_err(worker_error)?,
+                )
+            }
             "job_status" => {
                 let input: JobInput = parse(args)?;
                 let job = client
                     .job(request_id, input.job_id)
                     .await
                     .map_err(worker_error)?;
-                value(JobOutput {
-                    job_id: job.id,
-                    owner: job.owner_id,
-                    device_id: job.device_id,
-                    state: match job.state {
-                        JobState::Queued => JobStatus::Queued,
-                        JobState::Running => JobStatus::Running,
-                        JobState::Succeeded => JobStatus::Succeeded,
-                        JobState::Failed => JobStatus::Failed,
-                        JobState::Canceled => JobStatus::Canceled,
-                        JobState::OutcomeUnknown => JobStatus::OutcomeUnknown,
-                    },
-                })
+                value(job_output(job))
             }
             "job_cancel" => {
                 let input: JobInput = parse(args)?;

@@ -2,13 +2,14 @@
 
 Реализован программный срез B2: реальные `dutkitd serve` и сетевой `dutkit`,
 общий credential-bound worker, OpenAPI и официальный rmcp. Это не готовый MVP:
-UART collector/tools, operator socket, hardware и lifecycle пока не завершены.
+Mock UART logs/exchange jobs и локальный operator socket добавлены следующими
+срезами. Физический/timed collector, hardware и lifecycle executor не завершены.
 
 ## Запуск
 
 ```sh
 cargo build --workspace --locked
-dutkitd serve --config /absolute/private/lab.yaml \
+dutkitd serve --config /absolute/private/lab.toml \
   --credentials /absolute/private/credentials.json \
   --runtime-dir /absolute/private/runtime \
   --mock-fixtures /absolute/private/fixtures.json
@@ -28,7 +29,7 @@ Linux `/proc/self/fd`. Чужие права не исправляются; фа
 
 Config, credential store, fixtures и клиентский token file читаются как regular
 files текущего effective UID с mode 0600, без symlinks/hardlinks, с размерными
-ограничениями и descriptor-based чтением. Пример `config/lab.example.yaml` остаётся
+ограничениями и descriptor-based чтением. Пример `config/lab.example.toml` остаётся
 read-only шаблоном, не готовой private установкой. Содержимое ошибочного файла,
 selector, путь и секрет не попадают в сообщения.
 
@@ -40,11 +41,10 @@ lowercase SHA-256 **декодированных 32 bytes** bearer token. Raw be
 как 64 lowercase hex characters; клиентский token file допускает один завершающий LF.
 Operator role в remote credentials не допускается.
 
-Выдача/отзыв реализованы как локальные Rust provisioning APIs
-`CredentialFile::issue/revoke`; issuance использует CSPRNG и не печатает секрет.
-Готовый пользовательский provisioning CLI ещё не предоставлен: до него файлы
-должен подготовить локальный администратор. Это явное оставшееся требование,
-а не предложение хранить токены в исходниках или аргументах процессов.
+Локальная утилита `dutkitd credentials init/issue/revoke` использует CSPRNG,
+private файлы и atomic publication; секрет не печатается. Утилита не открывает
+runtime SQLite и не предоставляет remote provisioning endpoint. См.
+[credential administration](credential-admin.md) и [quickstart](quickstart.md).
 
 На каждом HTTP request middleware вне Tokio executor безопасно перечитывает
 credential store. Валидный неизменившийся snapshot не требует write-lock и не
@@ -66,8 +66,11 @@ reload закрывает authority, а не сохраняет старые р�
 - MCP `/mcp`: `lab_health`, inventory/get, acquire/renew/release, job status/cancel;
   resources `lab://devices`, `lab://capabilities`, `lab://jobs/{job_id}`.
 - CLI: health, devices list/get, lease acquire/renew/release, jobs status/cancel;
-  прежний локальный config validate сохранён. UART/debug/lifecycle не подменены
-  успешными заглушками и не рекламируются как рабочие команды.
+  прежний локальный config validate сохранён. `uart logs` и `uart test-exchange`
+  используют ту же авторизованную поверхность, см. [logs](uart-logs.md) и
+  [exchange](uart-exchange.md). Локальные init/setup --plan/doctor/managed — только
+  reviewable topology планы. `managed --apply` меняет только private managed files
+  после exact-digest terminal approval; это не OS/service/binary installer.
 
 HTTP/MCP используют общие typed outputs и domain envelopes. Lease показывает
 logical group/members и фактический remaining `expires_in_ms`, не выдуманный UTC
@@ -92,8 +95,15 @@ CLI process конкурирует с официальным MCP SDK через 
 Реальные OpenCode 2.2.7 и Codex 0.172.0 проверены через изолированный локальный LLM
 fixture без внешнего inference; см. [client acceptance](client-acceptance.md).
 
-Операторский динамический UID verifier реализован отдельно, но socket/peer-UID
-transport и approval UI ещё отсутствуют. Нет remote unlock. Коллекция UART,
-приватность по lease и truncation согласованы в ADR 0006, но ещё не подключены к
-этой поверхности. Нет SSH/NAT/lifecycle/hardware приёмки, target distro/ARM или
-coverage/security-audit доказательств. Не называть этот срез полным PoC/MVP.
+Локальный [operator socket](operator-socket.md) проверяет kernel peer UID и
+динамическую policy, требует одноразовый exact-plan approval. Нет remote unlock.
+UART privacy/truncation подключены к общей поверхности; сбор пока только от
+явного одноразового mock-источника, не физический/timed collector.
+Протоколы [SSH-тестов](topology-acceptance.md) отдельно фиксируют фактически
+проверенные сценарии. Нет hardware, target VM/systemd/udev, ARM или полного
+coverage/security-audit доказательства. Локальный PoC не означает полный MVP.
+
+Runtime schema теперь 3: persistent exchange keys сохраняются при restart.
+Prototype schema 2 отвергается без миграции и без изменения данных. Не удалять
+и не заменять старую БД для обхода ошибки; для намеренно нового mock-сеанса можно
+явно выбрать другой private runtime directory, сохранив прежний для осмотра.

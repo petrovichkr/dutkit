@@ -73,6 +73,18 @@ macro_rules! bounded {
 
 bounded!(TtlSeconds, 15, 600, 60);
 bounded!(ReadLimit, 1, 8192, 4096);
+bounded!(ExchangeTimeout, 100, 5000, 1000);
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestExchangeRequest {
+    pub device_id: Id,
+    pub lease_id: Id,
+    pub test_profile_id: Id,
+    #[serde(default)]
+    pub timeout_ms: ExchangeTimeout,
+    pub idempotency_key: Id,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

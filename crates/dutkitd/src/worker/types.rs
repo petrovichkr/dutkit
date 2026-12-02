@@ -71,6 +71,15 @@ pub struct MockDevice {
     pub(super) device_id: Id,
     pub(super) identity: String,
     pub(super) fixture: Vec<u8>,
+    pub(super) test_profiles: Vec<Id>,
+    pub(super) debug_service: Option<MockDebugService>,
+}
+
+/// Explicit trusted-local synthetic service state, not an OS service probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MockDebugService {
+    pub running: bool,
 }
 
 impl MockDevice {
@@ -79,7 +88,20 @@ impl MockDevice {
             device_id,
             identity,
             fixture,
+            test_profiles: Vec::new(),
+            debug_service: None,
         }
+    }
+
+    pub fn with_debug_service(mut self, service: Option<MockDebugService>) -> Self {
+        self.debug_service = service;
+        self
+    }
+
+    /// Explicit trusted-local opt-in, validated before opening SQLite.
+    pub fn with_test_profiles(mut self, profiles: Vec<Id>) -> Self {
+        self.test_profiles = profiles;
+        self
     }
 }
 
@@ -87,4 +109,5 @@ impl MockDevice {
 pub struct WorkerReport {
     pub processed_commands: u64,
     pub read_attempts: BTreeMap<String, u64>,
+    pub exchange_attempts: BTreeMap<String, u64>,
 }

@@ -225,7 +225,7 @@ dutkit/
     dutkit-hardware/     # uart, usb, debug, mock adapters
     dutkitd/             # daemon, HTTP API, MCP transport
     dutkit/              # CLI и HTTP client
-  config/lab.example.yaml
+  config/lab.example.toml
   deploy/systemd/
   deploy/ssh/
   tests/unit/
@@ -358,38 +358,46 @@ policy; применение — только администратором с�
 
 ## 5. Конфигурация оборудования
 
+Основная конфигурация — только TOML, без YAML fallback; см. принятое решение
+[ADR 0007](adr/0007-toml-configuration.md). Credential/operator JSON этим не меняется.
 Пример (значения условные, обнаружить фактические ID до развёртывания):
 
-```yaml
-schema_version: 1
-server:
-  bind: 127.0.0.1
-  port: 8765
-  max_request_bytes: 65536
-devices:
-  - id: bench-uart-01
-    kind: uart
-    physical_resource_group: bench-board-01
-    selector:
-      by_id: /dev/serial/by-id/REPLACE_WITH_APPROVED_ID
-    baudrate: 115200
-    permissions: [read_logs, approved_test_exchange]
-    max_read_bytes: 8192
-  - id: bench-probe-01
-    kind: debug_probe
-    physical_resource_group: bench-board-01
-    selector:
-      serial: REPLACE_WITH_APPROVED_SERIAL
-    profile: approved-test-board
-    permissions: [status]
-  - id: bench-usb-01
-    kind: usb
-    physical_resource_group: bench-usb-01
-    selector:
-      vid: '1234'
-      pid: '5678'
-      serial: REPLACE_WITH_APPROVED_SERIAL
-    permissions: [inventory]
+```toml
+schema_version = 1
+
+[server]
+bind = "127.0.0.1"
+port = 8765
+max_request_bytes = 65536
+
+[[devices]]
+id = "bench-uart-01"
+kind = "uart"
+physical_resource_group = "bench-board-01"
+baudrate = 115200
+permissions = ["read_logs", "approved_test_exchange"]
+max_read_bytes = 8192
+[devices.selector]
+by_id = "/dev/serial/by-id/REPLACE_WITH_APPROVED_ID"
+
+[[devices]]
+id = "bench-probe-01"
+kind = "debug_probe"
+physical_resource_group = "bench-board-01"
+profile = "approved-test-board"
+permissions = ["status"]
+[devices.selector]
+serial = "REPLACE_WITH_APPROVED_SERIAL"
+
+[[devices]]
+id = "bench-usb-01"
+kind = "usb"
+physical_resource_group = "bench-usb-01"
+permissions = ["inventory"]
+[devices.selector]
+vid = '1234'
+pid = '5678'
+serial = "REPLACE_WITH_APPROVED_SERIAL"
 ```
 
 `physical_resource_group` — обязательный явный ID группы блокировки. Интерфейсы
@@ -415,7 +423,7 @@ devices:
 | `lab_renew` | `lease_id, ttl_seconds` | продление своей аренды |
 | `lab_release` | `lease_id` | освобождение своей аренды, идемпотентно |
 | `uart_read_logs` | `device_id, lease_id, cursor?, limit_bytes?` | ограниченный текст/bytes, новый cursor, флаг truncation |
-| `uart_test_exchange` | `device_id, lease_id, test_profile_id, timeout_ms?` | только предопределённый безопасный тест, ограниченный ответ |
+| `uart_test_exchange` | `device_id, lease_id, test_profile_id, idempotency_key, timeout_ms?` | заранее разрешённый профиль; job_id, principal-scoped deduplication без повторного обмена (ADR 0008) |
 | `debug_status` | `device_id` | состояние локального сервиса и зонда без чтения памяти |
 | `job_status` | `job_id` | owner, state, безопасное резюме, ошибка |
 | `job_cancel` | `job_id` | отмена допустимого job текущего клиента |

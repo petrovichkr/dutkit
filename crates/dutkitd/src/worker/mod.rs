@@ -2,11 +2,16 @@
 //! AuthenticatedClient, never MockClient, MockControl or raw core/SQLite/adapter.
 
 mod authenticated;
+mod debug;
 mod dispatch;
+mod exchange;
+mod logs;
 mod reconciliation;
 mod types;
 pub use authenticated::AuthenticatedClient;
-pub use types::{FixtureRead, FixtureReadRequest, MockDevice, WorkerError, WorkerReport};
+pub use types::{
+    FixtureRead, FixtureReadRequest, MockDebugService, MockDevice, WorkerError, WorkerReport,
+};
 
 use crate::auth::{Authenticator, Credential};
 use dispatch::State;
@@ -17,7 +22,9 @@ use dutkit_core::{
     storage::{BlockRecord, JobRecord, JournalContext, JournalError, ReconciliationPlan},
 };
 use dutkit_hardware::MockFault;
-use dutkit_protocol::{AcquireRequest, DeviceKind, ErrorCode, Id, TtlSeconds};
+use dutkit_protocol::{
+    AcquireRequest, DeviceKind, ErrorCode, Id, ReadLogsOutput, ReadLogsRequest, TtlSeconds,
+};
 use std::{
     path::PathBuf,
     sync::{
@@ -29,6 +36,7 @@ use tokio::sync::{mpsc, oneshot};
 
 type Reply<T> = oneshot::Sender<Result<T, WorkerError>>;
 enum Command {
+    DebugService(Id, Option<MockDebugService>, Reply<()>),
     Authenticated(authenticated::AuthCommand),
     List(AccessContext, Option<DeviceKind>, Reply<Vec<DeviceView>>),
     Get(AccessContext, Id, Reply<DeviceView>),
@@ -36,6 +44,8 @@ enum Command {
     Renew(AccessContext, Id, TtlSeconds, Reply<LeaseGrant>),
     Release(AccessContext, Id, Reply<()>),
     Read(AccessContext, FixtureReadRequest, Reply<FixtureRead>),
+    Logs(AccessContext, ReadLogsRequest, Reply<ReadLogsOutput>),
+    FeedLogs(AccessContext, ReadLogsRequest, Vec<u8>, Reply<()>),
     Job(AccessContext, Id, Reply<JobRecord>),
     Cancel(AccessContext, Id, Reply<()>),
     Identity(Id, String, Reply<()>),
@@ -44,6 +54,8 @@ enum Command {
     Blocked(Id, Reply<Option<BlockRecord>>),
     PrepareReconciliation(Id, Reply<ReconciliationPlan>),
     ConfirmReconciliation(ReconciliationPlan, JournalContext, Reply<BlockRecord>),
+    #[cfg(target_os = "linux")]
+    ConfirmOperatorReconciliation(crate::operator_socket::OperatorApply, Reply<BlockRecord>),
     Stop,
     #[cfg(test)]
     Hook(dispatch::TestHook, Reply<()>),
@@ -111,6 +123,15 @@ impl ClientFactory {
 }
 
 impl MockClient {
+    pub async fn read_logs(
+        &self,
+        context: AccessContext,
+        request: ReadLogsRequest,
+    ) -> Result<ReadLogsOutput, WorkerError> {
+        self.endpoint
+            .call(|reply| Command::Logs(context, request, reply))
+            .await
+    }
     pub async fn list_devices(
         &self,
         context: AccessContext,
@@ -202,6 +223,30 @@ pub struct MockControl {
     endpoint: Endpoint,
 }
 impl MockControl {
+    /// Local synthetic fixture control only; never supplied to handlers.
+    pub async fn set_debug_service(
+        &self,
+        device_id: Id,
+        service: Option<MockDebugService>,
+    ) -> Result<(), WorkerError> {
+        self.endpoint
+            .call(|reply| Command::DebugService(device_id, service, reply))
+            .await
+    }
+    /// Trusted local synthetic input, never exposed by HTTP/MCP.
+    pub async fn feed_logs(
+        &self,
+        context: AccessContext,
+        request: ReadLogsRequest,
+        bytes: Vec<u8>,
+    ) -> Result<(), WorkerError> {
+        if bytes.len() > logs::RETENTION {
+            return Err(JournalError::Domain(ErrorCode::InvalidArgument).into());
+        }
+        self.endpoint
+            .call(|reply| Command::FeedLogs(context, request, bytes, reply))
+            .await
+    }
     pub async fn set_identity(&self, device_id: Id, identity: String) -> Result<(), WorkerError> {
         self.endpoint
             .call(|reply| Command::Identity(device_id, identity, reply))
@@ -288,7 +333,7 @@ impl MockWorker {
         let thread = std::thread::Builder::new()
             .name("dutkit-mock-worker".into())
             .spawn(move || {
-                match State::open(path, catalog, clock, entries) {
+                match State::open(path, catalog, clock, entries, capacity) {
                     Ok(state) => {
                         if ready.send(Ok(())).is_ok() {
                             // The completion sender must outlive ALL state, including
@@ -379,12 +424,38 @@ fn run<C: Clock>(
     auth: Option<Authenticator>,
 ) -> WorkerReport {
     let mut processed_commands = 0u64;
-    while let Some(command) = receiver.blocking_recv() {
+    let mut budget = state.pending_capacity;
+    loop {
         if stopping.load(Ordering::Acquire) {
             receiver.close();
         }
+        // Pending I/O is a separate turn AFTER the queued reply. Prefer mailbox
+        // commands (including cancellation), but execute one pending job after
+        // at most capacity commands so sustained ingress cannot starve jobs.
+        let command = if state.pending_exchanges.is_empty() {
+            receiver.blocking_recv()
+        } else if budget == 0 {
+            state.run_pending_exchange(auth.as_ref());
+            budget = state.pending_capacity;
+            continue;
+        } else {
+            match receiver.try_recv() {
+                Ok(command) => Some(command),
+                Err(_) => {
+                    state.run_pending_exchange(auth.as_ref());
+                    budget = state.pending_capacity;
+                    continue;
+                }
+            }
+        };
+        let Some(command) = command else { break };
+        budget = budget.saturating_sub(1);
         processed_commands = processed_commands.saturating_add(1);
+        let had_pending = !state.pending_exchanges.is_empty();
         match command {
+            Command::DebugService(device, service, reply) => {
+                let _ = reply.send(state.set_debug_service(&device, service));
+            }
             Command::Authenticated(command) => match auth.as_ref() {
                 Some(auth) => command.run(&mut state, auth),
                 None => command.reject(WorkerError::Core(JournalError::Unavailable)),
@@ -396,16 +467,22 @@ fn run<C: Clock>(
                 let _ = reply.send(state.core.get_device(&ctx, &device).map_err(Into::into));
             }
             Command::Acquire(ctx, request, reply) => {
-                let _ = reply.send(state.core.acquire(&ctx, &request).map_err(Into::into));
+                let _ = reply.send(state.acquire_logs(&ctx, request));
             }
             Command::Renew(ctx, lease, ttl, reply) => {
                 let _ = reply.send(state.core.renew(&ctx, &lease, ttl).map_err(Into::into));
             }
             Command::Release(ctx, lease, reply) => {
-                let _ = reply.send(state.core.release(&ctx, &lease).map_err(Into::into));
+                let _ = reply.send(state.release_logs(&ctx, &lease));
             }
             Command::Read(ctx, request, reply) => {
                 let _ = reply.send(state.read(&ctx, request));
+            }
+            Command::Logs(ctx, request, reply) => {
+                let _ = reply.send(state.read_logs(&ctx, request));
+            }
+            Command::FeedLogs(ctx, request, bytes, reply) => {
+                let _ = reply.send(state.feed_logs(&ctx, request, bytes));
             }
             Command::Job(ctx, job, reply) => {
                 let _ = reply.send(state.core.job(&ctx, &job).map_err(Into::into));
@@ -431,12 +508,19 @@ fn run<C: Clock>(
             Command::ConfirmReconciliation(plan, context, reply) => {
                 let _ = reply.send(state.confirm_reconciliation(plan, context));
             }
+            #[cfg(target_os = "linux")]
+            Command::ConfirmOperatorReconciliation(request, reply) => {
+                let _ = reply.send(state.confirm_operator_reconciliation(request));
+            }
             Command::Stop => receiver.close(),
             #[cfg(test)]
             Command::Hook(hook, reply) => {
                 state.hook = Some(hook);
                 let _ = reply.send(Ok(()));
             }
+        }
+        if !had_pending && !state.pending_exchanges.is_empty() {
+            budget = state.pending_capacity;
         }
     }
     let report = state.report(processed_commands);

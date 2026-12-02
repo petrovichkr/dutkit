@@ -52,7 +52,7 @@ fn acquire(device: &str, seconds: u64) -> AcquireRequest {
 }
 fn catalog() -> DeviceCatalog {
     DeviceCatalog::from_config(
-        &Config::parse(include_str!("../../../config/lab.example.yaml")).unwrap(),
+        &Config::parse(include_str!("../../../config/lab.example.toml")).unwrap(),
     )
 }
 fn database() -> (TempDir, std::path::PathBuf) {

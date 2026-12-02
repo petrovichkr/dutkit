@@ -283,3 +283,21 @@ Host artifacts, `report.json`, build JSONL и `runtime.log` сохраняютс
 release build, Docker source-build, другой libc/architecture, LAN/NAT/SSH,
 реальное железо/udev/systemd или продуктовый сетевой сервис. Loopback-only
 test fixture с SDK не является завершённым production HTTP/MCP endpoint или PoC.
+## Итоговый software/mock source gate, 2026-12-02
+
+`python3 tests/docker/verify.py`: **PASS**, fmt, workspace all-target Clippy
+`-D warnings`, **343 Rust tests**, locked dependencies; source build внутри Docker.
+Base: `rust:1.88.0-bookworm@sha256:af306cfa71d987911a781c37b59d7d67d934f49684058f96cf72079c3626bfe0`.
+Snapshot SHA-256: `96cc7431de48abd0cac85df1a40bf82625203889778adb4463eadedba0e06273`.
+Image: `dutkit-mock-verify:40c4d8b49e6e44fcbfee0d0abe763675`, immutable
+`sha256:24b1f2414f6b5533ee72a4bb04151d407a3bcd2a13ef2bbf6122f3263b186ad3`, linux/amd64.
+
+Этот snapshot включает итоговый Rust product code, но предшествует последней
+regression/fix publication scanner и итоговым evidence-only правкам. После них
+native gate и Python suites проверяются отдельно; не выдавать snapshot за hash
+последующего коммита. Python Docker safety suite: **11 PASS**.
+
+Release PoC и настоящие клиенты проверены отдельно, см.
+[client acceptance](client-acceptance.md); семь transport-сценариев с release
+бинарными файлами — в [topology acceptance](topology-acceptance.md).
+Старые протоколы ниже сохранены как исторические и не описывают текущий scope.

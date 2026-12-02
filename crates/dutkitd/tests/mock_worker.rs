@@ -42,7 +42,7 @@ fn alice() -> AccessContext {
 }
 fn catalog() -> DeviceCatalog {
     DeviceCatalog::from_config(
-        &Config::parse(include_str!("../../../config/lab.example.yaml")).unwrap(),
+        &Config::parse(include_str!("../../../config/lab.example.toml")).unwrap(),
     )
 }
 fn devices() -> Vec<MockDevice> {
@@ -508,9 +508,9 @@ async fn invalid_mock_startup_is_rejected_before_database_creation() {
 #[tokio::test(flavor = "current_thread")]
 async fn configured_read_limit_and_untrusted_binary_output_are_enforced() {
     let (_dir, path) = database();
-    let yaml = include_str!("../../../config/lab.example.yaml")
-        .replace("max_read_bytes: 8192", "max_read_bytes: 4");
-    let catalog = DeviceCatalog::from_config(&Config::parse(&yaml).unwrap());
+    let toml = include_str!("../../../config/lab.example.toml")
+        .replace("max_read_bytes = 8192", "max_read_bytes = 4");
+    let catalog = DeviceCatalog::from_config(&Config::parse(&toml).unwrap());
     let fixtures = vec![MockDevice::new(
         id("bench-uart-01"),
         "mock-uart".into(),

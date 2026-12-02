@@ -60,6 +60,10 @@ struct Fixture {
     device_id: Id,
     identity: String,
     bytes: Vec<u8>,
+    #[serde(default)]
+    test_profiles: Vec<Id>,
+    #[serde(default)]
+    debug_service: Option<crate::worker::MockDebugService>,
 }
 
 struct Loaded {
@@ -74,8 +78,8 @@ impl Loaded {
     fn read(paths: StartupPaths, port: Option<u16>) -> Result<Self, StartupError> {
         let bytes =
             read_private_file(&paths.config, 1_048_576).map_err(|_| StartupError::Configuration)?;
-        let yaml = std::str::from_utf8(&bytes).map_err(|_| StartupError::Configuration)?;
-        let config = Config::parse(yaml).map_err(|_| StartupError::Configuration)?;
+        let toml = std::str::from_utf8(&bytes).map_err(|_| StartupError::Configuration)?;
+        let config = Config::parse(toml).map_err(|_| StartupError::Configuration)?;
         let address = SocketAddr::new(config.server().bind, port.unwrap_or(config.server().port));
         let catalog = DeviceCatalog::from_config(&config);
         let bytes =
@@ -88,7 +92,11 @@ impl Loaded {
         let devices = fixtures
             .devices
             .into_iter()
-            .map(|fixture| MockDevice::new(fixture.device_id, fixture.identity, fixture.bytes))
+            .map(|fixture| {
+                MockDevice::new(fixture.device_id, fixture.identity, fixture.bytes)
+                    .with_test_profiles(fixture.test_profiles)
+                    .with_debug_service(fixture.debug_service)
+            })
             .collect();
         let runtime = Arc::new(
             RuntimeDir::open_existing(&paths.runtime_dir).map_err(|_| StartupError::Runtime)?,

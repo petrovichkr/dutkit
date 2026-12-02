@@ -31,6 +31,36 @@ pub struct DeviceView {
 }
 
 impl<C: Clock> GatewayCore<C> {
+    /// Dedicated status authorization; inventory permission is not enough.
+    /// The caller refreshes trusted observations immediately before this call.
+    /// This read-only projection neither acquires a lease nor queues a job.
+    pub fn debug_status(
+        &mut self,
+        context: &AccessContext,
+        device_id: &Id,
+    ) -> Result<Availability, JournalError> {
+        self.now()?;
+        let result = (|| {
+            let definition = self.journal.catalog.device(device_id.as_str())?;
+            authorize(
+                context.role,
+                Action::DebugStatus,
+                definition.kind(),
+                definition.capabilities(),
+            )?;
+            let observation = self
+                .observations
+                .get(device_id.as_str())
+                .ok_or(JournalError::Unavailable)?;
+            Ok(match observation.state() {
+                ObservationState::Offline => Availability::Offline,
+                ObservationState::Ready { .. } => Availability::Ready,
+                ObservationState::Faulted => Availability::Faulted,
+            })
+        })();
+        self.outcome(result)
+    }
+
     pub fn list_devices(
         &mut self,
         context: &AccessContext,

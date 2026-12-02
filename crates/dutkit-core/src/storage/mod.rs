@@ -25,7 +25,7 @@ use std::{
 };
 
 const APPLICATION_ID: i32 = i32::from_be_bytes(*b"DTKT");
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Holds SQLite EXCLUSIVE locking mode for its entire lifetime. A second runtime
 /// cannot mistake a live process's jobs for crashed jobs and run recovery on them.
@@ -124,6 +124,9 @@ impl SafetyJournal {
         if integrity != "ok" || broken_reference {
             return Err(JournalError::Unavailable);
         }
+        // A claimed version is not sufficient if required exchange metadata is
+        // absent. Prepare without mutating; startup rolls back on any failure.
+        tx.prepare("SELECT principal_id, idempotency_key, job_id, device_id, lease_id, test_profile_id, timeout_ms, dispatched FROM exchange_requests LIMIT 0")?;
         check_topology(&tx, &catalog)?;
         let previous: i64 = tx.query_row(
             "SELECT epoch FROM metadata WHERE singleton = 1",

@@ -4,6 +4,723 @@ use dutkit_core::{config::Config, policy::Role};
 use dutkit_protocol::ReadLimit;
 use std::{sync::atomic::AtomicU64, time::Duration};
 
+fn exchange_request(lease_id: Id) -> dutkit_protocol::TestExchangeRequest {
+    dutkit_protocol::TestExchangeRequest {
+        device_id: id("bench-uart-01"),
+        lease_id,
+        test_profile_id: id("mock-loopback-v1"),
+        timeout_ms: Default::default(),
+        idempotency_key: id("fixed-key"),
+    }
+}
+fn exchange_fixtures() -> Vec<MockDevice> {
+    vec![
+        MockDevice::new(id("bench-uart-01"), "mock-uart".into(), vec![])
+            .with_test_profiles(vec![id("mock-loopback-v1")]),
+    ]
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exchange_duplicate_key_still_resolves_with_full_capacity_one_pending_queue() {
+    use crate::auth::CredentialAuthority;
+    use std::{future::Future, task::Poll};
+    let (_dir, path) = database();
+    let authority = CredentialAuthority::new();
+    let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+    let worker = MockWorker::start_authenticated(
+        path,
+        catalog(),
+        TestClock::default(),
+        exchange_fixtures(),
+        1,
+        authority.authenticator(),
+    )
+    .await
+    .unwrap();
+    let client = worker.authenticated_client(credential).unwrap();
+    let lease = lease(&worker).await;
+    let request = exchange_request(lease);
+    let (hook, entered, resume) = pause(Stage::ExchangeQueued);
+    worker.control().install_hook(hook).await.unwrap();
+    let first = client
+        .test_exchange(id("first"), request.clone())
+        .await
+        .unwrap();
+    entered.await.unwrap();
+    let second = client.test_exchange(id("second"), request);
+    tokio::pin!(second);
+    std::future::poll_fn(|cx| match second.as_mut().poll(cx) {
+        Poll::Pending => Poll::Ready(()),
+        Poll::Ready(_) => panic!("paused worker must not finish second submit"),
+    })
+    .await;
+    resume.send(()).unwrap();
+    assert_eq!(second.await.unwrap().id, first.id);
+    assert_eq!(
+        worker.shutdown().await.unwrap().exchange_attempts["bench-uart-01"],
+        1
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exchange_expiry_after_durable_start_settles_without_io_or_worker_loss() {
+    use crate::auth::CredentialAuthority;
+    let (_dir, path) = database();
+    let authority = CredentialAuthority::new();
+    let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+    let clock = TestClock::default();
+    let worker = MockWorker::start_authenticated(
+        path.clone(),
+        catalog(),
+        clock.clone(),
+        exchange_fixtures(),
+        8,
+        authority.authenticator(),
+    )
+    .await
+    .unwrap();
+    let client = worker.authenticated_client(credential).unwrap();
+    let lease = lease(&worker).await;
+    let (hook, entered, resume) = pause(Stage::ExchangeStarted);
+    worker.control().install_hook(hook).await.unwrap();
+    let job = client
+        .test_exchange(id("submit"), exchange_request(lease))
+        .await
+        .unwrap();
+    entered.await.unwrap();
+    clock.0.store(15, Ordering::SeqCst);
+    resume.send(()).unwrap();
+    let report = worker.shutdown().await.unwrap();
+    assert_eq!(report.exchange_attempts["bench-uart-01"], 0);
+    let db = rusqlite::Connection::open(path).unwrap();
+    let state: String = db
+        .query_row(
+            "SELECT state FROM jobs WHERE id=?1",
+            [job.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "failed");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exchange_crash_after_io_keeps_unknown_key_and_group_block_without_replay() {
+    use crate::auth::CredentialAuthority;
+    let (_dir, path) = database();
+    let authority = CredentialAuthority::new();
+    let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+    let worker = MockWorker::start_authenticated(
+        path.clone(),
+        catalog(),
+        TestClock::default(),
+        exchange_fixtures(),
+        8,
+        authority.authenticator(),
+    )
+    .await
+    .unwrap();
+    let client = worker.authenticated_client(credential.clone()).unwrap();
+    let lease = lease(&worker).await;
+    let request = exchange_request(lease);
+    let (entered, receive) = oneshot::channel();
+    worker
+        .control()
+        .install_hook(TestHook::Crash {
+            stage: Stage::ExchangePerformed,
+            entered,
+        })
+        .await
+        .unwrap();
+    let job = client
+        .test_exchange(id("submit"), request.clone())
+        .await
+        .unwrap();
+    assert_eq!(receive.await.unwrap(), 1);
+    assert_eq!(worker.shutdown().await, Err(WorkerError::OutcomeUnknown));
+    // The panic poisons the old in-process auth lock as intended. A genuine
+    // daemon restart constructs a new authority from its protected store.
+    let authority = CredentialAuthority::new();
+    let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+    let worker = MockWorker::start_authenticated(
+        path,
+        catalog(),
+        TestClock::default(),
+        exchange_fixtures(),
+        8,
+        authority.authenticator(),
+    )
+    .await
+    .unwrap();
+    let client = worker.authenticated_client(credential).unwrap();
+    let replay = client
+        .test_exchange(id("recover-key"), request)
+        .await
+        .unwrap();
+    assert_eq!(replay.id, job.id);
+    assert_eq!(replay.state, dutkit_core::storage::JobState::OutcomeUnknown);
+    assert!(
+        worker
+            .control()
+            .blocked_group(id("bench-board-01"))
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        worker.shutdown().await.unwrap().exchange_attempts["bench-uart-01"],
+        0
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exchange_queued_execution_revalidates_auth_ttl_identity_and_cancellation() {
+    use crate::auth::CredentialAuthority;
+    for scenario in 0..5 {
+        let (_dir, path) = database();
+        let authority = CredentialAuthority::new();
+        let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+        let clock = TestClock::default();
+        let worker = MockWorker::start_authenticated(
+            path.clone(),
+            catalog(),
+            clock.clone(),
+            exchange_fixtures(),
+            8,
+            authority.authenticator(),
+        )
+        .await
+        .unwrap();
+        let client = worker.authenticated_client(credential.clone()).unwrap();
+        let lease = lease(&worker).await;
+        let (hook, entered, resume) = pause(Stage::ExchangeQueued);
+        worker.control().install_hook(hook).await.unwrap();
+        let job = client
+            .test_exchange(id("submit"), exchange_request(lease.clone()))
+            .await
+            .unwrap();
+        assert_eq!(job.state, dutkit_core::storage::JobState::Queued);
+        entered.await.unwrap();
+        let waiting = match scenario {
+            0 => {
+                authority.revoke(&credential).unwrap();
+                None
+            }
+            1 => {
+                authority.change_role(&credential, Role::Observer).unwrap();
+                None
+            }
+            2 => {
+                clock.0.store(15, Ordering::SeqCst);
+                None
+            }
+            3 => Some(
+                worker
+                    .endpoint
+                    .submit(|reply| Command::Cancel(context(), job.id.clone(), reply))
+                    .unwrap(),
+            ),
+            _ => Some(
+                worker
+                    .endpoint
+                    .submit(|reply| {
+                        Command::Identity(id("bench-uart-01"), "new-uart".into(), reply)
+                    })
+                    .unwrap(),
+            ),
+        };
+        resume.send(()).unwrap();
+        if let Some(waiting) = waiting {
+            waiting.await.unwrap().unwrap();
+        }
+        let report = worker.shutdown().await.unwrap();
+        assert_eq!(report.exchange_attempts["bench-uart-01"], 0);
+        let db = rusqlite::Connection::open(path).unwrap();
+        let state: String = db
+            .query_row(
+                "SELECT state FROM jobs WHERE id=?1",
+                [job.id.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            state,
+            if scenario == 4 {
+                "outcome_unknown"
+            } else {
+                "canceled"
+            },
+            "scenario {scenario}"
+        );
+        let keys: u64 = db
+            .query_row("SELECT count(*) FROM exchange_requests", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(keys, 1);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn exchange_fault_classification_and_restart_idempotency_never_replay() {
+    use crate::auth::CredentialAuthority;
+    for fault in [
+        None,
+        Some(MockFault::Timeout),
+        Some(MockFault::OutcomeUnknown),
+    ] {
+        let (_dir, path) = database();
+        let authority = CredentialAuthority::new();
+        let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+        let worker = MockWorker::start_authenticated(
+            path.clone(),
+            catalog(),
+            TestClock::default(),
+            exchange_fixtures(),
+            8,
+            authority.authenticator(),
+        )
+        .await
+        .unwrap();
+        let client = worker.authenticated_client(credential.clone()).unwrap();
+        let lease = lease(&worker).await;
+        worker
+            .control()
+            .set_fault(id("bench-uart-01"), fault)
+            .await
+            .unwrap();
+        let spec = exchange_request(lease);
+        let first = client
+            .test_exchange(id("submit"), spec.clone())
+            .await
+            .unwrap();
+        let report = worker.shutdown().await.unwrap();
+        assert_eq!(report.exchange_attempts["bench-uart-01"], 1);
+        let worker = MockWorker::start_authenticated(
+            path,
+            catalog(),
+            TestClock::default(),
+            exchange_fixtures(),
+            8,
+            authority.authenticator(),
+        )
+        .await
+        .unwrap();
+        let client = worker.authenticated_client(credential).unwrap();
+        let replay = client
+            .test_exchange(id("repeat-after-restart"), spec.clone())
+            .await
+            .unwrap();
+        assert_eq!(replay.id, first.id);
+        let expected = match fault {
+            None => dutkit_core::storage::JobState::Succeeded,
+            Some(MockFault::Timeout) => dutkit_core::storage::JobState::Failed,
+            _ => dutkit_core::storage::JobState::OutcomeUnknown,
+        };
+        assert_eq!(replay.state, expected);
+        let mut changed = spec;
+        changed.timeout_ms = dutkit_protocol::ExchangeTimeout::try_from(101).unwrap();
+        assert_eq!(
+            client
+                .test_exchange(id("changed"), changed)
+                .await
+                .unwrap_err(),
+            WorkerError::Core(JournalError::Domain(ErrorCode::InvalidArgument))
+        );
+        assert_eq!(
+            worker.shutdown().await.unwrap().exchange_attempts["bench-uart-01"],
+            0
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn lost_exchange_submit_reply_still_schedules_exactly_once_and_drains() {
+    use crate::auth::CredentialAuthority;
+    use std::{future::Future, task::Poll};
+    let (_dir, path) = database();
+    let authority = CredentialAuthority::new();
+    let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+    let worker = MockWorker::start_authenticated(
+        path,
+        catalog(),
+        TestClock::default(),
+        exchange_fixtures(),
+        8,
+        authority.authenticator(),
+    )
+    .await
+    .unwrap();
+    let client = worker.authenticated_client(credential).unwrap();
+    let lease = lease(&worker).await;
+    let (hook, entered, resume) = pause(Stage::Read);
+    worker.control().install_hook(hook).await.unwrap();
+    let occupying = worker
+        .client()
+        .submit_read(context(), request(lease.clone()))
+        .unwrap();
+    entered.await.unwrap();
+    let request = exchange_request(lease);
+    {
+        let future = client.test_exchange(id("lost-reply"), request.clone());
+        tokio::pin!(future);
+        std::future::poll_fn(|cx| match future.as_mut().poll(cx) {
+            Poll::Pending => Poll::Ready(()),
+            Poll::Ready(_) => panic!("initial submit must suspend before worker reply"),
+        })
+        .await;
+    }
+    resume.send(()).unwrap();
+    occupying.receive().await.unwrap();
+    let replay = client
+        .test_exchange(id("explicit-recovery"), request)
+        .await
+        .unwrap();
+    assert!(matches!(
+        replay.state,
+        dutkit_core::storage::JobState::Queued | dutkit_core::storage::JobState::Succeeded
+    ));
+    assert_eq!(
+        worker.shutdown().await.unwrap().exchange_attempts["bench-uart-01"],
+        1
+    );
+}
+
+fn logs_request(lease_id: Id) -> ReadLogsRequest {
+    ReadLogsRequest {
+        device_id: id("bench-uart-01"),
+        lease_id,
+        cursor: None,
+        limit_bytes: ReadLimit::default(),
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn uncertain_physical_group_blocks_both_log_read_and_local_feed() {
+    let (_dir, path) = database();
+    let worker = MockWorker::start(path, catalog(), TestClock::default(), fixtures(), 8)
+        .await
+        .unwrap();
+    let lease = lease(&worker).await;
+    worker
+        .control()
+        .set_fault(id("bench-uart-01"), Some(MockFault::OutcomeUnknown))
+        .await
+        .unwrap();
+    assert!(
+        worker
+            .client()
+            .read(context(), request(lease.clone()))
+            .await
+            .is_err()
+    );
+    worker
+        .control()
+        .set_fault(id("bench-uart-01"), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        worker
+            .client()
+            .read_logs(context(), logs_request(lease.clone()))
+            .await
+            .unwrap_err(),
+        WorkerError::Core(JournalError::Domain(ErrorCode::OutcomeUnknown))
+    );
+    assert_eq!(
+        worker
+            .control()
+            .feed_logs(context(), logs_request(lease), vec![99])
+            .await
+            .unwrap_err(),
+        WorkerError::Core(JournalError::Domain(ErrorCode::OutcomeUnknown))
+    );
+    worker.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn logs_binary_cursors_overwrite_renew_and_new_lease_privacy_without_hardware_jobs() {
+    let (_dir, path) = database();
+    let worker = MockWorker::start(
+        path.clone(),
+        catalog(),
+        TestClock::default(),
+        vec![MockDevice::new(
+            id("bench-uart-01"),
+            "mock-uart".into(),
+            vec![0, 255, 0xe2, 0x82, 0xac],
+        )],
+        8,
+    )
+    .await
+    .unwrap();
+    let client = worker.client();
+    let control = worker.control();
+    // Input arriving without a valid lease is rejected and never saved for later.
+    assert!(
+        control
+            .feed_logs(context(), logs_request(id("no-lease")), b"private".to_vec())
+            .await
+            .is_err()
+    );
+    assert_eq!(control.attempts(id("bench-uart-01")).await.unwrap(), 0);
+    let first = lease(&worker).await;
+    let mut request = logs_request(first.clone());
+    request.limit_bytes = ReadLimit::try_from(3).unwrap();
+    let chunk = client.read_logs(context(), request.clone()).await.unwrap();
+    assert_eq!(chunk.data_base64, "AP/i"); // Deliberately split a UTF-8 code point.
+    assert!(chunk.untrusted);
+    assert!(!format!("{chunk:?}").contains("AP/i"));
+    request.cursor = Some(chunk.next_cursor.clone());
+    let next = client.read_logs(context(), request.clone()).await.unwrap();
+    assert_eq!(next.data_base64, "gqw=");
+    let mut tail_request = request.clone();
+    tail_request.cursor = Some(next.next_cursor.clone());
+    let tail = client.read_logs(context(), tail_request).await.unwrap();
+    assert!(tail.data_base64.is_empty());
+    assert_eq!(tail.next_cursor, next.next_cursor);
+    assert_eq!(
+        client.read_logs(context(), request.clone()).await.unwrap(),
+        next
+    ); // Replay is a pure snapshot.
+    client
+        .renew(context(), first.clone(), TtlSeconds::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        client.read_logs(context(), request.clone()).await.unwrap(),
+        next
+    );
+    let future = id(&format!(
+        "{}-ffffffffffffffff",
+        &chunk.next_cursor.as_str()[..32]
+    ));
+    request.cursor = Some(future);
+    assert_eq!(
+        client
+            .read_logs(context(), request.clone())
+            .await
+            .unwrap_err(),
+        WorkerError::Core(JournalError::Domain(ErrorCode::InvalidArgument))
+    );
+    request.cursor = Some(chunk.next_cursor.clone());
+    control
+        .feed_logs(context(), request.clone(), vec![b'x'; 8192])
+        .await
+        .unwrap();
+    assert!(
+        control
+            .feed_logs(context(), request.clone(), vec![b'y'; 8193])
+            .await
+            .is_err()
+    );
+    let overwritten = client.read_logs(context(), request.clone()).await.unwrap();
+    assert!(overwritten.truncated);
+    assert_eq!(overwritten.data_base64, "eHh4");
+    let bob = AccessContext::new(id("bob"), Role::Tester, id("bob-request"));
+    assert_eq!(
+        control
+            .feed_logs(bob, request.clone(), vec![b'z'])
+            .await
+            .unwrap_err(),
+        WorkerError::Core(JournalError::Domain(ErrorCode::Forbidden))
+    );
+    assert_eq!(
+        client.read_logs(context(), request.clone()).await.unwrap(),
+        overwritten
+    );
+    let bob = AccessContext::new(id("bob"), Role::Tester, id("bob-request"));
+    assert_eq!(
+        client.read_logs(bob, request.clone()).await.unwrap_err(),
+        WorkerError::Core(JournalError::Domain(ErrorCode::Forbidden))
+    );
+    client.release(context(), first).await.unwrap();
+    let second = lease(&worker).await;
+    request.lease_id = second;
+    assert_eq!(
+        client
+            .read_logs(context(), request.clone())
+            .await
+            .unwrap_err(),
+        WorkerError::Core(JournalError::Domain(ErrorCode::InvalidArgument))
+    );
+    request.cursor = None;
+    assert_eq!(
+        client
+            .read_logs(context(), request)
+            .await
+            .unwrap()
+            .data_base64,
+        ""
+    );
+    assert_eq!(
+        worker.shutdown().await.unwrap().read_attempts["bench-uart-01"],
+        0
+    );
+    let connection = rusqlite::Connection::open(path).unwrap();
+    let jobs: u64 = connection
+        .query_row("SELECT count(*) FROM jobs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(jobs, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn logs_expiry_identity_restart_and_missing_adapters_fail_closed() {
+    let (_dir, path) = database();
+    let clock = TestClock::default();
+    let worker = MockWorker::start(path.clone(), catalog(), clock.clone(), fixtures(), 8)
+        .await
+        .unwrap();
+    let first = lease(&worker).await;
+    let initial = worker
+        .client()
+        .read_logs(context(), logs_request(first.clone()))
+        .await
+        .unwrap();
+    clock.0.store(15, Ordering::SeqCst);
+    assert_eq!(
+        worker
+            .client()
+            .read_logs(context(), logs_request(first.clone()))
+            .await
+            .unwrap_err(),
+        WorkerError::Core(JournalError::Domain(ErrorCode::LeaseExpired))
+    );
+    assert!(
+        worker
+            .control()
+            .feed_logs(context(), logs_request(first), b"expired".to_vec())
+            .await
+            .is_err()
+    );
+    let second = lease(&worker).await;
+    assert!(
+        worker
+            .client()
+            .read_logs(context(), logs_request(second.clone()))
+            .await
+            .unwrap()
+            .data_base64
+            .is_empty()
+    );
+    worker
+        .control()
+        .set_fault(id("bench-uart-01"), Some(MockFault::Offline))
+        .await
+        .unwrap();
+    assert_eq!(
+        worker
+            .client()
+            .read_logs(context(), logs_request(second))
+            .await
+            .unwrap_err(),
+        WorkerError::Core(JournalError::Domain(ErrorCode::IdentityChanged))
+    );
+    worker.shutdown().await.unwrap();
+    let worker = MockWorker::start(path.clone(), catalog(), TestClock::default(), fixtures(), 8)
+        .await
+        .unwrap();
+    let third = lease(&worker).await;
+    let mut request = logs_request(third.clone());
+    request.cursor = Some(initial.next_cursor);
+    assert_eq!(
+        worker
+            .client()
+            .read_logs(context(), request)
+            .await
+            .unwrap_err(),
+        WorkerError::Core(JournalError::Domain(ErrorCode::InvalidArgument))
+    );
+    worker
+        .control()
+        .set_identity(id("bench-uart-01"), "mock-uart-new".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        worker
+            .client()
+            .read_logs(context(), logs_request(third))
+            .await
+            .unwrap_err(),
+        WorkerError::Core(JournalError::Domain(ErrorCode::IdentityChanged))
+    );
+    worker.shutdown().await.unwrap();
+    let worker = MockWorker::start(path, catalog(), TestClock::default(), vec![], 8)
+        .await
+        .unwrap();
+    assert!(
+        worker
+            .client()
+            .acquire(
+                context(),
+                AcquireRequest {
+                    device_id: id("bench-uart-01"),
+                    ttl_seconds: TtlSeconds::default()
+                }
+            )
+            .await
+            .is_err()
+    );
+    worker.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queued_logs_revalidate_current_auth_and_do_not_create_jobs_or_collect() {
+    use crate::auth::CredentialAuthority;
+    use std::{future::Future, task::Poll};
+    for downgrade in [false, true] {
+        let (_dir, path) = database();
+        let authority = CredentialAuthority::new();
+        let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+        let worker = MockWorker::start_authenticated(
+            path,
+            catalog(),
+            TestClock::default(),
+            fixtures(),
+            8,
+            authority.authenticator(),
+        )
+        .await
+        .unwrap();
+        let lease = lease(&worker).await;
+        let client = worker.authenticated_client(credential.clone()).unwrap();
+        let (hook, entered, resume) = pause(Stage::Read);
+        worker.control().install_hook(hook).await.unwrap();
+        let first = worker
+            .client()
+            .submit_read(context(), request(lease.clone()))
+            .unwrap();
+        entered.await.unwrap();
+        let queued = client.read_logs(id("logs-queued"), logs_request(lease.clone()));
+        tokio::pin!(queued);
+        std::future::poll_fn(|cx| match queued.as_mut().poll(cx) {
+            Poll::Pending => Poll::Ready(()),
+            Poll::Ready(_) => panic!("paused worker must not finish queued logs"),
+        })
+        .await;
+        if downgrade {
+            authority.change_role(&credential, Role::Observer).unwrap();
+        } else {
+            authority.revoke(&credential).unwrap();
+        }
+        resume.send(()).unwrap();
+        first.receive().await.unwrap();
+        assert_eq!(
+            queued.await.unwrap_err(),
+            WorkerError::Core(JournalError::Domain(ErrorCode::Unauthorized))
+        );
+        if downgrade {
+            assert_eq!(
+                client
+                    .read_logs(id("new-role"), logs_request(lease))
+                    .await
+                    .unwrap_err(),
+                WorkerError::Core(JournalError::Domain(ErrorCode::Forbidden))
+            );
+        }
+        worker.shutdown().await.unwrap();
+    }
+}
+
 #[derive(Clone, Default)]
 struct TestClock(Arc<AtomicU64>);
 impl Clock for TestClock {
@@ -19,7 +736,7 @@ fn context() -> AccessContext {
 }
 fn catalog() -> DeviceCatalog {
     DeviceCatalog::from_config(
-        &Config::parse(include_str!("../../../../config/lab.example.yaml")).unwrap(),
+        &Config::parse(include_str!("../../../../config/lab.example.toml")).unwrap(),
     )
 }
 fn fixtures() -> Vec<MockDevice> {

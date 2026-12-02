@@ -649,3 +649,73 @@ fn dispatch_validation_cannot_settle_a_legacy_read_job() {
     core.complete_read(&alice, &job.id, Completion::SafeSuccess)
         .unwrap();
 }
+
+#[test]
+fn failed_validation_settlement_audit_poisoning_preserves_recovery_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    drop(GatewayCore::open(&path, catalog(), ManualClock::default()).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_finish BEFORE INSERT ON audit WHEN NEW.action = 'finished' BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END;").unwrap();
+    drop(db);
+    let clock = SharedClock::default();
+    let alice = context("alice");
+    let mut core = GatewayCore::open(&path, catalog(), clock.clone()).unwrap();
+    ready(&mut core);
+    let request = spec(&mut core, &alice);
+    let job = core.queue_exchange(&alice, &request).unwrap().job;
+    core.start_exchange(&alice, &job.id).unwrap();
+    clock.0.store(3600, std::sync::atomic::Ordering::SeqCst);
+    let mut called = false;
+    let result = core.dispatch_exchange(&alice, &job.id, || {
+        called = true;
+        Completion::SafeSuccess
+    });
+    assert!(matches!(result, Err(error) if !matches!(error, JournalError::Domain(_))));
+    assert!(!called);
+    assert_eq!(core.job(&alice, &job.id), Err(JournalError::Unavailable));
+    drop(core);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let state: String = db
+        .query_row(
+            "SELECT state FROM jobs WHERE id = ?1",
+            [job.id.as_str()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(state, "running");
+    drop(db);
+    let mut core = GatewayCore::open(&path, catalog(), ManualClock::default()).unwrap();
+    assert_eq!(
+        core.queue_exchange(&alice, &request).unwrap().job.state,
+        JobState::OutcomeUnknown
+    );
+    assert!(core.blocked_group("bench-board-01").unwrap().is_some());
+}
+
+#[test]
+fn dispatch_clock_poisoning_does_not_claim_known_safe_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let clock = SharedClock::default();
+    clock.0.store(1, std::sync::atomic::Ordering::SeqCst);
+    let alice = context("alice");
+    let mut core = GatewayCore::open(&path, catalog(), clock.clone()).unwrap();
+    ready(&mut core);
+    let request = spec(&mut core, &alice);
+    let job = core.queue_exchange(&alice, &request).unwrap().job;
+    core.start_exchange(&alice, &job.id).unwrap();
+    clock.0.store(0, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        core.dispatch_exchange(&alice, &job.id, || panic!("must not dispatch")),
+        Err(JournalError::ClockInvalid)
+    );
+    assert_eq!(core.job(&alice, &job.id), Err(JournalError::Unavailable));
+    drop(core);
+    let mut core = GatewayCore::open(&path, catalog(), ManualClock::default()).unwrap();
+    assert_eq!(
+        core.queue_exchange(&alice, &request).unwrap().job.state,
+        JobState::OutcomeUnknown
+    );
+    assert!(core.blocked_group("bench-board-01").unwrap().is_some());
+}

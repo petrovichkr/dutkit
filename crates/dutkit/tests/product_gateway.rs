@@ -29,6 +29,250 @@ use tokio::sync::oneshot;
 
 type Sdk = RunningService<RoleClient, ClientConfig>;
 
+async fn terminal_job(sdk: &Sdk, job: &str) -> Value {
+    // Normal bounded job polling, not retrying an exchange or hiding failures.
+    for _ in 0..128 {
+        let response = call(sdk, "job_status", json!({"job_id":job})).await;
+        assert_eq!(response["ok"], true);
+        if response["data"]["state"] != "queued" && response["data"]["state"] != "running" {
+            return response;
+        }
+        tokio::task::yield_now().await;
+    }
+    panic!("bounded immediate mock job did not settle");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_and_mcp_exchange_same_key_share_one_job_and_one_fixed_dispatch() {
+    for legacy in [false, true] {
+        exchange_acceptance(legacy).await;
+    }
+}
+
+async fn exchange_acceptance(legacy: bool) {
+    let fixture = Fixture::new();
+    private_file(&fixture.paths.fixtures, &serde_json::to_vec(&json!({"schema_version":1,"devices":[
+        {"device_id":"bench-uart-01","identity":"mock-uart","bytes":[],"test_profiles":["mock-loopback-v1"]},
+        {"device_id":"bench-probe-01","identity":"mock-probe","bytes":[]},
+        {"device_id":"bench-usb-01","identity":"mock-usb","bytes":[]}
+    ]})).unwrap());
+    let mut gateway = Gateway::start(&fixture).await;
+    let alice = gateway.sdk(&fixture.tokens[0], legacy).await;
+    let bob = gateway.sdk(&fixture.tokens[1], legacy).await;
+    let acquired = gateway
+        .cli(&fixture, 0, &["lease", "acquire", "bench-uart-01"])
+        .await;
+    let lease = acquired.success()["data"]["lease_id"].as_str().unwrap();
+    let args = json!({"device_id":"bench-uart-01","lease_id":lease,"test_profile_id":"mock-loopback-v1","timeout_ms":1000,"idempotency_key":"same-key"});
+    let cli_args = [
+        "uart",
+        "test-exchange",
+        "bench-uart-01",
+        "--lease-id",
+        lease,
+        "--profile",
+        "mock-loopback-v1",
+        "--idempotency-key",
+        "same-key",
+        "--timeout-ms",
+        "1000",
+    ];
+    let (cli, mcp) = tokio::join!(
+        gateway.cli(&fixture, 0, &cli_args),
+        call(&alice, "uart_test_exchange", args.clone()),
+    );
+    let job = cli.success()["data"]["job_id"].as_str().unwrap();
+    assert_eq!(mcp["data"]["job_id"], job);
+    assert_eq!(
+        terminal_job(&alice, job).await["data"]["state"],
+        "succeeded"
+    );
+    assert_eq!(
+        call(&bob, "job_status", json!({"job_id":job})).await["error"]["code"],
+        "FORBIDDEN"
+    );
+    assert_eq!(
+        call(&bob, "uart_test_exchange", args.clone()).await["error"]["code"],
+        "FORBIDDEN"
+    );
+    let mut changed = args.clone();
+    changed["timeout_ms"] = json!(1001);
+    assert_eq!(
+        call(&alice, "uart_test_exchange", changed).await["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+    for field in ["owner", "bytes", "command", "path"] {
+        let mut bad = args.clone();
+        bad[field] = json!("forbidden");
+        assert_eq!(
+            call(&alice, "uart_test_exchange", bad).await["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+    }
+    gateway
+        .cli(&fixture, 0, &["lease", "release", lease])
+        .await
+        .success();
+    // An expired/released original lease may still resolve its existing job;
+    // deduplication never authorizes fresh I/O or creates a new job.
+    assert_eq!(
+        call(&alice, "uart_test_exchange", args.clone()).await["data"]["job_id"],
+        job
+    );
+    let acquired = gateway
+        .cli(&fixture, 1, &["lease", "acquire", "bench-uart-01"])
+        .await;
+    let mut bob_args = args;
+    bob_args["lease_id"] = acquired.success()["data"]["lease_id"].clone();
+    let bob_job = call(&bob, "uart_test_exchange", bob_args).await;
+    assert_eq!(bob_job["ok"], true);
+    let bob_id = bob_job["data"]["job_id"].as_str().unwrap();
+    assert_ne!(bob_id, job);
+    assert_eq!(
+        terminal_job(&bob, bob_id).await["data"]["state"],
+        "succeeded"
+    );
+    alice.cancel().await.unwrap();
+    bob.cancel().await.unwrap();
+    let report = gateway.shutdown().await;
+    assert_eq!(report.exchange_attempts["bench-uart-01"], 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_http_and_mcp_share_binary_lease_private_mock_logs() {
+    for legacy in [false, true] {
+        let fixture = Fixture::new();
+        private_file(
+            &fixture.paths.fixtures,
+            &serde_json::to_vec(&json!({"schema_version":1,"devices":[
+                {"device_id":"bench-uart-01","identity":"mock-uart","bytes":[0,255,226,130,172]},
+                {"device_id":"bench-probe-01","identity":"mock-probe","bytes":[]},
+                {"device_id":"bench-usb-01","identity":"mock-usb","bytes":[]}
+            ]}))
+            .unwrap(),
+        );
+        let mut gateway = Gateway::start(&fixture).await;
+        let alice = gateway.sdk(&fixture.tokens[0], legacy).await;
+        let bob = gateway.sdk(&fixture.tokens[1], legacy).await;
+        let tools = alice.list_all_tools().await.unwrap();
+        assert!(tools.iter().any(|tool| tool.name == "uart_read_logs"));
+        let acquired = gateway
+            .cli(&fixture, 0, &["lease", "acquire", "bench-uart-01"])
+            .await;
+        let lease = acquired.success()["data"]["lease_id"].as_str().unwrap();
+        let first = gateway
+            .cli(
+                &fixture,
+                0,
+                &[
+                    "uart",
+                    "logs",
+                    "bench-uart-01",
+                    "--lease",
+                    lease,
+                    "--limit",
+                    "3",
+                ],
+            )
+            .await;
+        let output: dutkit_protocol::ReadLogsOutput =
+            serde_json::from_value(first.success()["data"].clone()).unwrap();
+        assert_eq!(output.data_base64, "AP/i");
+        assert!(output.untrusted);
+        let args = json!({"device_id":"bench-uart-01","lease_id":lease,"cursor":output.next_cursor,"limit_bytes":3});
+        let second = call(&alice, "uart_read_logs", args.clone()).await;
+        assert_eq!(second["data"]["data_base64"], "gqw=");
+        assert_eq!(second["data"]["untrusted"], true);
+        assert_eq!(
+            call(&bob, "uart_read_logs", args.clone()).await["error"]["code"],
+            "FORBIDDEN"
+        );
+        for field in ["owner", "role", "extra"] {
+            let mut invalid = args.clone();
+            invalid[field] = json!("alice");
+            assert_eq!(
+                call(&alice, "uart_read_logs", invalid).await["error"]["code"],
+                "INVALID_ARGUMENT"
+            );
+        }
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("{}/api/v1/devices/bench-uart-01/logs", gateway.base);
+        let direct = http
+            .get(format!(
+                "{url}?lease_id={lease}&cursor={}&limit_bytes=3",
+                output.next_cursor.as_str()
+            ))
+            .bearer_auth(&fixture.tokens[0])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(direct.status(), 200);
+        assert_eq!(
+            direct.json::<Value>().await.unwrap()["data"],
+            second["data"]
+        );
+        assert_eq!(
+            http.get(format!("{url}?lease_id={lease}"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(
+            http.get(format!("{url}?lease_id={lease}&owner=alice"))
+                .bearer_auth(&fixture.tokens[0])
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        assert_eq!(
+            http.get(format!("{url}?lease_id={lease}&limit_bytes=0"))
+                .bearer_auth(&fixture.tokens[0])
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            400
+        );
+        gateway
+            .cli(&fixture, 0, &["lease", "renew", lease])
+            .await
+            .success();
+        assert_eq!(
+            call(&alice, "uart_read_logs", args.clone()).await["data"],
+            second["data"]
+        );
+        gateway
+            .cli(&fixture, 0, &["lease", "release", lease])
+            .await
+            .success();
+        let acquired = gateway
+            .cli(&fixture, 0, &["lease", "acquire", "bench-uart-01"])
+            .await;
+        let new_lease = acquired.success()["data"]["lease_id"].as_str().unwrap();
+        let mut foreign = args;
+        foreign["lease_id"] = json!(new_lease);
+        assert_eq!(
+            call(&alice, "uart_read_logs", foreign).await["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+        let empty = gateway
+            .cli(
+                &fixture,
+                0,
+                &["uart", "logs", "bench-uart-01", "--lease", new_lease],
+            )
+            .await;
+        assert_eq!(empty.success()["data"]["data_base64"], "");
+        alice.cancel().await.unwrap();
+        bob.cancel().await.unwrap();
+        gateway.shutdown().await;
+    }
+}
+
 fn id(value: &str) -> Id {
     Id::try_from(value.to_owned()).unwrap()
 }
@@ -51,7 +295,7 @@ impl Fixture {
         let directory = tempfile::tempdir().unwrap();
         fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
         let paths = StartupPaths {
-            config: directory.path().join("lab.yaml"),
+            config: directory.path().join("lab.toml"),
             runtime_dir: directory.path().join("runtime"),
             credentials: directory.path().join("credentials.json"),
             fixtures: directory.path().join("fixtures.json"),
@@ -60,7 +304,7 @@ impl Fixture {
         fs::set_permissions(&paths.runtime_dir, fs::Permissions::from_mode(0o700)).unwrap();
         private_file(
             &paths.config,
-            include_bytes!("../../../config/lab.example.yaml"),
+            include_bytes!("../../../config/lab.example.toml"),
         );
         private_file(
             &paths.fixtures,
@@ -199,7 +443,7 @@ impl Gateway {
         CliResult { exit, envelope }
     }
 
-    async fn shutdown(&mut self) {
+    async fn shutdown(&mut self) -> WorkerReport {
         self.stop.take().unwrap().send(()).unwrap();
         let report = tokio::time::timeout(Duration::from_secs(5), self.task.take().unwrap())
             .await
@@ -207,6 +451,7 @@ impl Gateway {
             .unwrap()
             .unwrap();
         assert!(report.read_attempts.values().all(|count| *count == 0));
+        report
     }
 }
 

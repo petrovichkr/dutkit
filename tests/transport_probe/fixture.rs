@@ -47,7 +47,7 @@ impl Fixture {
         let directory =
             tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
         let catalog = DeviceCatalog::from_config(
-            &Config::parse(include_str!("../../config/lab.example.yaml")).unwrap(),
+            &Config::parse(include_str!("../../config/lab.example.toml")).unwrap(),
         );
         let credential_authority = CredentialAuthority::new();
         let worker = MockWorker::start_authenticated(

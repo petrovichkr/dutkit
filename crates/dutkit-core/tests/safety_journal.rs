@@ -11,7 +11,7 @@ use tempfile::TempDir;
 
 fn catalog() -> DeviceCatalog {
     DeviceCatalog::from_config(
-        &Config::parse(include_str!("../../../config/lab.example.yaml")).unwrap(),
+        &Config::parse(include_str!("../../../config/lab.example.toml")).unwrap(),
     )
 }
 
@@ -505,9 +505,9 @@ fn topology_changes_cannot_rename_a_blocked_resource_to_escape_recovery() {
     let job = journal.record_queued(&ctx, "bench-uart-01").unwrap();
     journal.record_started(&ctx, job.id.as_str()).unwrap();
     drop(journal);
-    let yaml =
-        include_str!("../../../config/lab.example.yaml").replace("bench-board-01", "renamed-board");
-    let changed = DeviceCatalog::from_config(&Config::parse(&yaml).unwrap());
+    let toml =
+        include_str!("../../../config/lab.example.toml").replace("bench-board-01", "renamed-board");
+    let changed = DeviceCatalog::from_config(&Config::parse(&toml).unwrap());
     assert!(matches!(
         SafetyJournal::open(&path, changed),
         Err(JournalError::RegistryChanged)

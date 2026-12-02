@@ -28,7 +28,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = StartupPaths {
-            config: dir.path().join("lab.yaml"),
+            config: dir.path().join("lab.toml"),
             runtime_dir: dir.path().join("runtime"),
             credentials: dir.path().join("credentials.json"),
             fixtures: dir.path().join("fixtures.json"),
@@ -37,7 +37,7 @@ impl Fixture {
         fs::set_permissions(&paths.runtime_dir, fs::Permissions::from_mode(0o700)).unwrap();
         write(
             &paths.config,
-            include_bytes!("../../../config/lab.example.yaml"),
+            include_bytes!("../../../config/lab.example.toml"),
         );
         write(
             &paths.fixtures,

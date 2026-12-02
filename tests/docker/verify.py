@@ -29,6 +29,8 @@ def allowed(name):
     forbidden = {".git", "target", ".cargo", ".ssh", ".aws", ".azure", ".gnupg", ".kube", "__pycache__"}
     if any(part in forbidden or part == ".env" or part.startswith(".env.") for part in path.parts):
         return False
+    if path.parts[:2] == ("tests", "topology"):
+        return path.suffix == ".py" or name == "tests/topology/Dockerfile"
     return name in ROOT_FILES or (
         (path.parts[0] in TREES or path.parts[:2] == ("tests", "docker")
          or (path.parts[:2] == ("tests", "transport_probe") and path.suffix == ".rs")
@@ -39,7 +41,13 @@ def allowed(name):
 
 def source_names(root, includes):
     tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root)
-    names = {name for name in tracked.decode().split("\0") if name and allowed(name)}
+    # Snapshot the working tree, including deletions, not the old index contents.
+    # Preserve symlink names so write_snapshot rejects them rather than hiding them.
+    names = {name for name in tracked.decode().split("\0") if name and allowed(name)
+             and ((root / name).exists() or (root / name).is_symlink())}
+    for name in ("config/lab.example.toml", "config/topology.example.toml"):
+        if (root / name).exists() or (root / name).is_symlink():
+            names.add(name)
     # Concurrent Rust slices are authorized inputs, including new modules/tests.
     # Never include arbitrary untracked files, caches or developer configuration.
     for path in root.joinpath("crates").rglob("*"):
@@ -59,6 +67,10 @@ def source_names(root, includes):
         if path.is_file() and allowed(name):
             names.add(name)
     for path in root.joinpath("tests/clients").rglob("*.py"):
+        name = path.relative_to(root).as_posix()
+        if path.is_file() and allowed(name):
+            names.add(name)
+    for path in root.joinpath("tests/topology").rglob("*"):
         name = path.relative_to(root).as_posix()
         if path.is_file() and allowed(name):
             names.add(name)

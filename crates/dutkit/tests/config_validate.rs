@@ -6,7 +6,7 @@ fn cli() -> Command {
 
 #[test]
 fn validates_without_tty_and_outputs_only_safe_json() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/lab.example.yaml");
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/lab.example.toml");
     let output = cli()
         .args(["--output", "json", "config", "validate", "--file", path])
         .output()
@@ -25,8 +25,8 @@ fn validates_without_tty_and_outputs_only_safe_json() {
 #[test]
 fn malformed_secret_input_never_leaks_to_either_stream_or_changes_the_file() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("secret-path.yaml");
-    let bytes = b"schema_version: 1\nsecret-token: super-sensitive-token\n";
+    let path = dir.path().join("secret-path.toml");
+    let bytes = b"schema_version = 1\nsecret_token = \"super-sensitive-token\"\n";
     std::fs::write(&path, bytes).unwrap();
     let output = cli()
         .args(["config", "validate", "--output", "json", "--file"])

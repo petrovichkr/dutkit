@@ -56,7 +56,7 @@ impl Fixture {
         let worker = MockWorker::start_authenticated(
             directory.path().join("db"),
             DeviceCatalog::from_config(
-                &Config::parse(include_str!("../../../config/lab.example.yaml")).unwrap(),
+                &Config::parse(include_str!("../../../config/lab.example.toml")).unwrap(),
             ),
             clock.clone(),
             vec![
@@ -372,7 +372,11 @@ async fn product_http_is_strict_and_authorized_and_projects_actual_deadlines() {
 async fn cross_transport_conflict(legacy: bool) {
     let f = Fixture::start().await;
     let sdk = f.sdk("bob", legacy).await;
-    assert_eq!(sdk.list_all_tools().await.unwrap().len(), 8);
+    let tools = sdk.list_all_tools().await.unwrap();
+    assert_eq!(tools.len(), 11);
+    assert!(tools.iter().any(|tool| tool.name == "debug_status"));
+    assert!(tools.iter().any(|tool| tool.name == "uart_read_logs"));
+    assert!(tools.iter().any(|tool| tool.name == "uart_test_exchange"));
     let http = async {
         f.request("alice", Method::POST, "/api/v1/leases")
             .json(&json!({"device_id":"bench-uart-01"}))
@@ -581,7 +585,15 @@ async fn openapi_describes_exact_routes_strict_schemas_auth_and_error_mapping() 
         doc["components"]["securitySchemes"]["bearerAuth"]["scheme"],
         "bearer"
     );
-    assert_eq!(doc["paths"].as_object().unwrap().len(), 9);
+    assert_eq!(doc["paths"].as_object().unwrap().len(), 12);
+    assert_eq!(
+        doc["paths"]["/api/v1/devices/{id}/debug-status"]["get"]["operationId"],
+        "debug_status"
+    );
+    assert_eq!(
+        doc["paths"]["/api/v1/devices/{id}/logs"]["get"]["operationId"],
+        "uart_read_logs"
+    );
     let acquire = &doc["paths"]["/api/v1/leases"]["post"];
     assert_eq!(
         acquire["requestBody"]["content"]["application/json"]["schema"]["additionalProperties"],

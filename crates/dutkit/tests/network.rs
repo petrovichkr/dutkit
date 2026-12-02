@@ -100,6 +100,26 @@ fn run(args: &[&str], status: u16, body: String, headers: &str) -> (Output, Stri
 fn routes_methods_query_body_and_authentication() {
     let cases = [
         (
+            vec![
+                "uart",
+                "test-exchange",
+                "board",
+                "--lease-id",
+                "lease-1",
+                "--profile",
+                "mock-loopback-v1",
+                "--idempotency-key",
+                "exact-key",
+                "--timeout-ms",
+                "100",
+            ],
+            "POST /api/v1/uart/test-exchange HTTP/1.1",
+            json!({"job_id":"job-1","owner":"alice","device_id":"board","state":"queued"}),
+            Some(
+                json!({"device_id":"board","lease_id":"lease-1","test_profile_id":"mock-loopback-v1","idempotency_key":"exact-key","timeout_ms":100}),
+            ),
+        ),
+        (
             vec!["health"],
             "GET /api/v1/health HTTP/1.1",
             json!({"version":"0.1.0","uptime_ms":1,"backend":"mock","devices":0,"ready_adapters":0}),
@@ -173,6 +193,41 @@ fn routes_methods_query_body_and_authentication() {
             serde_json::from_slice::<Value>(&output.stdout).unwrap()["data"],
             data
         );
+    }
+}
+
+#[test]
+fn exchange_lost_response_never_replays_and_missing_key_or_bad_timeout_is_local_error() {
+    let args = [
+        "uart",
+        "test-exchange",
+        "board",
+        "--lease-id",
+        "lease-1",
+        "--profile",
+        "mock-loopback-v1",
+        "--idempotency-key",
+        "key",
+    ];
+    let (output, request) = run(&args, 0, String::new(), "");
+    assert_eq!(output.status.code(), Some(8));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("OUTCOME_UNKNOWN"));
+    assert_eq!(
+        serde_json::from_str::<Value>(request.split_once("\r\n\r\n").unwrap().1).unwrap()["idempotency_key"],
+        "key"
+    );
+    let missing = cli().args(&args[..7]).output().unwrap();
+    assert_eq!(missing.status.code(), Some(2));
+    for timeout in ["99", "5001", "SECRET-ARGUMENT"] {
+        let output = cli()
+            .args(args)
+            .args(["--timeout-ms", timeout])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(timeout));
     }
 }
 #[test]

@@ -82,6 +82,60 @@ pub struct ApiError {
 #[serde(deny_unknown_fields)]
 pub struct EmptyOutput {}
 
+/// Untrusted binary device data, encoded as canonical padded RFC 4648 base64.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadLogsOutput {
+    pub device_id: Id,
+    pub lease_id: Id,
+    #[serde(deserialize_with = "bounded_base64")]
+    pub data_base64: String,
+    pub next_cursor: Id,
+    pub truncated: bool,
+    #[serde(deserialize_with = "true_only")]
+    pub untrusted: bool,
+}
+
+fn bounded_base64<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = String::deserialize(d)?;
+    let bytes = text.as_bytes();
+    let value = |b| match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let padding = bytes.iter().rev().take_while(|b| **b == b'=').count();
+    let content = bytes.len().saturating_sub(padding);
+    let valid = bytes.len() <= 10924
+        && bytes.len() % 4 == 0
+        && padding <= 2
+        && bytes.len() / 4 * 3 - padding <= 8192
+        && bytes[..content].iter().all(|b| value(*b).is_some())
+        && match padding {
+            1 => content > 0 && value(bytes[content - 1]).is_some_and(|v| v & 3 == 0),
+            2 => content > 0 && value(bytes[content - 1]).is_some_and(|v| v & 15 == 0),
+            _ => true,
+        };
+    if valid {
+        Ok(text)
+    } else {
+        Err(serde::de::Error::custom("invalid bounded canonical base64"))
+    }
+}
+
+impl std::fmt::Debug for ReadLogsOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UntrustedReadLogsOutput")
+            .field("device_id", &self.device_id)
+            .field("encoded_byte_count", &self.data_base64.len())
+            .field("truncated", &self.truncated)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HealthOutput {
@@ -98,6 +152,33 @@ pub enum DeviceAvailability {
     Offline,
     Ready,
     Faulted,
+}
+
+/// No other backend may be asserted by this mock-only software slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DebugBackend {
+    Mock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DebugServiceState {
+    NotConfigured,
+    Unknown,
+    Stopped,
+    Running,
+}
+
+/// Probe presence and service state are independent. Running is explicit mock
+/// fixture state, never evidence of OpenOCD, TCP readiness or target access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DebugStatusOutput {
+    pub device_id: Id,
+    pub probe_availability: DeviceAvailability,
+    pub service_state: DebugServiceState,
+    pub backend: DebugBackend,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

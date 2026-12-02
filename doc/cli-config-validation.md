@@ -3,15 +3,15 @@
 Реализована только согласованная read-only команда из §4.1:
 
 ```sh
-cargo run --locked -p dutkit -- config validate --file config/lab.example.yaml
-cargo run --locked -p dutkit -- --output json config validate --file config/lab.example.yaml
+cargo run --locked -p dutkit -- config validate --file config/lab.example.toml
+cargo run --locked -p dutkit -- --output json config validate --file config/lab.example.toml
 ```
 
 Она использует тот же строгий `Config::parse`, что core, и возвращает количество
 устройств и физических групп. Успех — код 0; неверные аргументы, недоступная или
 невалидная локальная конфигурация — код 2. В JSON stdout содержит только один
 результат с локальным request_id; диагностика идёт в stderr. Ни пути/selector,
-ни содержимое ошибочного YAML не включаются в результат или диагностику.
+ни содержимое ошибочного TOML не включаются в результат или диагностику.
 TTY не требуется; флаг `--output` можно поставить до или после подкоманды.
 
 Ввод ограничен 1 MiB, требуется UTF-8 и обычный файл; symlink, каталог и другие

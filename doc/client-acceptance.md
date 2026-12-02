@@ -1,5 +1,23 @@
 # Приёмка настоящих MCP-клиентов
 
+## Итоговая release-проверка, 2026-12-02
+
+`python3 -B tests/clients/run.py --dutkitd target/release/dutkitd --dutkit target/release/dutkit --cross-lease`:
+**PASS**, реальные OpenCode **2.2.7** и Codex **0.172.0**. Оба клиента выполнили
+health, inventory, explicit mock debug status, binary lease-private UART logs и
+exchange. Один principal/idempotency key вернул одну job без повторного обмена.
+OpenCode MCP acquire → CLI другого principal/интерфейса получил `BUSY`; после
+release CLI успешно получил и освободил lease.
+
+Report: `/tmp/opencode/dutkit-clients-sozio33b/report.json`.
+SHA-256 `dutkit`: `d11c882125e068fb04558733699260095a017b668904b2b9b92ebb5248c1378c`;
+`dutkitd`: `234b16350c30c9b78384861d7c1b805fbe23ba32a5ecb6c6b264f67cf44d1e16`.
+Отдельный actual-binary PoC smoke **PASS**, включая provision/revoke/restart/privacy:
+`/tmp/opencode/dutkit-poc-05mkee0t/report.json`. Python client fixture regressions:
+**15 PASS**, включая exact tool arguments в Responses fixture.
+Локальный deterministic inference fixture не заменяет настоящий MCP transport;
+это не приёмка качества внешней модели, оборудования или host installer.
+
 ## Предварительные условия и запуск
 
 Нужны **уже собранный продуктовый** `dutkitd`, Python 3.11+, Linux с разрешёнными
@@ -28,6 +46,10 @@ python3 -B tests/clients/run.py --dutkitd target/debug/dutkitd --dutkit target/d
 освобождения lease через CLI Alice, CLI Bob обязан успешно получить и освободить
 аренду. Проверяются разные principals и разные интерфейсы одной платы, а не
 конкуренция одного logical ID. Действия только mock; повторов side effects нет.
+
+Расширенный сценарий также выполняет inventory/debug/UART/exchange обоими
+клиентами; read-only job status можно опрашивать до bounded deadline, exchange
+submission при потере ответа автоматически не повторяется.
 
 Ожидаемый интерфейс daemon:
 
@@ -71,7 +93,7 @@ runtime DB и внутренние клиентские файлы, которы
 Удалять можно только конкретный каталог этого запуска, не чужие сессии/кэши.
 
 Mock fixtures schema 1 содержит три logical ID из
-[`config/lab.example.yaml`](../config/lab.example.yaml), синтетические identity
+[`config/lab.example.toml`](../config/lab.example.toml), синтетические identity
 и пустые bytes. Пример конфигурации не разрешает открывать реальные selectors.
 
 ## Что проверяет runner

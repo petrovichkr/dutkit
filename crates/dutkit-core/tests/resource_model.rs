@@ -4,7 +4,38 @@ use dutkit_core::{
 };
 use dutkit_protocol::{Capability, DeviceKind, ErrorCode};
 
-const CONFIG: &str = "schema_version: 1\nserver:\n  bind: 127.0.0.1\n  port: 8765\n  max_request_bytes: 65536\ndevices:\n  - id: board-uart\n    kind: uart\n    physical_resource_group: board-a\n    selector:\n      by_id: /dev/serial/by-id/MOCK_UART\n    baudrate: 115200\n    permissions: [read_logs]\n    max_read_bytes: 8192\n  - id: board-probe\n    kind: debug_probe\n    physical_resource_group: board-a\n    selector:\n      serial: MOCK_PROBE\n    profile: safe-board\n    permissions: [status]\n  - id: independent-usb\n    kind: usb\n    physical_resource_group: board-b\n    selector:\n      vid: 'abcd'\n      pid: '1234'\n      serial: MOCK_USB\n    permissions: [inventory]\n";
+const CONFIG: &str = r#"schema_version = 1
+[server]
+bind = "127.0.0.1"
+port = 8765
+max_request_bytes = 65536
+[[devices]]
+id = "board-uart"
+kind = "uart"
+physical_resource_group = "board-a"
+baudrate = 115200
+permissions = ["read_logs"]
+max_read_bytes = 8192
+[devices.selector]
+by_id = "/dev/serial/by-id/MOCK_UART"
+[[devices]]
+id = "board-probe"
+kind = "debug_probe"
+physical_resource_group = "board-a"
+profile = "safe-board"
+permissions = ["status"]
+[devices.selector]
+serial = "MOCK_PROBE"
+[[devices]]
+id = "independent-usb"
+kind = "usb"
+physical_resource_group = "board-b"
+permissions = ["inventory"]
+[devices.selector]
+vid = 'abcd'
+pid = '1234'
+serial = "MOCK_USB"
+"#;
 
 fn ready(identity: &str) -> ObservationState {
     ObservationState::Ready {
@@ -17,10 +48,10 @@ fn every_device_requires_an_explicit_valid_group() {
     assert!(Config::parse(CONFIG).is_ok());
     for replacement in [
         "",
-        "    physical_resource_group: ''\n",
-        "    physical_resource_group: ../board\n",
+        "physical_resource_group = ''\n",
+        "physical_resource_group = '../board'\n",
     ] {
-        let invalid = CONFIG.replace("    physical_resource_group: board-a\n", replacement);
+        let invalid = CONFIG.replace("physical_resource_group = \"board-a\"\n", replacement);
         assert!(Config::parse(&invalid).is_err());
     }
 }
@@ -49,10 +80,13 @@ fn catalog_groups_interfaces_without_inheriting_capabilities() {
 
 #[test]
 fn duplicate_interfaces_are_rejected_even_with_different_groups_or_hex_case() {
-    let usb = CONFIG.split("  - id: independent-usb").nth(1).unwrap();
+    let usb = CONFIG
+        .split("[[devices]]\nid = \"independent-usb\"")
+        .nth(1)
+        .unwrap();
     for group in ["board-a", "board-b"] {
         let duplicate = format!(
-            "{CONFIG}  - id: duplicate-usb{}",
+            "{CONFIG}[[devices]]\nid = \"duplicate-usb\"{}",
             usb.replace("board-b", group).replace("'abcd'", "'ABCD'")
         );
         assert!(Config::parse(&duplicate).is_err());

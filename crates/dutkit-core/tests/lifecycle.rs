@@ -250,9 +250,15 @@ fn directory_lock_blocks_normal_apply_without_creating_any_files() {
     let held = fs::File::open(root.path()).unwrap();
     flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
     let result = std::thread::scope(|scope| {
-        scope.spawn(|| apply_plan(&plan, Some(LocalApproval::for_plan(&plan)))).join().unwrap()
+        scope
+            .spawn(|| apply_plan(&plan, Some(LocalApproval::for_plan(&plan))))
+            .join()
+            .unwrap()
     });
-    assert_eq!(result, Err(dutkit_core::lifecycle::LifecycleError::NeedsRecovery));
+    assert_eq!(
+        result,
+        Err(dutkit_core::lifecycle::LifecycleError::NeedsRecovery)
+    );
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     drop(held);
     apply_plan(&plan, Some(LocalApproval::for_plan(&plan))).unwrap();
@@ -272,11 +278,17 @@ fn directory_lock_blocks_recovery_planning_and_apply_until_live_writer_exits() {
     let held = fs::File::open(root.path()).unwrap();
     flock(&held, FlockOperation::NonBlockingLockExclusive).unwrap();
     let (planning_blocked, application) = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let planning_blocked = matches!(plan_recovery(root.path()), Err(LifecycleError::NeedsRecovery));
-            let application = apply_plan(&recovery, Some(LocalApproval::for_plan(&recovery)));
-            (planning_blocked, application)
-        }).join().unwrap()
+        scope
+            .spawn(|| {
+                let planning_blocked = matches!(
+                    plan_recovery(root.path()),
+                    Err(LifecycleError::NeedsRecovery)
+                );
+                let application = apply_plan(&recovery, Some(LocalApproval::for_plan(&recovery)));
+                (planning_blocked, application)
+            })
+            .join()
+            .unwrap()
     });
     assert!(planning_blocked);
     assert_eq!(application, Err(LifecycleError::NeedsRecovery));

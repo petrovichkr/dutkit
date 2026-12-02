@@ -151,7 +151,7 @@ impl Clock for FixedClock {
 fn core_ownership_and_role_come_from_authority_not_request_metadata() {
     let dir = tempfile::tempdir().unwrap();
     let catalog = DeviceCatalog::from_config(
-        &Config::parse(include_str!("../../../config/lab.example.yaml")).unwrap(),
+        &Config::parse(include_str!("../../../config/lab.example.toml")).unwrap(),
     );
     let mut core =
         GatewayCore::open(&dir.path().join("runtime.sqlite"), catalog, FixedClock).unwrap();

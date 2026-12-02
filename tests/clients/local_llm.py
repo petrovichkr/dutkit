@@ -144,7 +144,7 @@ class LocalLLM:
 
     def response_events(self, name):
         item = ({"type": "function_call", "id": "fc_health", "call_id": "call_health",
-                 "name": name, "arguments": "{}", "status": "completed"} if name else
+                 "name": name, "arguments": json.dumps(getattr(self, "arguments", {})), "status": "completed"} if name else
                 {"type": "message", "id": "msg_fixture", "role": "assistant",
                  "status": "completed", "content": [{"type": "output_text",
                     "text": "fixture complete", "annotations": []}]})

@@ -112,6 +112,14 @@ impl RuntimeDir {
             self.directory.as_raw_fd()
         ))
     }
+
+    /// Fixed local operator endpoint, never a client-selected child path.
+    pub(crate) fn operator_path(&self) -> PathBuf {
+        PathBuf::from(format!(
+            "/proc/self/fd/{}/operator.sock",
+            self.directory.as_raw_fd()
+        ))
+    }
 }
 
 #[cfg(test)]

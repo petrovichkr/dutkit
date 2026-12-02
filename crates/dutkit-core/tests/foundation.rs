@@ -6,7 +6,21 @@ use dutkit_core::{
 use dutkit_protocol::{Capability, DeviceKind, ErrorCode};
 use std::time::Duration;
 
-const CONFIG: &str = "schema_version: 1\nserver:\n  bind: 127.0.0.1\n  port: 8765\n  max_request_bytes: 65536\ndevices:\n  - id: uart-1\n    kind: uart\n    physical_resource_group: board-1\n    selector:\n      by_id: /dev/serial/by-id/APPROVED_EXAMPLE\n    baudrate: 115200\n    permissions: [read_logs]\n    max_read_bytes: 8192\n";
+const CONFIG: &str = r#"schema_version = 1
+[server]
+bind = "127.0.0.1"
+port = 8765
+max_request_bytes = 65536
+[[devices]]
+id = "uart-1"
+kind = "uart"
+physical_resource_group = "board-1"
+baudrate = 115200
+permissions = ["read_logs"]
+max_read_bytes = 8192
+[devices.selector]
+by_id = "/dev/serial/by-id/APPROVED_EXAMPLE"
+"#;
 
 #[test]
 fn main_configuration_accepts_only_toml() {
@@ -22,25 +36,26 @@ max_request_bytes = 65536
 
 #[test]
 fn legacy_yaml_configuration_is_rejected() {
-    assert!(Config::parse(CONFIG).is_err());
+    let yaml = "schema_version: 1\nserver:\n  bind: 127.0.0.1\n  port: 8765\n  max_request_bytes: 65536\ndevices: []\n";
+    assert!(Config::parse(yaml).is_err());
 }
 
 #[test]
 fn configuration_is_strict_at_each_level() {
     assert!(Config::parse(CONFIG).is_ok());
     for config in [
-        CONFIG.replace("schema_version: 1", "schema_version: 2"),
-        format!("{CONFIG}unknown: true\n"),
-        CONFIG.replace("  port:", "  secret: value\n  port:"),
-        CONFIG.replace("    baudrate:", "    unknown: true\n    baudrate:"),
-        CONFIG.replace("      by_id:", "      unknown: true\n      by_id:"),
+        CONFIG.replace("schema_version = 1", "schema_version = 2"),
+        format!("unknown = true\n{CONFIG}"),
+        CONFIG.replace("port =", "secret = 'value'\nport ="),
+        CONFIG.replace("baudrate =", "unknown = true\nbaudrate ="),
+        CONFIG.replace("by_id =", "unknown = true\nby_id ="),
         CONFIG.replace("127.0.0.1", "0.0.0.0"),
-        CONFIG.replace("port: 8765", "port: 0"),
-        CONFIG.replace("max_request_bytes: 65536", "max_request_bytes: 0"),
-        CONFIG.replace("max_read_bytes: 8192", "max_read_bytes: 8193"),
-        CONFIG.replace("baudrate: 115200", "baudrate: 0"),
+        CONFIG.replace("port = 8765", "port = 0"),
+        CONFIG.replace("max_request_bytes = 65536", "max_request_bytes = 0"),
+        CONFIG.replace("max_read_bytes = 8192", "max_read_bytes = 8193"),
+        CONFIG.replace("baudrate = 115200", "baudrate = 0"),
         CONFIG.replace("read_logs", "status"),
-        CONFIG.replace("read_logs", "read_logs, read_logs"),
+        CONFIG.replace("\"read_logs\"", "\"read_logs\", \"read_logs\""),
         CONFIG.replace("uart-1", "../uart"),
         CONFIG.replace("/dev/serial/by-id/APPROVED_EXAMPLE", "relative"),
     ] {
@@ -50,7 +65,7 @@ fn configuration_is_strict_at_each_level() {
 
 #[test]
 fn duplicate_ids_and_selectors_are_rejected() {
-    let device = CONFIG.split("devices:\n").nth(1).unwrap();
+    let device = format!("[[devices]]{}", CONFIG.split("[[devices]]").nth(1).unwrap());
     assert!(Config::parse(&format!("{CONFIG}{device}")).is_err());
     assert!(Config::parse(&format!("{CONFIG}{}", device.replace("uart-1", "uart-2"))).is_err());
 }
@@ -64,9 +79,18 @@ fn config_lookup_does_not_accept_unknown_ids() {
 
 #[test]
 fn parser_errors_do_not_echo_sensitive_input() {
-    let error = Config::parse(&CONFIG.replace("115200", "SECRET_LOCAL_PATH")).unwrap_err();
-    assert!(!error.to_string().contains("SECRET_LOCAL_PATH"));
-    assert!(!error.to_string().contains("/dev/"));
+    for input in [
+        CONFIG.replace("115200", "SECRET_LOCAL_PATH"),
+        CONFIG.replace("115200", "'SECRET_LOCAL_PATH'"),
+        CONFIG.replace("/dev/serial/by-id/APPROVED_EXAMPLE", "SECRET_LOCAL_PATH"),
+        format!("SECRET_LOCAL_PATH = true\n{CONFIG}"),
+    ] {
+        let error = Config::parse(&input).unwrap_err();
+        for rendered in [error.to_string(), format!("{error:?}")] {
+            assert!(!rendered.contains("SECRET_LOCAL_PATH"));
+            assert!(!rendered.contains("/dev/"));
+        }
+    }
 }
 
 #[test]
@@ -117,7 +141,7 @@ fn manual_clock_advances_without_sleep_and_detects_overflow() {
 
 #[test]
 fn example_config_validates_all_kinds_without_opening_devices() {
-    let config = Config::parse(include_str!("../../../config/lab.example.yaml")).unwrap();
+    let config = Config::parse(include_str!("../../../config/lab.example.toml")).unwrap();
     assert_eq!(config.devices().len(), 3);
     assert!(config.server().bind.is_loopback());
     assert_eq!(config.server().port, 8765);
@@ -134,35 +158,49 @@ fn example_config_validates_all_kinds_without_opening_devices() {
 
 #[test]
 fn debug_and_usb_selectors_are_strict_unambiguous_and_unique() {
-    let example = include_str!("../../../config/lab.example.yaml");
+    let example = include_str!("../../../config/lab.example.toml");
     for config in [
-        example.replace("vid: '1234'", "vid: 'xyz1'"),
-        example.replace("pid: '5678'", "pid: '12345'"),
-        example.replace("serial: REPLACE_WITH_APPROVED_SERIAL", "serial: ''"),
+        example.replace("vid = '1234'", "vid = 'xyz1'"),
+        example.replace("pid = '5678'", "pid = '12345'"),
+        example.replace("serial = \"REPLACE_WITH_APPROVED_SERIAL\"", "serial = ''"),
         example.replace(
-            "serial: REPLACE_WITH_APPROVED_SERIAL",
-            "serial: \"bad\\nserial\"",
+            "serial = \"REPLACE_WITH_APPROVED_SERIAL\"",
+            "serial = \"bad\\nserial\"",
         ),
-        example.replace("permissions: [status]", "permissions: [read_logs]"),
-        example.replace("permissions: [inventory]", "permissions: [status]"),
         example.replace(
-            "serial: REPLACE_WITH_APPROVED_SERIAL",
-            "unknown: true\n      serial: REPLACE_WITH_APPROVED_SERIAL",
+            "permissions = [\"status\"]",
+            "permissions = [\"read_logs\"]",
         ),
-        example.replace("profile: approved-test-board", "profile: ../path"),
+        example.replace(
+            "permissions = [\"inventory\"]",
+            "permissions = [\"status\"]",
+        ),
+        example.replace(
+            "serial = \"REPLACE_WITH_APPROVED_SERIAL\"",
+            "unknown = true\nserial = \"REPLACE_WITH_APPROVED_SERIAL\"",
+        ),
+        example.replace("profile = \"approved-test-board\"", "profile = \"../path\""),
     ] {
         assert!(Config::parse(&config).is_err(), "{config}");
     }
-    let usb = example.split("  - id: bench-usb-01").nth(1).unwrap();
-    assert!(Config::parse(&format!("{example}  - id: another-usb{usb}")).is_err());
+    let usb = example
+        .split("[[devices]]\nid = \"bench-usb-01\"")
+        .nth(1)
+        .unwrap();
+    assert!(Config::parse(&format!("{example}[[devices]]\nid = \"another-usb\"{usb}")).is_err());
     let debug = example
-        .split("  - id: bench-probe-01")
+        .split("[[devices]]\nid = \"bench-probe-01\"")
         .nth(1)
         .unwrap()
-        .split("  - id: bench-usb-01")
+        .split("[[devices]]\nid = \"bench-usb-01\"")
         .next()
         .unwrap();
-    assert!(Config::parse(&format!("{example}  - id: another-probe{debug}")).is_err());
+    assert!(
+        Config::parse(&format!(
+            "{example}[[devices]]\nid = \"another-probe\"{debug}"
+        ))
+        .is_err()
+    );
 }
 
 #[test]
@@ -172,10 +210,24 @@ fn invalid_documents_and_noncanonical_paths_fail_closed() {
         "[".to_owned(),
         "x".repeat(1_048_577),
         format!("{CONFIG}---\n{CONFIG}"),
-        CONFIG.replace("port: 8765", "port: 8765\n  port: 8766"),
-        CONFIG.replace("kind: uart", "kind: unknown"),
-        CONFIG.replace("schema_version: 1\n", ""),
-        CONFIG.replace("permissions: [read_logs]", "permissions: [unknown]"),
+        CONFIG.replace("port = 8765", "port = 8765\nport = 8766"),
+        CONFIG.replace("kind = \"uart\"", "kind = \"unknown\""),
+        CONFIG.replace("schema_version = 1\n", ""),
+        CONFIG.replace("schema_version = 1", "schema_version = '1'"),
+        CONFIG.replace("schema_version = 1", "schema_version = 1.0"),
+        CONFIG.replace("schema_version = 1", "schema_version = -1"),
+        CONFIG.replace("schema_version = 1", "schema_version = 4294967296"),
+        CONFIG.replace("port = 8765", "port = 65536"),
+        CONFIG.replace(
+            "max_request_bytes = 65536",
+            "max_request_bytes = 4294967296",
+        ),
+        CONFIG.replace("max_read_bytes = 8192", "max_read_bytes = 0"),
+        CONFIG.replace("by_id =", "by_id = 'duplicate'\nby_id ="),
+        CONFIG.replace(
+            "permissions = [\"read_logs\"]",
+            "permissions = [\"unknown\"]",
+        ),
     ] {
         assert!(Config::parse(&config).is_err());
     }
@@ -184,7 +236,9 @@ fn invalid_documents_and_noncanonical_paths_fail_closed() {
         assert!(Config::parse(&config).is_err(), "{tail}");
     }
     assert!(Config::parse(&CONFIG.replace("127.0.0.1", "::1")).is_ok());
-    assert!(Config::parse(&CONFIG.replace("permissions: [read_logs]", "permissions: []")).is_ok());
+    assert!(
+        Config::parse(&CONFIG.replace("permissions = [\"read_logs\"]", "permissions = []")).is_ok()
+    );
 }
 
 #[test]

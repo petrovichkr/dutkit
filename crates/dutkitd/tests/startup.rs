@@ -5,7 +5,7 @@ use std::{fs, os::unix::fs::PermissionsExt};
 fn fixture() -> (tempfile::TempDir, StartupPaths) {
     let dir = tempfile::tempdir().unwrap();
     let paths = StartupPaths {
-        config: dir.path().join("lab.yaml"),
+        config: dir.path().join("lab.toml"),
         runtime_dir: dir.path().join("runtime"),
         credentials: dir.path().join("credentials.json"),
         fixtures: dir.path().join("fixtures.json"),
@@ -14,7 +14,7 @@ fn fixture() -> (tempfile::TempDir, StartupPaths) {
     fs::set_permissions(&paths.runtime_dir, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(
         &paths.config,
-        include_str!("../../../config/lab.example.yaml"),
+        include_str!("../../../config/lab.example.toml"),
     )
     .unwrap();
     fs::write(

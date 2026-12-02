@@ -12,7 +12,7 @@ use tempfile::TempDir;
 
 fn catalog() -> DeviceCatalog {
     DeviceCatalog::from_config(
-        &Config::parse(include_str!("../../../config/lab.example.yaml")).unwrap(),
+        &Config::parse(include_str!("../../../config/lab.example.toml")).unwrap(),
     )
 }
 

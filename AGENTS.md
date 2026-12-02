@@ -3,13 +3,16 @@
 ## Start here
 
 This repository has stage-A foundations, partial B1 journal/group leases and a
-verified mock-only B2 gateway slice: file-backed authentication, real HTTP/MCP and
-network CLI over the same worker. Local-control mock reconciliation is internal;
-no real hardware or authenticated operator socket yet. The product is DutKit;
+verified mock-only gateway: file-backed authentication, real HTTP/MCP/network CLI,
+lease-private UART logs, idempotent exchange jobs and local Unix operator recovery.
+Main configuration is TOML only. Topology CLI is review-only; managed-file apply
+requires an explicit private root and exact terminal approval. There is no host
+service/package/binary executor or real hardware. The product is DutKit;
 binaries are `dutkit` and `dutkitd`. See the current handoff for verified scope.
 Do not treat examples or test-only transport fixtures as implemented product features.
-Publication is deferred until the PoC is complete. Do not create the GitHub
-repository or push while the project is in this pre-PoC phase.
+Local mock PoC evidence is recorded in the current handoff. The owner explicitly
+authorized publication at stopping after verification and secret/runtime review;
+do not confuse publication with MVP, topology or hardware acceptance.
 
 1. Inspect `git status --short` and the files relevant to the request. Preserve
    unrelated changes, including untracked work.
@@ -18,7 +21,7 @@ repository or push while the project is in this pre-PoC phase.
    `doc/adr/` contains proposals unless explicitly accepted.
 3. Use `.agents/README.md` to load only the workflow needed for the task.
    For current implementation and verification, read
-   `.agents/handoffs/0015-product-gateway.md`.
+   `.agents/handoffs/0016-software-roadmap.md`.
    For approved architecture and Docker authorization, read
    `.agents/handoffs/0007-deployment-roles.md`; for implementation progress read
    `.agents/handoffs/0006-mock-worker.md`;
