@@ -96,6 +96,20 @@ pub struct MockClient {
     endpoint: Endpoint,
 }
 
+/// Read-only binding surface for trusted authentication middleware. It cannot
+/// issue credentials, assert principals/roles, or access local mock controls.
+#[derive(Clone)]
+pub struct ClientFactory {
+    endpoint: Endpoint,
+    auth: Authenticator,
+}
+
+impl ClientFactory {
+    pub fn bind(&self, credential: Credential) -> Result<AuthenticatedClient, WorkerError> {
+        AuthenticatedClient::new(self.endpoint.clone(), self.auth.clone(), credential)
+    }
+}
+
 impl MockClient {
     pub async fn list_devices(
         &self,
@@ -318,6 +332,17 @@ impl MockWorker {
             .as_ref()
             .ok_or(WorkerError::Core(JournalError::Unavailable))?;
         AuthenticatedClient::new(self.endpoint.clone(), auth.clone(), credential)
+    }
+
+    pub fn client_factory(&self) -> Result<ClientFactory, WorkerError> {
+        let auth = self
+            .auth
+            .as_ref()
+            .ok_or(WorkerError::Core(JournalError::Unavailable))?;
+        Ok(ClientFactory {
+            endpoint: self.endpoint.clone(),
+            auth: auth.clone(),
+        })
     }
 
     pub fn client(&self) -> MockClient {

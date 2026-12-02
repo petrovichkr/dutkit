@@ -2,11 +2,11 @@
 
 ## Start here
 
-This repository has stage-A foundations and partial B1 journal/group leases with
-an internal mock-only worker, inventory, process-local authentication freshness
-and local-control mock reconciliation. No production network service, real hardware
-or authenticated operator socket yet. The product is DutKit; binaries are `dutkit`
-(local config validation only) and `dutkitd` (failure stub).
+This repository has stage-A foundations, partial B1 journal/group leases and a
+verified mock-only B2 gateway slice: file-backed authentication, real HTTP/MCP and
+network CLI over the same worker. Local-control mock reconciliation is internal;
+no real hardware or authenticated operator socket yet. The product is DutKit;
+binaries are `dutkit` and `dutkitd`. See the current handoff for verified scope.
 Do not treat examples or test-only transport fixtures as implemented product features.
 Publication is deferred until the PoC is complete. Do not create the GitHub
 repository or push while the project is in this pre-PoC phase.
@@ -18,7 +18,7 @@ repository or push while the project is in this pre-PoC phase.
    `doc/adr/` contains proposals unless explicitly accepted.
 3. Use `.agents/README.md` to load only the workflow needed for the task.
    For current implementation and verification, read
-   `.agents/handoffs/0013-docker-and-current-state.md`.
+   `.agents/handoffs/0015-product-gateway.md`.
    For approved architecture and Docker authorization, read
    `.agents/handoffs/0007-deployment-roles.md`; for implementation progress read
    `.agents/handoffs/0006-mock-worker.md`;

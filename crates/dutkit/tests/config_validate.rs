@@ -78,7 +78,7 @@ fn rejects_nonregular_missing_oversized_and_non_utf8_files() {
 }
 
 #[test]
-fn argument_errors_are_noninteractive_and_help_does_not_claim_network_support() {
+fn argument_errors_are_noninteractive_and_help_describes_network_support() {
     let output = cli().args(["config", "validate"]).output().unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
@@ -88,9 +88,9 @@ fn argument_errors_are_noninteractive_and_help_does_not_claim_network_support() 
     assert!(
         String::from_utf8(help.stdout)
             .unwrap()
-            .contains("network client not yet implemented")
+            .contains("authenticated loopback HTTP client")
     );
-    let unknown = cli().arg("health").output().unwrap();
+    let unknown = cli().arg("uart").output().unwrap();
     assert_eq!(unknown.status.code(), Some(2));
     assert!(unknown.stdout.is_empty());
 }

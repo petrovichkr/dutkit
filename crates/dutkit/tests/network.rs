@@ -1,0 +1,444 @@
+use serde_json::{Value, json};
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    os::unix::fs::PermissionsExt,
+    process::{Command, Output},
+    sync::mpsc,
+    thread,
+};
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn cli() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutkit"));
+    command
+        .env_remove("DUTKIT_TOKEN_FILE")
+        .env_remove("DUTKIT_TOKEN");
+    command
+}
+fn credential() -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private-token");
+    std::fs::write(&path, format!("{TOKEN}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    (dir, path)
+}
+fn server(
+    status: u16,
+    body: String,
+    headers: &str,
+) -> (
+    String,
+    mpsc::Receiver<String>,
+    thread::JoinHandle<TcpListener>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = mpsc::channel();
+    let headers = headers.to_owned();
+    let join = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        let mut chunk = [0; 4096];
+        loop {
+            let count = stream.read(&mut chunk).unwrap();
+            if count == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&chunk[..count]);
+            if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                let text = String::from_utf8_lossy(&bytes[..end]);
+                let size: usize = text
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .and_then(|s| s.parse().ok())
+                    })
+                    .unwrap_or(0);
+                if bytes.len() >= end + 4 + size {
+                    break;
+                }
+            }
+        }
+        tx.send(String::from_utf8(bytes).unwrap()).unwrap();
+        if status != 0 {
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+                body.len()
+            );
+            // A bounded client may close before reading an oversized response.
+            let _ = stream.write_all(response.as_bytes());
+        }
+        listener
+    });
+    (endpoint, rx, join)
+}
+fn success(data: Value) -> String {
+    json!({"ok":true,"request_id":"r-1","data":data}).to_string()
+}
+fn run(args: &[&str], status: u16, body: String, headers: &str) -> (Output, String) {
+    let (_dir, path) = credential();
+    let (endpoint, rx, join) = server(status, body, headers);
+    let output = cli()
+        .args(["--output", "json", "--endpoint", &endpoint, "--token-file"])
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    let request = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let listener = join.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "client replayed request");
+    (output, request)
+}
+#[test]
+fn routes_methods_query_body_and_authentication() {
+    let cases = [
+        (
+            vec!["health"],
+            "GET /api/v1/health HTTP/1.1",
+            json!({"version":"0.1.0","uptime_ms":1,"backend":"mock","devices":0,"ready_adapters":0}),
+            None,
+        ),
+        (
+            vec!["devices", "list", "--kind", "uart"],
+            "GET /api/v1/devices?kind=uart HTTP/1.1",
+            json!([]),
+            None,
+        ),
+        (
+            vec!["devices", "get", "board"],
+            "GET /api/v1/devices/board HTTP/1.1",
+            json!({"device_id":"board","kind":"uart","capabilities":["read_logs"],"availability":"ready","leased":false,"executing":false,"reconciliation_required":false}),
+            None,
+        ),
+        (
+            vec!["lease", "acquire", "board"],
+            "POST /api/v1/leases HTTP/1.1",
+            json!({"lease_id":"lease-1","group_id":"board-group","members":["board","probe"],"expires_in_ms":60000}),
+            Some(json!({"device_id":"board","ttl_seconds":60})),
+        ),
+        (
+            vec!["lease", "renew", "lease-1", "--ttl", "15"],
+            "POST /api/v1/leases/lease-1/renew HTTP/1.1",
+            json!({"lease_id":"lease-1","group_id":"board-group","members":["board","probe"],"expires_in_ms":15000}),
+            Some(json!({"ttl_seconds":15})),
+        ),
+        (
+            vec!["lease", "release", "lease-1"],
+            "DELETE /api/v1/leases/lease-1 HTTP/1.1",
+            json!({}),
+            None,
+        ),
+        (
+            vec!["jobs", "status", "job-1"],
+            "GET /api/v1/jobs/job-1 HTTP/1.1",
+            json!({"job_id":"job-1","owner":"alice","device_id":"board","state":"running"}),
+            None,
+        ),
+        (
+            vec!["jobs", "cancel", "job-1"],
+            "POST /api/v1/jobs/job-1/cancel HTTP/1.1",
+            json!({}),
+            None,
+        ),
+    ];
+    for (args, first_line, data, body) in cases {
+        let (output, request) = run(&args, 200, success(data.clone()), "");
+        assert!(
+            output.status.success(),
+            "{:?}: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stderr.is_empty());
+        assert!(request.starts_with(first_line), "{request}");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains(&format!("authorization: bearer {TOKEN}"))
+        );
+        if let Some(body) = body {
+            assert_eq!(
+                serde_json::from_str::<Value>(request.split_once("\r\n\r\n").unwrap().1).unwrap(),
+                body
+            );
+        }
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()["data"],
+            data
+        );
+    }
+}
+#[test]
+fn lease_scope_is_required_and_strict_for_acquire_and_renew_responses() {
+    let valid = json!({"lease_id":"lease-1","group_id":"board-group","members":["board","probe"],"expires_in_ms":60000});
+    let mut invalid = Vec::new();
+    for field in ["group_id", "members"] {
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        invalid.push(missing);
+        let mut null = valid.clone();
+        null[field] = Value::Null;
+        invalid.push(null);
+    }
+    for (field, value) in [
+        ("group_id", json!("../private-group")),
+        ("group_id", json!(123)),
+        ("members", json!("board")),
+        ("members", json!(["board", "../private-member"])),
+        ("members", json!(["board", 123])),
+        ("selector", json!("/dev/private-device")),
+    ] {
+        let mut malformed = valid.clone();
+        malformed[field] = value;
+        invalid.push(malformed);
+    }
+    for args in [["lease", "acquire", "board"], ["lease", "renew", "lease-1"]] {
+        for data in &invalid {
+            let (out, _) = run(&args, 200, success(data.clone()), "");
+            assert_eq!(out.status.code(), Some(8));
+            assert!(out.stdout.is_empty());
+            let diagnostic = String::from_utf8_lossy(&out.stderr);
+            assert!(diagnostic.contains("OUTCOME_UNKNOWN"));
+            assert!(!diagnostic.contains("private-"));
+        }
+    }
+}
+#[test]
+fn errors_use_domain_codes_not_just_http_status_and_never_server_messages() {
+    for (code, status, exit) in [
+        ("UNAUTHORIZED", 401, 3),
+        ("FORBIDDEN", 403, 3),
+        ("BUSY", 409, 4),
+        ("LEASE_EXPIRED", 409, 4),
+        ("TIMEOUT", 504, 5),
+        ("DEVICE_OFFLINE", 503, 5),
+        ("NOT_FOUND", 404, 6),
+        ("APPROVAL_REQUIRED", 403, 7),
+        ("OUTCOME_UNKNOWN", 503, 8),
+        ("INVALID_ARGUMENT", 400, 2),
+        ("RATE_LIMITED", 429, 1),
+        ("IDENTITY_CHANGED", 409, 1),
+    ] {
+        let (out, _) = run(&["health"], status, json!({"ok":false,"request_id":"r-1","error":{"code":code,"message":"secret-server-path-and-token","retryable":false}}).to_string(), "");
+        assert_eq!(out.status.code(), Some(exit), "{code}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"]["code"],
+            code
+        );
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("secret-server"));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("secret-server"));
+    }
+}
+#[test]
+fn malformed_responses_redirects_and_lost_mutation_responses_are_not_replayed() {
+    for (status, body, headers) in [
+        (200, "<html>secret-token</html>".to_owned(), ""),
+        (
+            302,
+            success(json!({})),
+            "Location: http://127.0.0.1:1/leak\r\n",
+        ),
+        (0, String::new(), ""),
+        (200, success(json!({"unexpected":"secret-token"})), ""),
+    ] {
+        let (out, _) = run(&["lease", "release", "l-1"], status, body, headers);
+        assert_eq!(out.status.code(), Some(8));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("OUTCOME_UNKNOWN"));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("secret-token"));
+    }
+    let (out, _) = run(&["health"], 200, success(json!({})), "");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let (out, _) = run(
+        &["health"],
+        500,
+        success(
+            json!({"version":"0.1","uptime_ms":0,"backend":"mock","devices":0,"ready_adapters":0}),
+        ),
+        "",
+    );
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty());
+}
+#[test]
+fn local_validation_is_strict_and_secret_safe() {
+    for args in [
+        vec!["--endpoint", "https://127.0.0.1", "health"],
+        vec!["--endpoint", "http://example.org", "health"],
+        vec!["--endpoint", "http://user:secret@localhost", "health"],
+        vec!["--endpoint", "http://localhost/api/v1", "health"],
+        vec!["--endpoint", "http://localhost?x=secret", "health"],
+        vec!["--endpoint", "http://localhost#secret", "health"],
+        vec!["--timeout", "0", "health"],
+        vec!["--timeout", "601", "health"],
+        vec!["lease", "acquire", "x", "--ttl", "14"],
+        vec!["lease", "renew", "x", "--ttl", "601"],
+        vec!["devices", "get", "../secret"],
+        vec!["--token", "secret", "health"],
+    ] {
+        let out = cli().args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("secret"));
+    }
+    let out = cli()
+        .env("DUTKIT_TOKEN", TOKEN)
+        .arg("health")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let (_dir, path) = credential();
+    for content in [
+        "A".repeat(64),
+        "a".repeat(63),
+        "a".repeat(129),
+        format!("{TOKEN}\n\n"),
+    ] {
+        std::fs::write(&path, content).unwrap();
+        let out = cli()
+            .arg("--token-file")
+            .arg(&path)
+            .arg("health")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3));
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("private-token"));
+    }
+}
+#[test]
+fn credentials_permissions_symlinks_and_conflicting_sources_fail_closed() {
+    let (dir, path) = credential();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let out = cli()
+        .arg("--token-file")
+        .arg(&path)
+        .arg("health")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let out = cli()
+        .arg("--token-file")
+        .arg(link)
+        .arg("health")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+    let out = cli()
+        .env("DUTKIT_TOKEN_FILE", dir.path().join("other"))
+        .arg("--token-file")
+        .arg(path)
+        .arg("health")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}
+#[test]
+fn token_file_environment_is_supported_and_proxy_is_disabled() {
+    let (_dir, path) = credential();
+    let (endpoint, rx, join) = server(200, success(json!([])), "");
+    let out = cli()
+        .env("DUTKIT_TOKEN_FILE", path)
+        .env("http_proxy", "http://127.0.0.1:1")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("ALL_PROXY", "http://127.0.0.1:1")
+        .env("NO_PROXY", "")
+        .args([
+            "--endpoint",
+            &endpoint,
+            "devices",
+            "list",
+            "--output",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        rx.recv()
+            .unwrap()
+            .starts_with("GET /api/v1/devices HTTP/1.1")
+    );
+    let listener = join.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "client replayed request");
+}
+
+#[test]
+fn typed_envelopes_status_mismatches_and_credential_reflection_are_rejected() {
+    let health =
+        json!({"version":"0.1.0","uptime_ms":1,"backend":"mock","devices":0,"ready_adapters":0});
+    for (status, body) in [
+        (200,json!({"ok":true,"request_id":"r-1","data":health,"unknown":true}).to_string()),
+        (200,json!({"ok":false,"request_id":"r-1","error":{"code":"BUSY","message":"untrusted","retryable":false}}).to_string()),
+        (401,json!({"ok":false,"request_id":"r-1","error":{"code":"NOT_FOUND","message":"untrusted","retryable":false}}).to_string()),
+        (401,json!({"ok":false,"request_id":"r-1","error":{"code":"UNAUTHORIZED","message":"untrusted","retryable":true}}).to_string()),
+        (200,json!({"ok":true,"request_id":"r-1","data":{"version":TOKEN,"uptime_ms":0,"backend":"mock","devices":0,"ready_adapters":0}}).to_string()),
+        (200,"x".repeat(1_048_577)),
+        (200,"{\"ok\":true,\"ok\":true,\"request_id\":\"r-1\",\"data\":{}}".into()),
+    ] {
+        let (out, _) = run(&["health"],status,body,"");
+        assert_eq!(out.status.code(),Some(1));
+        assert!(out.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&out.stderr).contains(TOKEN));
+    }
+}
+
+#[test]
+fn timeout_and_interrupt_after_admission_report_unknown_without_replay() {
+    for interrupt in [false, true] {
+        let (_dir, path) = credential();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let child = cli()
+            .args([
+                "--endpoint",
+                &endpoint,
+                "--timeout",
+                "1",
+                "--output",
+                "json",
+                "--token-file",
+            ])
+            .arg(path)
+            .args(["lease", "release", "l-1"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut bytes = [0; 4096];
+        assert!(stream.read(&mut bytes).unwrap() > 0);
+        if interrupt {
+            let status = Command::new("kill")
+                .args(["-INT", &child.id().to_string()])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(8));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("OUTCOME_UNKNOWN"));
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "client replayed request");
+    }
+}

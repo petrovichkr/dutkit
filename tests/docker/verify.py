@@ -31,7 +31,8 @@ def allowed(name):
         return False
     return name in ROOT_FILES or (
         (path.parts[0] in TREES or path.parts[:2] == ("tests", "docker")
-         or (path.parts[:2] == ("tests", "transport_probe") and path.suffix == ".rs"))
+         or (path.parts[:2] == ("tests", "transport_probe") and path.suffix == ".rs")
+         or (path.parts[:2] == ("tests", "clients") and path.suffix == ".py"))
         and (path.suffix in SUFFIXES or name == "tests/docker/Dockerfile")
     )
 
@@ -54,6 +55,10 @@ def source_names(root, includes):
             if path.is_file() and allowed(name) and (path.suffix == ".md" or is_harness_script):
                 names.add(name)
     for path in root.joinpath("tests/transport_probe").rglob("*.rs"):
+        name = path.relative_to(root).as_posix()
+        if path.is_file() and allowed(name):
+            names.add(name)
+    for path in root.joinpath("tests/clients").rglob("*.py"):
         name = path.relative_to(root).as_posix()
         if path.is_file() and allowed(name):
             names.add(name)

@@ -4,16 +4,26 @@ use dutkit_protocol::ErrorCode;
 use serde_json::json;
 use std::{io::Read, path::PathBuf, process::ExitCode};
 
+mod network;
+
 const MAX_CONFIG_BYTES: u64 = 1_048_576;
 
 #[derive(Parser)]
 #[command(
     version,
-    about = "DutKit local configuration validation (network client not yet implemented)"
+    about = "DutKit authenticated loopback HTTP client and local configuration validation",
+    after_help = "Network commands require --token-file or DUTKIT_TOKEN_FILE (protected file pathname). UART, debug, operator and lifecycle commands are not implemented. No physical devices are opened by this client."
 )]
 struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = Output::Text)]
     output: Output,
+    #[arg(long, global = true, default_value = "http://127.0.0.1:8765")]
+    endpoint: String,
+    #[arg(long, global = true)]
+    token_file: Option<PathBuf>,
+    /// Total request deadline in seconds (1..=600). Requests are never replayed.
+    #[arg(long, global = true, default_value = "30", value_parser = clap::value_parser!(u64).range(1..=600))]
+    timeout: u64,
     #[command(subcommand)]
     command: Command,
 }
@@ -26,6 +36,20 @@ enum Output {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Query authenticated daemon health.
+    Health,
+    Devices {
+        #[command(subcommand)]
+        command: network::DevicesCommand,
+    },
+    Lease {
+        #[command(subcommand)]
+        command: network::LeaseCommand,
+    },
+    Jobs {
+        #[command(subcommand)]
+        command: network::JobsCommand,
+    },
     /// Validate local configuration without opening devices, SQLite or sockets.
     Config {
         #[command(subcommand)]
@@ -72,13 +96,34 @@ fn validate(path: &std::path::Path) -> Result<(usize, usize), &'static str> {
     Ok((catalog.devices().len(), catalog.groups().len()))
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error)
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            let _ = error.print();
+            return ExitCode::SUCCESS;
+        }
+        Err(_) => {
+            // Clap errors can echo arbitrary argv (including mistakenly supplied
+            // secrets). Keep diagnostics static rather than displaying them.
+            eprintln!("dutkit: invalid arguments; use --help");
+            return ExitCode::from(2);
+        }
+    };
     let Command::Config {
         command: ConfigCommand::Validate { file },
-    } = cli.command;
+    } = &cli.command
+    else {
+        return ExitCode::from(network::run(&cli).await);
+    };
     let request_id = format!("local-config-{}", std::process::id());
-    match validate(&file) {
+    match validate(file) {
         Ok((devices, groups)) => {
             match cli.output {
                 Output::Text => println!(

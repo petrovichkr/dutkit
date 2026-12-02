@@ -45,13 +45,18 @@ pub struct AuthTicket {
 struct Shared {
     entries: RwLock<Vec<Entry>>,
     poisoned: AtomicBool,
+    suspended: AtomicBool,
+    #[cfg(test)]
+    write_attempts: std::sync::atomic::AtomicUsize,
 }
 
+#[derive(Clone)]
 struct Entry {
     key: Arc<()>,
     principal: Id,
     role: Role,
     generation: u64,
+    file_identity: Option<(Id, [u8; 32])>,
 }
 
 impl Shared {
@@ -64,6 +69,8 @@ impl Shared {
     }
 
     fn write(&self) -> Result<RwLockWriteGuard<'_, Vec<Entry>>, AuthError> {
+        #[cfg(test)]
+        self.write_attempts.fetch_add(1, Ordering::Relaxed);
         self.check()?;
         let guard = self.entries.write().map_err(|_| AuthError::Unavailable)?;
         self.check()?;
@@ -74,6 +81,7 @@ impl Shared {
         self.check()?;
         let guard = self.entries.read().map_err(|_| AuthError::Unavailable)?;
         self.check()?;
+        self.check_active()?;
         Ok(guard)
     }
 
@@ -86,7 +94,16 @@ impl Shared {
             .try_read()
             .map_err(|_| AuthError::Unavailable)?;
         self.check()?;
+        self.check_active()?;
         Ok(guard)
+    }
+
+    fn check_active(&self) -> Result<(), AuthError> {
+        if self.suspended.load(Ordering::Acquire) {
+            Err(AuthError::Unavailable)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -112,6 +129,9 @@ impl CredentialAuthority {
         Self(Arc::new(Shared {
             entries: RwLock::new(Vec::new()),
             poisoned: AtomicBool::new(false),
+            suspended: AtomicBool::new(false),
+            #[cfg(test)]
+            write_attempts: std::sync::atomic::AtomicUsize::new(0),
         }))
     }
 
@@ -121,11 +141,14 @@ impl CredentialAuthority {
 
     pub fn issue(&self, principal: Id, role: Role) -> Result<Credential, AuthError> {
         let key = Arc::new(());
-        self.0.write()?.push(Entry {
+        let mut entries = self.0.write()?;
+        self.0.check_active()?;
+        entries.push(Entry {
             key: Arc::clone(&key),
             principal,
             role,
             generation: 1,
+            file_identity: None,
         });
         Ok(Credential {
             authority: Arc::clone(&self.0),
@@ -155,9 +178,114 @@ impl CredentialAuthority {
         entries[index].role = role;
         Ok(())
     }
+
+    /// Trusted file-provider control only. Clearing entries makes suspension
+    /// irreversible for existing handles, even after a later valid reload.
+    pub(crate) fn suspend(&self) {
+        match self.0.entries.write() {
+            Ok(mut entries) => {
+                entries.clear();
+                self.0.suspended.store(true, Ordering::Release);
+            }
+            Err(_) => self.0.poisoned.store(true, Ordering::Release),
+        }
+    }
+
+    /// An unchanged active snapshot needs only a shared read lock, so routine
+    /// reloads cannot queue a writer ahead of nonblocking request admission.
+    /// Changed snapshots replace state under one dispatch-excluding write lock.
+    pub(crate) fn reconcile_file(
+        &self,
+        records: &[(Id, Id, Role, [u8; 32])],
+    ) -> Result<(), AuthError> {
+        self.0.check()?;
+        {
+            // Read while suspended as well: suspension must take the write path
+            // to create fresh keys and reactivate even an empty valid snapshot.
+            let entries = self.0.entries.read().map_err(|_| AuthError::Unavailable)?;
+            self.0.check()?;
+            if !self.0.suspended.load(Ordering::Acquire)
+                && entries.len() == records.len()
+                && entries
+                    .iter()
+                    .zip(records)
+                    .all(|(entry, (id, principal, role, digest))| {
+                        entry.principal == *principal
+                            && entry.role == *role
+                            && entry
+                                .file_identity
+                                .as_ref()
+                                .is_some_and(|(old_id, old_digest)| {
+                                    old_id == id && old_digest == digest
+                                })
+                    })
+            {
+                return Ok(());
+            }
+        }
+        let mut entries = self.0.write()?;
+        let mut replacement = Vec::with_capacity(records.len());
+        for (id, principal, role, digest) in records {
+            let previous = entries.iter().find(|entry| {
+                entry
+                    .file_identity
+                    .as_ref()
+                    .is_some_and(|(old_id, old_digest)| old_id == id && old_digest == digest)
+                    && entry.principal == *principal
+            });
+            let entry = if let Some(previous) = previous {
+                let mut entry = previous.clone();
+                if entry.role != *role {
+                    entry.generation = entry
+                        .generation
+                        .checked_add(1)
+                        .ok_or(AuthError::Unavailable)?;
+                    entry.role = *role;
+                }
+                entry
+            } else {
+                Entry {
+                    key: Arc::new(()),
+                    principal: principal.clone(),
+                    role: *role,
+                    generation: 1,
+                    file_identity: Some((id.clone(), *digest)),
+                }
+            };
+            replacement.push(entry);
+        }
+        *entries = replacement;
+        self.0.suspended.store(false, Ordering::Release);
+        Ok(())
+    }
 }
 
 impl Authenticator {
+    /// Trusted identity projection for transport/session binding only. This is
+    /// not an authorization snapshot: dispatch still revalidates the ticket.
+    pub fn principal(&self, credential: &Credential) -> Result<Id, AuthError> {
+        check_authority(&self.0, credential)?;
+        let entries = self.0.try_read()?;
+        Ok(entries[find(&entries, credential)?].principal.clone())
+    }
+
+    pub(crate) fn resolve_digest(&self, digest: &[u8; 32]) -> Result<Credential, AuthError> {
+        let entries = self.0.try_read()?;
+        let entry = entries
+            .iter()
+            .find(|entry| {
+                entry
+                    .file_identity
+                    .as_ref()
+                    .is_some_and(|(_, stored)| stored == digest)
+            })
+            .ok_or(AuthError::Unauthorized)?;
+        Ok(Credential {
+            authority: Arc::clone(&self.0),
+            key: Arc::clone(&entry.key),
+        })
+    }
+
     /// Validate a local binding without creating a request or assigning an owner.
     pub fn validate(&self, credential: &Credential) -> Result<(), AuthError> {
         check_authority(&self.0, credential)?;
@@ -240,6 +368,53 @@ mod tests {
 
     fn id() -> Id {
         Id::try_from("private-principal".to_owned()).unwrap()
+    }
+
+    #[test]
+    fn unchanged_file_snapshot_never_requests_a_writer_and_shares_dispatch_read_lock() {
+        let authority = CredentialAuthority::new();
+        let records = [(id(), id(), Role::Tester, [1; 32])];
+        authority.reconcile_file(&records).unwrap();
+        let auth = authority.authenticator();
+        let credential = auth.resolve_digest(&[1; 32]).unwrap();
+        let ticket = auth.ticket(&credential, id()).unwrap();
+        let writes = authority.0.write_attempts.load(Ordering::Relaxed);
+
+        // Establish zero writer requests without holding a reader first. The
+        // old implementation fails here, rather than deadlocking the RED run.
+        authority.reconcile_file(&records).unwrap();
+        assert_eq!(authority.0.write_attempts.load(Ordering::Relaxed), writes);
+
+        let held_dispatch_reader = authority.0.read().unwrap();
+        for _ in 0..3 {
+            authority.reconcile_file(&records).unwrap();
+            auth.validate(&credential).unwrap();
+            auth.principal(&credential).unwrap();
+            auth.ticket(&credential, id()).unwrap();
+            assert_eq!(auth.dispatch(&ticket, |_| ()), Ok(()));
+        }
+        assert_eq!(authority.0.write_attempts.load(Ordering::Relaxed), writes);
+        drop(held_dispatch_reader);
+    }
+
+    #[test]
+    fn suspended_empty_snapshot_requires_write_reactivation_and_poison_stays_closed() {
+        let authority = CredentialAuthority::new();
+        authority.suspend();
+        let writes = authority.0.write_attempts.load(Ordering::Relaxed);
+        authority.reconcile_file(&[]).unwrap();
+        assert_eq!(
+            authority.0.write_attempts.load(Ordering::Relaxed),
+            writes + 1
+        );
+        let credential = authority.issue(id(), Role::Tester).unwrap();
+        authority.authenticator().validate(&credential).unwrap();
+        authority.0.poisoned.store(true, Ordering::Release);
+        assert_eq!(authority.reconcile_file(&[]), Err(AuthError::Unavailable));
+        assert_eq!(
+            authority.authenticator().validate(&credential),
+            Err(AuthError::Unavailable)
+        );
     }
 
     #[test]
@@ -330,5 +505,40 @@ mod tests {
             client.dispatch(&ticket, |_| ()),
             Err(AuthError::Unauthorized)
         );
+    }
+
+    #[test]
+    fn file_snapshot_is_atomic_and_generation_exhaustion_does_not_partially_apply() {
+        let authority = CredentialAuthority::new();
+        let first = (id(), id(), Role::Tester, [1; 32]);
+        let second = (
+            Id::try_from("second".to_owned()).unwrap(),
+            id(),
+            Role::Tester,
+            [2; 32],
+        );
+        authority
+            .reconcile_file(&[first.clone(), second.clone()])
+            .unwrap();
+        let auth = authority.authenticator();
+        let a = auth.resolve_digest(&[1; 32]).unwrap();
+        let b = auth.resolve_digest(&[2; 32]).unwrap();
+        let ticket = auth.ticket(&a, id()).unwrap();
+        authority.0.write().unwrap()[1].generation = u64::MAX;
+        let mut changed_first = first;
+        changed_first.2 = Role::Observer;
+        let mut changed_second = second;
+        changed_second.2 = Role::Observer;
+        assert_eq!(
+            authority.reconcile_file(&[changed_first, changed_second]),
+            Err(AuthError::Unavailable)
+        );
+        // Even the first entry's role/generation remains unchanged on failure.
+        assert_eq!(auth.dispatch(&ticket, |_| ()), Ok(()));
+        auth.validate(&b).unwrap();
+        authority.suspend();
+        assert_eq!(auth.dispatch(&ticket, |_| ()), Err(AuthError::Unavailable));
+        authority.reconcile_file(&[]).unwrap();
+        assert_eq!(auth.validate(&a), Err(AuthError::Unauthorized));
     }
 }

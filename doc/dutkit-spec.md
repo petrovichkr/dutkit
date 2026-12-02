@@ -431,6 +431,12 @@ MCP resources: `lab://devices`, `lab://capabilities`, `lab://jobs/{job_id}` (п�
 - Временные сбои не превращать в автоматические повторы операций с побочными эффектами.
 - Коды ошибок: `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `BUSY`, `LEASE_EXPIRED`, `DEVICE_OFFLINE`, `IDENTITY_CHANGED`, `TIMEOUT`, `RATE_LIMITED`, `APPROVAL_REQUIRED`, `INVALID_ARGUMENT`, `OUTCOME_UNKNOWN`.
 
+Уточнение владельца для PoC, см. [ADR 0006](adr/0006-poc-auth-policy-and-uart.md):
+UART collection только при действующей lease; история изолируется по lease,
+даже для следующей аренды того же principal. Renew сохраняет историю. Вытеснение
+bytes текущей lease возвращает bounded остаток, `truncated: true` и новый cursor;
+чужая lease/cursor не открывает прежнюю историю. Это не разрешение физического I/O.
+
 Пример ответа:
 
 ```json
@@ -471,6 +477,14 @@ storage-среза согласовано сохранение блокиров�
 - Не доверять полям owner/client_id, предоставленным в аргументах: выводить principal из аутентификации. Ограничить размер запросов, частоту и количество параллельных операций.
 - Аудит: UTC timestamp, request_id, principal, device_id, action, result, duration, approval reference; редактировать чувствительные поля, не сохранять полный UART payload в журнал действий. Настраиваемая ротация и срок хранения.
 - Служба systemd с минимальными правами и доступом лишь к разрешённым устройствам (udev/group или отдельный контролируемый helper). Не отключать системные механизмы защиты ради удобства. Проверить ограничения на реальном дистрибутиве.
+
+Для локального mock-only PoC владелец выбрал personal bearer credentials в
+защищённом файловом хранилище с явными выдачей/отзывом, без автоматического
+истечения. Основной клиент — OpenCode, Codex interoperability проверяется отдельно.
+Локальная operator policy — явный динамически обновляемый список Unix UID, без
+implicit root/daemon UID. Права проверяются на каждом запросе и повторно перед
+применением, в том числе для уже открытых соединений. Изменение policy доступно
+локальному администратору, не MCP. См. [ADR 0006](adr/0006-poc-auth-policy-and-uart.md).
 
 ## 10. Развёртывание
 

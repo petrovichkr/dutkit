@@ -1,0 +1,462 @@
+//! Bounded, noninteractive HTTP client. No DB, adapters, provisioning or replay.
+use crate::{Cli, Command, Output};
+use clap::{Subcommand, ValueEnum};
+use dutkit_core::protected_file::read_private_file;
+use dutkit_protocol::{
+    AcquireRequest, ApiResponse, DeviceKind, DeviceOutput, EmptyOutput, ErrorCode, HealthOutput,
+    Id, JobOutput, LeaseOutput, TtlSeconds,
+};
+use reqwest::{Method, StatusCode, Url};
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{net::IpAddr, time::Duration};
+
+const MAX_RESPONSE_BYTES: usize = 1_048_576;
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum Kind {
+    Uart,
+    DebugProbe,
+    Usb,
+}
+impl Kind {
+    fn protocol(self) -> DeviceKind {
+        match self {
+            Self::Uart => DeviceKind::Uart,
+            Self::DebugProbe => DeviceKind::DebugProbe,
+            Self::Usb => DeviceKind::Usb,
+        }
+    }
+}
+fn id(value: &str) -> Result<Id, &'static str> {
+    Id::try_from(value.to_owned()).map_err(|_| "invalid identifier")
+}
+fn ttl(value: &str) -> Result<TtlSeconds, &'static str> {
+    value
+        .parse::<u64>()
+        .ok()
+        .and_then(|v| TtlSeconds::try_from(v).ok())
+        .ok_or("TTL must be 15..=600 seconds")
+}
+#[derive(Subcommand)]
+pub enum DevicesCommand {
+    List {
+        #[arg(long, value_enum)]
+        kind: Option<Kind>,
+    },
+    Get {
+        #[arg(value_parser = id)]
+        device_id: Id,
+    },
+}
+#[derive(Subcommand)]
+pub enum LeaseCommand {
+    Acquire {
+        #[arg(value_parser = id)]
+        device_id: Id,
+        #[arg(long, default_value = "60", value_parser = ttl)]
+        ttl: TtlSeconds,
+    },
+    Renew {
+        #[arg(value_parser = id)]
+        lease_id: Id,
+        #[arg(long, default_value = "60", value_parser = ttl)]
+        ttl: TtlSeconds,
+    },
+    Release {
+        #[arg(value_parser = id)]
+        lease_id: Id,
+    },
+}
+#[derive(Subcommand)]
+pub enum JobsCommand {
+    Status {
+        #[arg(value_parser = id)]
+        job_id: Id,
+    },
+    Cancel {
+        #[arg(value_parser = id)]
+        job_id: Id,
+    },
+}
+
+struct Request {
+    method: Method,
+    path: String,
+    query: Option<DeviceKind>,
+    body: Option<Value>,
+    shape: Shape,
+}
+enum Shape {
+    Health,
+    Devices,
+    Device,
+    Lease,
+    Job,
+    Empty,
+}
+impl Request {
+    fn new(method: Method, path: String, shape: Shape) -> Self {
+        Self {
+            method,
+            path,
+            shape,
+            query: None,
+            body: None,
+        }
+    }
+    fn from_command(command: &Command) -> Self {
+        match command {
+            Command::Health => Self::new(Method::GET, "health".into(), Shape::Health),
+            Command::Devices {
+                command: DevicesCommand::List { kind },
+            } => {
+                let mut request = Self::new(Method::GET, "devices".into(), Shape::Devices);
+                request.query = kind.map(Kind::protocol);
+                request
+            }
+            Command::Devices {
+                command: DevicesCommand::Get { device_id },
+            } => Self::new(
+                Method::GET,
+                format!("devices/{}", device_id.as_str()),
+                Shape::Device,
+            ),
+            Command::Lease {
+                command: LeaseCommand::Acquire { device_id, ttl },
+            } => {
+                let mut request = Self::new(Method::POST, "leases".into(), Shape::Lease);
+                request.body = Some(json!(AcquireRequest {
+                    device_id: device_id.clone(),
+                    ttl_seconds: *ttl
+                }));
+                request
+            }
+            Command::Lease {
+                command: LeaseCommand::Renew { lease_id, ttl },
+            } => {
+                let mut request = Self::new(
+                    Method::POST,
+                    format!("leases/{}/renew", lease_id.as_str()),
+                    Shape::Lease,
+                );
+                request.body = Some(json!({"ttl_seconds":ttl}));
+                request
+            }
+            Command::Lease {
+                command: LeaseCommand::Release { lease_id },
+            } => Self::new(
+                Method::DELETE,
+                format!("leases/{}", lease_id.as_str()),
+                Shape::Empty,
+            ),
+            Command::Jobs {
+                command: JobsCommand::Status { job_id },
+            } => Self::new(Method::GET, format!("jobs/{}", job_id.as_str()), Shape::Job),
+            Command::Jobs {
+                command: JobsCommand::Cancel { job_id },
+            } => Self::new(
+                Method::POST,
+                format!("jobs/{}/cancel", job_id.as_str()),
+                Shape::Empty,
+            ),
+            Command::Config { .. } => unreachable!("local command handled before networking"),
+        }
+    }
+}
+
+fn endpoint(input: &str) -> Result<Url, ()> {
+    // URL parsing normalizes shorthand hosts and dot paths. Reject ambiguous
+    // raw authorities/paths before parsing so normalization cannot widen policy.
+    let authority = input.strip_prefix("http://").ok_or(())?;
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if authority.is_empty()
+        || authority.bytes().any(|b| {
+            b.is_ascii_whitespace() || matches!(b, b'/' | b'\\' | b'?' | b'#' | b'@' | b'%')
+        })
+    {
+        return Err(());
+    }
+    let url = Url::parse(input).map_err(|_| ())?;
+    if url.scheme() != "http"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+        || url.port_or_known_default() == Some(0)
+    {
+        return Err(());
+    }
+    let host = url.host_str().ok_or(())?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    if host != "localhost" && !host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+        return Err(());
+    }
+    // Require canonical literal spelling rather than URL's legacy numeric IPv4
+    // aliases (e.g. 127.1 / decimal integer hosts).
+    let raw_host = if authority.starts_with('[') {
+        authority.split_once(']').map(|(h, _)| &h[1..]).ok_or(())?
+    } else {
+        authority.split(':').next().ok_or(())?
+    };
+    if !raw_host.eq_ignore_ascii_case("localhost")
+        && !raw_host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    {
+        return Err(());
+    }
+    Ok(url)
+}
+
+fn credentials(cli: &Cli) -> Result<String, u8> {
+    let environment = std::env::var_os("DUTKIT_TOKEN_FILE").map(std::path::PathBuf::from);
+    if cli
+        .token_file
+        .as_ref()
+        .zip(environment.as_ref())
+        .is_some_and(|(a, b)| a != b)
+    {
+        return Err(2);
+    }
+    let path = cli.token_file.as_ref().or(environment.as_ref()).ok_or(3)?;
+    let bytes = read_private_file(path, 128).map_err(|_| 3)?;
+    let bytes = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    if bytes.len() != 64
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(b))
+    {
+        return Err(3);
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|_| 3)
+}
+
+pub async fn run(cli: &Cli) -> u8 {
+    let base = match endpoint(&cli.endpoint) {
+        Ok(url) => url,
+        Err(()) => return diagnostic(2, "invalid loopback endpoint"),
+    };
+    let token = match credentials(cli) {
+        Ok(token) => token,
+        Err(code) => {
+            return diagnostic(
+                code,
+                if code == 2 {
+                    "conflicting credential sources"
+                } else {
+                    "UNAUTHORIZED: protected credential unavailable or invalid"
+                },
+            );
+        }
+    };
+    let request = Request::from_command(&cli.command);
+    let mutation = request.method != Method::GET;
+    let client = match reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .timeout(Duration::from_secs(cli.timeout))
+        .build()
+    {
+        Ok(client) => client,
+        Err(_) => return diagnostic(1, "HTTP client unavailable"),
+    };
+    let mut url = match base.join(&format!("api/v1/{}", request.path)) {
+        Ok(url) => url,
+        Err(_) => return diagnostic(2, "invalid endpoint"),
+    };
+    if let Some(kind) = request.query {
+        url.query_pairs_mut().append_pair(
+            "kind",
+            match kind {
+                DeviceKind::Uart => "uart",
+                DeviceKind::DebugProbe => "debug_probe",
+                DeviceKind::Usb => "usb",
+            },
+        );
+    }
+    let mut builder = client
+        .request(request.method, url)
+        .bearer_auth(&token)
+        .header(reqwest::header::ACCEPT, "application/json");
+    if let Some(body) = request.body {
+        builder = builder.json(&body);
+    }
+    let result = tokio::select! {
+        result = exchange(builder, &request.shape) => result.and_then(|result| {
+            // Even a structurally valid hostile server must not reflect the
+            // credential into either output stream.
+            if result.0.to_string().contains(&token) { Err(ClientError::Invalid) } else { Ok(result) }
+        }),
+        _ = tokio::signal::ctrl_c() => Err(ClientError::Interrupted),
+    };
+    match result {
+        Ok((value, code)) => {
+            if matches!(cli.output, Output::Json) {
+                println!("{value}");
+            } else if code.is_none() {
+                println!("{}", value["data"]);
+            }
+            if let Some(code) = code {
+                diagnostic(exit_code(code), &format!("{}: {code}", json!(code)))
+            } else {
+                0
+            }
+        }
+        Err(error) => {
+            if mutation {
+                diagnostic(
+                    8,
+                    "OUTCOME_UNKNOWN: response unavailable or invalid; inspect state before any new operation; request not replayed",
+                )
+            } else {
+                match error {
+                    ClientError::Transport => diagnostic(
+                        5,
+                        "transport unavailable or timed out; request not replayed",
+                    ),
+                    ClientError::Interrupted => {
+                        diagnostic(5, "request interrupted; request not replayed")
+                    }
+                    ClientError::Invalid => diagnostic(1, "invalid server response"),
+                }
+            }
+        }
+    }
+}
+enum ClientError {
+    Transport,
+    Invalid,
+    Interrupted,
+}
+async fn exchange(
+    builder: reqwest::RequestBuilder,
+    shape: &Shape,
+) -> Result<(Value, Option<ErrorCode>), ClientError> {
+    let mut response = builder.send().await.map_err(|_| ClientError::Transport)?;
+    let status = response.status();
+    if response
+        .content_length()
+        .is_some_and(|n| n > MAX_RESPONSE_BYTES as u64)
+    {
+        return Err(ClientError::Invalid);
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|h| h.split(';').next());
+    if !content_type.is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json")) {
+        return Err(ClientError::Invalid);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| ClientError::Transport)? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err(ClientError::Invalid);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    match shape {
+        Shape::Health => parse::<HealthOutput>(&bytes, status),
+        Shape::Devices => parse::<Vec<DeviceOutput>>(&bytes, status),
+        Shape::Device => parse::<DeviceOutput>(&bytes, status),
+        Shape::Lease => parse::<LeaseOutput>(&bytes, status),
+        Shape::Job => parse::<JobOutput>(&bytes, status),
+        Shape::Empty => parse::<EmptyOutput>(&bytes, status),
+    }
+}
+fn parse<T: DeserializeOwned + Serialize>(
+    bytes: &[u8],
+    status: StatusCode,
+) -> Result<(Value, Option<ErrorCode>), ClientError> {
+    let mut response: ApiResponse<T> =
+        serde_json::from_slice(bytes).map_err(|_| ClientError::Invalid)?;
+    let code = response.error_code();
+    match &mut response {
+        ApiResponse::Success(_) if status != StatusCode::OK => return Err(ClientError::Invalid),
+        ApiResponse::Failure(failure) => {
+            if status.as_u16() != http_status(failure.error.code) {
+                return Err(ClientError::Invalid);
+            }
+            // Messages are untrusted free text, not a credential-safe projection.
+            failure.error.message = failure.error.code.to_string();
+            failure.error.retryable = false;
+        }
+        _ => {}
+    }
+    Ok((
+        serde_json::to_value(response).map_err(|_| ClientError::Invalid)?,
+        code,
+    ))
+}
+fn http_status(code: ErrorCode) -> u16 {
+    match code {
+        ErrorCode::Unauthorized => 401,
+        ErrorCode::Forbidden | ErrorCode::ApprovalRequired => 403,
+        ErrorCode::NotFound => 404,
+        ErrorCode::Busy | ErrorCode::LeaseExpired | ErrorCode::IdentityChanged => 409,
+        ErrorCode::InvalidArgument => 400,
+        ErrorCode::RateLimited => 429,
+        ErrorCode::Timeout => 504,
+        ErrorCode::DeviceOffline | ErrorCode::OutcomeUnknown => 503,
+    }
+}
+fn exit_code(code: ErrorCode) -> u8 {
+    match code {
+        ErrorCode::InvalidArgument => 2,
+        ErrorCode::Unauthorized | ErrorCode::Forbidden => 3,
+        ErrorCode::Busy | ErrorCode::LeaseExpired => 4,
+        ErrorCode::DeviceOffline | ErrorCode::Timeout => 5,
+        ErrorCode::NotFound => 6,
+        ErrorCode::ApprovalRequired => 7,
+        ErrorCode::OutcomeUnknown => 8,
+        ErrorCode::IdentityChanged | ErrorCode::RateLimited => 1,
+    }
+}
+fn diagnostic(code: u8, message: &str) -> u8 {
+    eprintln!("dutkit: {message}");
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::endpoint;
+
+    #[test]
+    fn endpoint_policy_accepts_only_explicit_loopback_bases() {
+        for value in [
+            "http://127.0.0.1:8765",
+            "http://127.0.0.2/",
+            "http://localhost:8765/",
+            "http://[::1]:8765",
+            "http://LOCALHOST",
+        ] {
+            assert!(endpoint(value).is_ok(), "{value}");
+        }
+        for value in [
+            "https://localhost",
+            "http://0.0.0.0",
+            "http://[::]",
+            "http://192.168.1.1",
+            "http://127.1",
+            "http://2130706433",
+            "http://0177.0.0.1",
+            "http://localhost.",
+            "http://@localhost",
+            "http://localhost:0",
+            "http://localhost?",
+            "http://localhost#",
+            "http://localhost/api/v1",
+            "http://localhost/../",
+            "http://localhost//",
+            "http://localhost\\",
+            "http://%6cocalhost",
+            "http://localhost\n",
+        ] {
+            assert!(endpoint(value).is_err(), "{value}");
+        }
+    }
+}

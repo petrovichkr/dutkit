@@ -10,16 +10,23 @@ publish.workspace = true
 dutkit-core.workspace = true
 dutkit-hardware.workspace = true
 dutkit-protocol.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "signal"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
+axum.workspace = true
+clap.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "time"] }
 rusqlite.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 rmcp = { workspace = true, features = ["server", "client", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
-axum.workspace = true
 reqwest.workspace = true
 
 [lints]

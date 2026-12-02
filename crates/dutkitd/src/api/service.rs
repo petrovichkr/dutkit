@@ -1,0 +1,230 @@
+use super::{Application, RequestAccess};
+use crate::worker::WorkerError;
+use dutkit_core::{
+    clock::Clock,
+    gateway::{Availability, DeviceView, LeaseGrant},
+    storage::{JobState, JournalError},
+};
+use dutkit_protocol::*;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::time::Duration;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EmptyInput {}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ListInput {
+    pub kind: Option<DeviceKind>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lease_projection_uses_the_actual_deadline_not_the_requested_ttl() {
+        let application = Application::new(dutkit_core::clock::MonotonicClock::default());
+        let grant = |deadline| LeaseGrant {
+            lease_id: Id::try_from("lease".to_owned()).unwrap(),
+            group_id: Id::try_from("board".to_owned()).unwrap(),
+            epoch: 1,
+            deadline,
+            members: vec![],
+        };
+        assert_eq!(application.lease(grant(Duration::ZERO)).expires_in_ms, 0);
+        // A late projection is not allowed to manufacture another full TTL.
+        let projected = application.lease(grant(
+            application.clock.elapsed() + Duration::from_millis(1234),
+        ));
+        assert!(projected.expires_in_ms <= 1234);
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeviceInput {
+    device_id: Id,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LeaseInput {
+    lease_id: Id,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenewInput {
+    lease_id: Id,
+    ttl_seconds: TtlSeconds,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobInput {
+    job_id: Id,
+}
+
+pub(super) fn parse<T: DeserializeOwned>(args: Value) -> Result<T, ErrorCode> {
+    serde_json::from_value(args).map_err(|_| ErrorCode::InvalidArgument)
+}
+fn value<T: Serialize>(data: T) -> Result<Value, ErrorCode> {
+    serde_json::to_value(data).map_err(|_| ErrorCode::OutcomeUnknown)
+}
+pub(super) fn milliseconds(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+pub(super) fn worker_error(error: WorkerError) -> ErrorCode {
+    match error {
+        WorkerError::Core(JournalError::Domain(code)) | WorkerError::ReadFailed { code, .. } => {
+            code
+        }
+        _ => ErrorCode::OutcomeUnknown,
+    }
+}
+fn device(view: DeviceView) -> DeviceOutput {
+    DeviceOutput {
+        device_id: view.device_id,
+        kind: view.kind,
+        capabilities: view.capabilities,
+        availability: match view.availability {
+            Availability::Offline => DeviceAvailability::Offline,
+            Availability::Ready => DeviceAvailability::Ready,
+            Availability::Faulted => DeviceAvailability::Faulted,
+        },
+        leased: view.leased,
+        executing: view.executing,
+        reconciliation_required: view.reconciliation_required,
+    }
+}
+impl Application {
+    fn lease(&self, grant: LeaseGrant) -> LeaseOutput {
+        LeaseOutput {
+            lease_id: grant.lease_id,
+            group_id: grant.group_id,
+            members: grant
+                .members
+                .into_iter()
+                .map(|member| member.device_id)
+                .collect(),
+            expires_in_ms: milliseconds(grant.deadline.saturating_sub(self.clock.elapsed())),
+        }
+    }
+    pub(super) async fn dispatch(
+        &self,
+        access: &RequestAccess,
+        name: &str,
+        args: Value,
+    ) -> ApiResponse<Value> {
+        match self.execute(access, name, args).await {
+            Ok(data) => ApiResponse::success(access.request_id.clone(), data),
+            Err(code) => ApiResponse::failure(access.request_id.clone(), code),
+        }
+    }
+    async fn execute(
+        &self,
+        access: &RequestAccess,
+        name: &str,
+        args: Value,
+    ) -> Result<Value, ErrorCode> {
+        let client = &access.client;
+        let request_id = access.request_id.clone();
+        match name {
+            "lab_health" => {
+                let _: EmptyInput = parse(args)?;
+                let devices = client
+                    .list_devices(request_id, None)
+                    .await
+                    .map_err(worker_error)?;
+                value(HealthOutput {
+                    version: env!("CARGO_PKG_VERSION").into(),
+                    uptime_ms: milliseconds(self.clock.elapsed()),
+                    backend: "mock".into(),
+                    devices: devices.len(),
+                    ready_adapters: devices
+                        .iter()
+                        .filter(|d| d.availability == Availability::Ready)
+                        .count(),
+                })
+            }
+            "lab_list_devices" => {
+                let input: ListInput = parse(args)?;
+                value(
+                    client
+                        .list_devices(request_id, input.kind)
+                        .await
+                        .map_err(worker_error)?
+                        .into_iter()
+                        .map(device)
+                        .collect::<Vec<_>>(),
+                )
+            }
+            "lab_get_device" => {
+                let input: DeviceInput = parse(args)?;
+                value(device(
+                    client
+                        .get_device(request_id, input.device_id)
+                        .await
+                        .map_err(worker_error)?,
+                ))
+            }
+            "lab_acquire" => {
+                let input: AcquireRequest = parse(args)?;
+                value(
+                    self.lease(
+                        client
+                            .acquire(request_id, input)
+                            .await
+                            .map_err(worker_error)?,
+                    ),
+                )
+            }
+            "lab_renew" => {
+                let input: RenewInput = parse(args)?;
+                value(
+                    self.lease(
+                        client
+                            .renew(request_id, input.lease_id, input.ttl_seconds)
+                            .await
+                            .map_err(worker_error)?,
+                    ),
+                )
+            }
+            "lab_release" => {
+                let input: LeaseInput = parse(args)?;
+                client
+                    .release(request_id, input.lease_id)
+                    .await
+                    .map_err(worker_error)?;
+                value(EmptyOutput {})
+            }
+            "job_status" => {
+                let input: JobInput = parse(args)?;
+                let job = client
+                    .job(request_id, input.job_id)
+                    .await
+                    .map_err(worker_error)?;
+                value(JobOutput {
+                    job_id: job.id,
+                    owner: job.owner_id,
+                    device_id: job.device_id,
+                    state: match job.state {
+                        JobState::Queued => JobStatus::Queued,
+                        JobState::Running => JobStatus::Running,
+                        JobState::Succeeded => JobStatus::Succeeded,
+                        JobState::Failed => JobStatus::Failed,
+                        JobState::Canceled => JobStatus::Canceled,
+                        JobState::OutcomeUnknown => JobStatus::OutcomeUnknown,
+                    },
+                })
+            }
+            "job_cancel" => {
+                let input: JobInput = parse(args)?;
+                client
+                    .cancel(request_id, input.job_id)
+                    .await
+                    .map_err(worker_error)?;
+                value(EmptyOutput {})
+            }
+            _ => Err(ErrorCode::NotFound),
+        }
+    }
+}

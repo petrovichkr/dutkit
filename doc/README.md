@@ -1,6 +1,6 @@
 # Documentation map
 
-DutKit has a stage-A foundation and partial B1 journal/group leases/mock worker.
+DutKit has A/B1 foundations and a verified mock-only B2 HTTP/MCP/CLI gateway slice.
 No complete implementation stage has been accepted yet.
 
 ## Sources and status
@@ -24,11 +24,13 @@ No complete implementation stage has been accepted yet.
 | [Inventory](worker-inventory.md) | Redacted group/lease/availability projection | Internal worker, read-only |
 | [Internal authentication](internal-authentication.md) / [mock recovery](mock-reconciliation.md) | Credential freshness and exact-plan local control | Implemented internals, no public provisioning/operator socket |
 | [ADR 0005](adr/0005-internal-auth-and-recovery-seams.md) | Internal auth/recovery seams | Proposed for product; implemented reversible baseline |
-| [CLI validation](cli-config-validation.md) | Local read-only config validation | Implemented; network CLI absent |
+| [CLI validation](cli-config-validation.md) | Local read-only config validation | Implemented; network commands documented below |
 | [MCP compatibility](mcp-compatibility-spike.md) | Official SDK/network probe | Test-only; external clients not accepted |
 | [Byte ring](byte-ring.md) | Bounded retention and virtual PTY | Mechanics only, not a UART collector |
 | [Storage ownership](storage-ownership.md) | Linux pre-SQLite startup arbitration | Sidecar plus retained EXCLUSIVE locking, private directory still required |
-| [Docker checks](docker-tests.md) | Isolation, provenance and failed source-build distinction | 163 runtime tests passed, not LAN/NAT acceptance |
+| [Docker checks](docker-tests.md) | Isolation and source provenance | Source-build gate passed, 216 Rust tests; not LAN/NAT acceptance |
+| [Product gateway](http-mcp-cli.md) / [client acceptance](client-acceptance.md) | Protected-file auth, shared HTTP/MCP/CLI | Real mock gateway and OpenCode/Codex verified; UART/operator/lifecycle incomplete |
+| [ADR 0006](adr/0006-poc-auth-policy-and-uart.md) | PoC auth/operator/UART decisions | Owner-accepted requirements; partially implemented |
 | [Open contracts](open-contracts.md) | Specific owner decisions still needed | Questions, not approved defaults |
 
 The Russian specification is currently the authoritative requirements document.
@@ -52,5 +54,5 @@ and verification of its implementation are separate events.
 
 Use only `doc/` for product documentation; `.agents/` contains agent workflows.
 The next implementation session starts with the
-[current handoff](../.agents/handoffs/0013-docker-and-current-state.md), then the
+[current handoff](../.agents/handoffs/0015-product-gateway.md), then the
 [implementation baseline](../.agents/handoffs/0006-mock-worker.md).

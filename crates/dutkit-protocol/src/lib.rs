@@ -2,6 +2,9 @@
 
 mod error;
 mod input;
+mod output;
+
+pub use output::*;
 
 pub use error::ErrorCode;
 pub use input::{AcquireRequest, Id, ReadLimit, ReadLogsRequest, TtlSeconds};

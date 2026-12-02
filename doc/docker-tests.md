@@ -3,8 +3,8 @@
 Это воспроизводимая среда проверки исходников, а не способ установки DutKit.
 Она запускает обычный gate: документацию, `cargo fmt --check`, Clippy для всего
 workspace/all-targets с `--locked -D warnings`, `cargo test --workspace --locked`.
-Продуктовые HTTP/MCP/сетевые CLI, LAN/NAT, SSH, lifecycle и физическое оборудование
-этим не принимаются; имеющиеся test-only loopback/CLI/PTY fixtures входят в тесты.
+Gate включает реальные mock HTTP/MCP/сетевые CLI tests и test-only fixtures.
+LAN/NAT, SSH, lifecycle и физическое оборудование этим не принимаются.
 
 ## Запуск
 
@@ -22,7 +22,8 @@ Rust-исходники в `crates/` (`*.rs`, `*.sql`, `Cargo.toml`) добав�
 Новые Markdown-документы в `doc/`/`.agents/` и Python scripts в `.agents/scripts/`
 также входят в snapshot, чтобы новые локальные ссылки и gate helpers не терялись.
 Разрешены также Rust-модули `tests/transport_probe/**/*.rs`, на которые ссылаются
-workspace integration tests; произвольные остальные test data не добавляются.
+workspace integration tests, и Python `tests/clients/**/*.py`; credential/config
+артефакты клиентов и произвольные остальные test data не добавляются.
 Это включает параллельно разрабатываемые модули/тесты, чтобы не смешивать изменённый
 tracked-модуль с отсутствующим новым submodule. Другие untracked-файлы нужно
 перечислить явно через `--include PATH`; к ним также применяется allowlist.
@@ -80,7 +81,25 @@ Docker — только development/test dependency. Даже успешный �
 работу на другой архитектуре, USB/udev, systemd, реальных платах или соответствие
 LAN-01/NAT-01–03/COLOC-01–03. Подробнее: [текущее состояние](mock-worker.md).
 
-## Протокол 2026-12-02
+## Успешный source-build gateway, 2026-12-02
+
+`python3 tests/docker/verify.py`: **PASS**, fmt, Clippy и 216 Rust tests, включая
+реальные CLI process ↔ gateway ↔ официальный MCP SDK (Initialize и Discover).
+Сборка исходников внутри pinned Rust 1.88.0/bookworm; gate offline, network none,
+UID 10001, без host mounts/devices/capabilities. Это не LAN/NAT или ARM-приёмка.
+
+- Snapshot SHA-256: `3c0602ec2b73b196ba4df49f8b4816b32e414027d98f6fea049f338a5f0a7ee7`.
+- Image: `dutkit-mock-verify:5acb7a4af56d4ac6abfda9da09fd73ed`.
+- Image ID: `sha256:cbcc4fb599d588bb55e013107e066a3fdee778c7498f6ac8c26155df281253ac`, Linux amd64.
+- Docker Engine 29.9.3; предыдущий source-build был прерван внешним лимитом
+  shell 120 s при fetch. Повтор с отключённым внешним timeout завершился успешно;
+  внутренние 600 s limits runner не менялись. Ни тесты, ни ограничения не ослаблены.
+- Образ сохранён для диагностики, контейнер `--rm`; чужие ресурсы не удалялись.
+- Snapshot предшествует этой документационной актуализации; это не hash коммита.
+
+Ниже — исторические протоколы, не текущее ограничение source-build.
+
+## Ранний протокол 2026-12-02
 
 - `docker version`: клиент и сервер **29.9.3**, API 1.56, Linux amd64; доступ есть.
 - `docker pull rust:1.88.0-bookworm`: первая попытка остановлена по timeout 120 s;

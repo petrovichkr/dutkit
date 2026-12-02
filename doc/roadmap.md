@@ -1,14 +1,14 @@
 # План разработки
 
 Состояние: реализован первый независимый срез A — workspace, строгая конфигурация,
-входные DTO/коды ошибок, role/capability policy, mock и часы. Рабочего сервиса нет;
+входные DTO/коды ошибок, role/capability policy, mock и часы. Теперь есть mock gateway;
 ни один этап целиком пока не принят. См. [срез A](stage-a.md).
 Продолжение A: явные группы конфигурации, immutable catalog и process-local
 наблюдения identity/availability/generation; это ещё не leases/registry/recovery B1.
 Начат B1: SQLite safety journal/jobs/audit, сохраняемые recovery-блокировки,
 group leases/TTL, snapshots и policy/lease checks, serialized mock worker/read.
-Продуктовые HTTP/MCP/CLI, реальное оборудование и authenticated operator socket
-впереди. Внутренние mock-control reconciliation и актуальность credentials
+Продуктовые HTTP/MCP/CLI реализованы в ограниченном mock-срезе B2; реальное
+оборудование и authenticated operator socket впереди. Mock-control reconciliation и актуальность credentials
 реализованы как независимые основы, не согласование provisioning.
 См. [срез B1](stage-b1.md), [leases](group-leases.md), [worker](mock-worker.md).
 Внутренняя [инвентаризация worker](worker-inventory.md) добавляет безопасную
@@ -18,7 +18,10 @@ group leases/TTL, snapshots и policy/lease checks, serialized mock worker/read.
 [ADR 0005](adr/0005-internal-auth-and-recovery-seams.md).
 Отдельно реализована локальная [CLI config validate](cli-config-validation.md).
 [HTTP/rmcp probe](mcp-compatibility-spike.md) проверен только как test target,
-не продуктовый API/daemon и не приёмка внешнего MCP-клиента.
+не продуктовый API/daemon. Его продолжение — [реальный gateway](http-mcp-cli.md):
+file-backed auth, OpenAPI, HTTP/MCP/CLI, legacy/discover и сквозной конфликт acquire.
+Проверены [OpenCode 2.2.7 и Codex 0.172.0](client-acceptance.md), полный native и
+Docker source-build gate: 216 Rust tests. Provisioning CLI/UART/operator ещё впереди.
 Механическая основа C — [bounded byte ring и виртуальная PTY](byte-ring.md);
 collector, публичные UART privacy/cursor semantics и реальная плата впереди.
 Финальная проверка выявила и устранила [гонку startup ownership](storage-ownership.md)
@@ -69,6 +72,9 @@ gateway, при NAT gateway и compute делают reverse forwarding свои�
 - [x] PoC = один gateway и несколько клиентов; федерация вне PoC.
 - [ ] Определить модель аутентификации, provisioning/revocation credentials,
   поддерживаемые MCP-клиенты и их версии. Выбрать `rmcp` после compatibility spike.
+  Основа PoC согласована в [ADR 0006](adr/0006-poc-auth-policy-and-uart.md): OpenCode,
+   Codex interoperability, файловые personal bearer до отзыва; gateway и клиенты
+   проверены, пользовательский provisioning ещё не завершён.
 - [x] Выбрать SQLite: rusqlite с bundled SQLite, см. [ADR 0003](adr/0003-sqlite-safety-journal.md).
 - [ ] Выбрать поддерживаемые Linux ОС. Для среза A зафиксирован Rust 1.88.0 /
   MSRV 1.88; см. [ADR 0002](adr/0002-stage-a-baseline.md).
@@ -79,6 +85,8 @@ gateway, при NAT gateway и compute делают reverse forwarding свои�
   **процедура ещё не реализована**, см. ADR 0003.
 - [ ] Уточнить UART read: сбор во время отсутствия lease, курсор после рестарта,
   очистка/доступ к логам предыдущего владельца, действие открытия порта на DTR/RTS.
+  Privacy по lease, сбор только с lease, renew retention и overwritten truncation
+  уже согласованы (ADR 0006); restart/реальный порт и test jobs ещё не приняты.
 - [ ] Уточнить rollback миграций БД и источник доверия релизов для upgrade.
 
 ## Порядок реализации

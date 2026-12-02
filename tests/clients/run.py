@@ -1,0 +1,390 @@
+#!/usr/bin/env python3
+"""Actual-client acceptance in an owned network/mount namespace. No Cargo build."""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+from pathlib import Path
+import re
+import selectors
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+from local_llm import LocalLLM, find_envelope, successful_envelope
+
+
+def write_private(path, value):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as stream:
+        os.chmod(path, 0o600)
+        stream.write(value)
+
+
+def isolated_env(root):
+    env = {"PATH": "/usr/local/bin:/usr/bin:/bin:/opt/openai-codex/bin", "LANG": "C.UTF-8",
+           "TERM": "dumb", "NO_COLOR": "1"}
+    for key, child in {"HOME": "home", "CODEX_HOME": "codex", "XDG_CONFIG_HOME": "config",
+                       "XDG_DATA_HOME": "data", "XDG_STATE_HOME": "state",
+                       "XDG_CACHE_HOME": "cache", "XDG_RUNTIME_DIR": "runtime"}.items():
+        directory = root / child
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        env[key] = str(directory)
+    return env
+
+
+def stop(process):
+    # Only the process group created by this runner; never service discovery/stop.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        process.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=3)
+
+
+def redact(text, token):
+    text = text.replace(token, "[REDACTED]") if token else text
+    text = text.replace("fixture-not-a-secret", "[REDACTED]")
+    return re.sub(r"(?i)Bearer\s+[^\s\"']+", "Bearer [REDACTED]", text)
+
+
+def command(args, cwd, env, root, label, timeout=60, token="", expected_code=0):
+    process = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               start_new_session=True)
+    try:
+        out, err = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        stop(process)
+        raise RuntimeError(f"{label}: bounded client timeout") from None
+    out = redact(out.decode(errors="replace"), token)
+    err = redact(err.decode(errors="replace"), token)
+    write_private(root / f"{label}.stdout", out)
+    write_private(root / f"{label}.stderr", err)
+    if process.returncode != expected_code:
+        raise RuntimeError(f"{label}: exit {process.returncode}, expected {expected_code}; inspect private redacted logs")
+    return out
+
+
+def ready(process, deadline):
+    """Wait for a pipe event, not files or another agent; no startup retries."""
+    data = b""
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stderr, selectors.EVENT_READ)
+        while time.monotonic() < deadline:
+            events = selector.select(max(0, deadline - time.monotonic()))
+            if not events:
+                break
+            chunk = os.read(process.stderr.fileno(), 4096)
+            if not chunk:
+                raise RuntimeError("daemon exited before ready")
+            data += chunk
+            if len(data) > 65536:
+                raise RuntimeError("daemon startup diagnostics exceeded bound")
+            while b"\n" in data:
+                line, data = data.split(b"\n", 1)
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("event") == "ready":
+                    address = event.get("address", "")
+                    if not re.fullmatch(r"127\.0\.0\.1:[1-9][0-9]{0,4}", address):
+                        raise RuntimeError("non-loopback or invalid daemon ready address")
+                    if int(address.split(":")[1]) > 65535:
+                        raise RuntimeError("invalid daemon port")
+                    return "http://" + address + "/mcp"
+    raise RuntimeError("daemon readiness timed out")
+
+
+def configure(client, root, endpoint, llm, tool="lab_health"):
+    if client == "opencode":
+        config = {"$schema": "https://opencode.ai/config.json", "snapshots": False,
+                  "model": "fixture/fixture", "warming": False,
+                  "policies": [{"action": "provider.use", "resource": "*", "effect": "deny"},
+                               {"action": "provider.use", "resource": "fixture", "effect": "allow"}],
+                  "permissions": [{"action": "*", "resource": "*", "effect": "deny"},
+                                  {"action": "dutkit_" + tool, "resource": "*", "effect": "allow"}],
+                  "providers": {"fixture": {"name": "Local deterministic test fixture",
+                      "package": "@opencode/ai/providers/openai-compatible",
+                      "env": ["DUTKIT_FIXTURE_KEY"],
+                      "settings": {"baseURL": llm, "apiKey": "fixture-not-a-secret"},
+                      "models": {"fixture": {"limit": {"context": 32000, "output": 1024},
+                                             "capabilities": {"tools": True}}}}}}
+        if endpoint:
+            config["mcp"] = {"servers": {"dutkit": {"type": "remote", "url": endpoint,
+                "oauth": False, "protocol": "legacy", "codemode": False,
+                "headers": {"Authorization": "Bearer {env:DUTKIT_ACCEPTANCE_TOKEN}"},
+                "timeout": {"startup": 10000, "catalog": 10000, "execution": 10000}}}}
+        # Use the runner's private XDG home, never the user's global home.
+        write_private(root / "config" / "opencode" / "opencode.json", json.dumps(config))
+    else:
+        config = f'''model = "fixture"
+model_provider = "fixture"
+approval_policy = "never"
+sandbox_mode = "read-only"
+web_search = "disabled"
+check_for_update_on_startup = false
+[analytics]
+enabled = false
+[feedback]
+enabled = false
+[features]
+shell_tool = false
+enable_request_compression = false
+[model_providers.fixture]
+name = "Local deterministic test fixture"
+base_url = {json.dumps(llm)}
+wire_api = "responses"
+env_key = "DUTKIT_FIXTURE_KEY"
+requires_openai_auth = false
+supports_websockets = false
+request_max_retries = 0
+stream_max_retries = 0
+'''
+        if endpoint:
+            config += f'''[mcp_servers.dutkit]
+url = {json.dumps(endpoint)}
+bearer_token_env_var = "DUTKIT_ACCEPTANCE_TOKEN"
+required = true
+enabled_tools = ["lab_health"]
+startup_timeout_sec = 10
+tool_timeout_sec = 10
+[mcp_servers.dutkit.tools.lab_health]
+approval_mode = "approve"
+'''
+        write_private(root / "codex" / "config.toml", config)
+
+
+def native_tool_envelope(output, client, tool):
+    for line in output.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if client == "opencode":
+            part = event.get("part", {})
+            state = part.get("state", {})
+            if (event.get("type") == "tool_use" and part.get("tool") == "dutkit_" + tool
+                    and state.get("status") == "completed"):
+                return find_envelope(state.get("output"))
+        else:
+            item = event.get("item", {})
+            if (event.get("type") == "item.completed" and item.get("type") == "mcp_tool_call"
+                    and item.get("server") == "dutkit" and item.get("tool") == tool
+                    and item.get("status") == "completed" and not item.get("error")):
+                return find_envelope(item.get("result"))
+    return None
+
+
+def run_client(client, workspace, endpoint, token, smoke, tool="lab_health", arguments=None):
+    root = workspace / client
+    env = isolated_env(root)
+    project = root / "project"
+    project.mkdir(mode=0o700)
+    env["DUTKIT_ACCEPTANCE_TOKEN"] = token
+    env["DUTKIT_FIXTURE_KEY"] = "fixture-not-a-secret"
+    with LocalLLM(smoke=smoke, tool=tool, arguments=arguments) as llm:
+        configure(client, root, endpoint, llm.url, tool=tool)
+        version = command([client, "--version"], project, env, root, "version", timeout=10).strip()
+        if client == "opencode":
+            args = [client, "run", "--standalone", "--format", "json", "--model", "fixture/fixture"]
+        else:
+            args = [client, "exec", "--skip-git-repo-check", "--ephemeral", "--json", "--color", "never"]
+        args += [f"Call the dutkit {tool} tool once with {json.dumps(arguments or {})}. Do not run shell commands."
+                 if endpoint else "Reply briefly. Do not use tools."]
+        try:
+            output = command(args, project, env, root, "invocation", token=token)
+        finally:
+            write_private(root / "fixture.json", redact(json.dumps({
+                "errors": llm.errors, "offered_tools": llm.offered_tools,
+                "tool_results": llm.results,
+                "local_inference_requests": llm.requests}), token))
+        if llm.errors:
+            raise RuntimeError(f"{client}: local inference fixture rejected the client request")
+        if smoke:
+            if not llm.requests or "fixture complete" not in output:
+                raise RuntimeError(f"{client}: local inference smoke was not observed")
+        elif not llm.catalog or not successful_envelope(llm.results):
+            raise RuntimeError(f"{client}: missing catalog or successful product envelope in actual tool output")
+        native = native_tool_envelope(output, client, tool)
+        if not smoke and (not native or native != find_envelope(llm.results)):
+            raise RuntimeError(f"{client}: native completed MCP tool event does not match the inference tool output")
+        write_private(root / "catalog.json", json.dumps({"source": "actual-client-model-request",
+                      "tools": llm.catalog, "successful_tool_envelope": successful_envelope(llm.results),
+                      "native_tool_completed": native is not None}))
+        return {"client": client, "version": version, "result": "PASS",
+                "scope": "inference-fixture-only" if smoke else "catalog-and-" + tool,
+                "model_visible_tools": llm.catalog, "local_inference_requests": llm.requests,
+                "tool_envelope": find_envelope(llm.results)}
+
+
+def cross_lease(workspace, endpoint, alice_token, bob_token):
+    root = workspace / "cross-lease"
+    acquired = run_client("opencode", root, endpoint, alice_token, False, tool="lab_acquire",
+                          arguments={"device_id": "bench-uart-01", "ttl_seconds": 60})
+    if acquired["tool_envelope"]["data"].get("group_id") != "bench-board-01":
+        raise RuntimeError("MCP acquire returned an unexpected physical resource group")
+    lease_id = acquired["tool_envelope"]["data"].get("lease_id")
+    if not isinstance(lease_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", lease_id):
+        raise RuntimeError("MCP acquire did not return a valid lease_id")
+    cli_root = root / "cli"
+    env = isolated_env(cli_root)
+    cli_version = command(["/acceptance/dutkit", "--version"], cli_root, env, cli_root,
+                          "version", timeout=10).strip()
+    base = ["/acceptance/dutkit", "--endpoint", endpoint.removesuffix("/mcp"),
+            "--output", "json", "--timeout", "10"]
+    bob = base + ["--token-file", "/acceptance/bob-token"]
+    alice = base + ["--token-file", "/acceptance/token"]
+    conflict = command(bob + ["lease", "acquire", "bench-probe-01", "--ttl", "60"],
+                       cli_root, env, cli_root, "bob-busy", timeout=15, token=bob_token, expected_code=4)
+    conflict = json.loads(conflict)
+    if conflict.get("ok") is not False or conflict.get("error", {}).get("code") != "BUSY":
+        raise RuntimeError("real CLI did not return BUSY for MCP-held physical resource group")
+    released = command(alice + ["lease", "release", lease_id], cli_root, env, cli_root,
+                       "alice-release", timeout=15, token=alice_token)
+    if not successful_envelope(released):
+        raise RuntimeError("real CLI did not confirm release of MCP-acquired lease")
+    acquired_bob = command(bob + ["lease", "acquire", "bench-probe-01", "--ttl", "60"],
+                           cli_root, env, cli_root, "bob-acquire", timeout=15, token=bob_token)
+    envelope = find_envelope(acquired_bob)
+    if not envelope:
+        raise RuntimeError("real CLI could not acquire after MCP lease release")
+    bob_lease = envelope["data"].get("lease_id")
+    if not isinstance(bob_lease, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", bob_lease):
+        raise RuntimeError("real CLI acquire returned invalid lease_id")
+    released = command(bob + ["lease", "release", bob_lease], cli_root, env, cli_root,
+                       "bob-release", timeout=15, token=bob_token)
+    if not successful_envelope(released):
+        raise RuntimeError("real CLI did not confirm final release")
+    report = {"result": "PASS", "scope": "opencode-MCP-acquire-to-real-CLI-BUSY",
+              "mcp_acquire": acquired, "cli_conflict": conflict,
+              "group": "bench-board-01", "different_principals": ["alice", "bob"],
+              "different_interfaces": ["bench-uart-01", "bench-probe-01"],
+              "cli_version": cli_version,
+              "cli_busy_exit": 4, "after_release_acquire": "PASS", "final_release": "PASS"}
+    write_private(root / "report.json", json.dumps(report, indent=2) + "\n")
+    return report
+
+
+def inside(args):
+    workspace = Path("/acceptance")
+    endpoint = None
+    token = ""
+    bob_token = ""
+    daemon = None
+    env = isolated_env(workspace / "daemon-env")
+    try:
+        if not args.probe_inference:
+            token = os.urandom(32).hex()
+            write_private(workspace / "token", token + "\n")
+            store = {"schema_version": 1, "credentials": [{"credential_id": "alice",
+                "principal": "alice", "role": "tester",
+                "sha256": hashlib.sha256(bytes.fromhex(token)).hexdigest()}]}
+            if args.cross_lease:
+                bob_token = os.urandom(32).hex()
+                write_private(workspace / "bob-token", bob_token + "\n")
+                store["credentials"].append({"credential_id": "bob", "principal": "bob", "role": "tester",
+                    "sha256": hashlib.sha256(bytes.fromhex(bob_token)).hexdigest()})
+            write_private(workspace / "credentials.json", json.dumps(store))
+            fixtures = {"schema_version": 1, "devices": [
+                {"device_id": name, "identity": "client-acceptance-" + name, "bytes": []}
+                for name in ("bench-uart-01", "bench-probe-01", "bench-usb-01")]}
+            write_private(workspace / "fixtures.json", json.dumps(fixtures))
+            write_private(workspace / "lab.yaml", Path("/repo/config/lab.example.yaml").read_text())
+            (workspace / "dutkit-runtime").mkdir(mode=0o700)
+            daemon = subprocess.Popen(["/acceptance/dutkitd", "serve", "--config", "/acceptance/lab.yaml",
+                "--credentials", "/acceptance/credentials.json", "--runtime-dir", "/acceptance/dutkit-runtime",
+                "--mock-fixtures", "/acceptance/fixtures.json", "--listen-port", "0"],
+                env=env, cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                start_new_session=True)
+            endpoint = ready(daemon, time.monotonic() + 15)
+        clients = ["opencode", "codex"] if args.client == "all" else [args.client]
+        results = [run_client(client, workspace, endpoint, token, args.probe_inference) for client in clients]
+        commit = subprocess.run(["git", "-C", "/repo", "rev-parse", "HEAD"], env=env,
+                                check=True, capture_output=True, text=True, timeout=5).stdout.strip()
+        binary_hashes = {name: hashlib.sha256((workspace / name).read_bytes()).hexdigest()
+                         for name in ("dutkitd", "dutkit") if (workspace / name).is_file()}
+        report = {"network": "private-loopback-only", "results": results,
+                  "host": {"system": platform.system(), "release": platform.release(),
+                           "architecture": platform.machine()},
+                  "source_commit": commit, "source_note": "working tree may contain uncommitted changes",
+                  "binary_sha256": binary_hashes, "opencode_mcp_profile": "legacy"}
+        if args.cross_lease:
+            report["cross_lease"] = cross_lease(workspace, endpoint, token, bob_token)
+        write_private(workspace / "report.json", json.dumps(report, indent=2) + "\n")
+        print(json.dumps(report))
+    finally:
+        if daemon:
+            stop(daemon)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dutkitd", type=Path, help="already built product binary (never compiles)")
+    parser.add_argument("--client", choices=["all", "opencode", "codex"], default="all")
+    parser.add_argument("--dutkit", type=Path, help="already built CLI binary, required with --cross-lease")
+    parser.add_argument("--cross-lease", action="store_true", help="after health, actual OpenCode acquire then real CLI BUSY")
+    parser.add_argument("--probe-inference", action="store_true", help="test local LLM wiring only, NOT MCP acceptance")
+    parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    os.umask(0o077)
+    if args.inside:
+        if os.environ.get("DUTKIT_CLIENT_NAMESPACE") != "1":
+            parser.error("internal mode requires owned launcher")
+        inside(args)
+        return
+    if args.cross_lease and (args.probe_inference or not args.dutkit or not args.dutkit.is_file()):
+        parser.error("--cross-lease needs --dutkit BUILT_BINARY and cannot use --probe-inference")
+    if not args.probe_inference and (not args.dutkitd or not args.dutkitd.is_file()):
+        parser.error("--dutkitd must name an already built product daemon")
+    if not shutil.which("bwrap"):
+        parser.error("bubblewrap is required; refusing unsandboxed fallback")
+    repo = Path(__file__).resolve().parents[2]
+    workspace = Path(tempfile.mkdtemp(prefix="dutkit-clients-", dir="/tmp/opencode"))
+    if args.dutkitd:
+        shutil.copyfile(args.dutkitd, workspace / "dutkitd")
+        (workspace / "dutkitd").chmod(0o700)
+    if args.cross_lease:
+        shutil.copyfile(args.dutkit, workspace / "dutkit")
+        (workspace / "dutkit").chmod(0o700)
+    cmd = ["bwrap", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+           "--die-with-parent", "--new-session", "--proc", "/proc", "--dev", "/dev",
+           "--tmpfs", "/tmp", "--dir", "/etc", "--dir", "/run", "--dir", "/home"]
+    for path in ("/usr", "/bin", "/lib", "/lib64", "/opt/openai-codex"):
+        if Path(path).exists():
+            cmd += ["--ro-bind", path, path]
+    cmd += ["--ro-bind", str(repo), "/repo", "--bind", str(workspace), "/acceptance",
+            "--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/acceptance",
+            "--setenv", "DUTKIT_CLIENT_NAMESPACE", "1", "--chdir", "/acceptance",
+            "/usr/bin/python3", "-B", "/repo/tests/clients/run.py", "--inside", "--client", args.client]
+    if args.probe_inference:
+        cmd += ["--probe-inference"]
+    if args.cross_lease:
+        cmd += ["--cross-lease"]
+    print(f"Private artifacts: {workspace}", file=sys.stderr)
+    # Outer bound includes daemon startup, two clients, catalog and shutdown.
+    process = subprocess.Popen(cmd, start_new_session=True)
+    try:
+        code = process.wait(timeout=300 if args.cross_lease else 210)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        stop(process)
+        raise RuntimeError("acceptance runner interrupted or timed out") from None
+    raise SystemExit(code)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (RuntimeError, OSError) as error:
+        print(f"client acceptance: {error}", file=sys.stderr)
+        raise SystemExit(1)

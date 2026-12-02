@@ -6,6 +6,7 @@ pub trait Clock {
     fn elapsed(&self) -> Duration;
 }
 
+#[derive(Clone)]
 pub struct MonotonicClock(Instant);
 
 impl Default for MonotonicClock {
