@@ -71,6 +71,9 @@ class ClientsTest(unittest.TestCase):
         self.assertNotIn(token, output)
         self.assertNotIn("fixture-not-a-secret", output)
         self.assertNotIn("Bearer ab", output)
+        safe = "Bearer {env:DUTKIT_MCP_BEARER}"
+        self.assertEqual(redact(safe, token), safe)
+        self.assertNotIn("DUTKIT_MCP_BEARER", redact(safe + "suffix", token))
 
     def test_legacy_config_and_local_inference(self):
         with tempfile.TemporaryDirectory() as directory:
