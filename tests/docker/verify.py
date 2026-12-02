@@ -29,8 +29,8 @@ def allowed(name):
     forbidden = {".git", "target", ".cargo", ".ssh", ".aws", ".azure", ".gnupg", ".kube", "__pycache__"}
     if any(part in forbidden or part == ".env" or part.startswith(".env.") for part in path.parts):
         return False
-    if path.parts[:2] == ("tests", "topology"):
-        return path.suffix == ".py" or name == "tests/topology/Dockerfile"
+    if path.parts[:2] in {("tests", "topology"), ("tests", "vm")}:
+        return path.suffix == ".py" or name in {"tests/topology/Dockerfile", "tests/vm/Dockerfile", "tests/vm/lab.toml"}
     return name in ROOT_FILES or (
         (path.parts[0] in TREES or path.parts[:2] == ("tests", "docker")
          or (path.parts[:2] == ("tests", "transport_probe") and path.suffix == ".rs")
@@ -70,10 +70,11 @@ def source_names(root, includes):
         name = path.relative_to(root).as_posix()
         if path.is_file() and allowed(name):
             names.add(name)
-    for path in root.joinpath("tests/topology").rglob("*"):
-        name = path.relative_to(root).as_posix()
-        if path.is_file() and allowed(name):
-            names.add(name)
+    for tree in ("tests/topology", "tests/vm"):
+        for path in root.joinpath(tree).rglob("*"):
+            name = path.relative_to(root).as_posix()
+            if path.is_file() and allowed(name):
+                names.add(name)
     own = [*root.joinpath("tests/docker").rglob("*"), root / "doc/docker-tests.md"]
     for path in own:
         name = path.relative_to(root).as_posix()
