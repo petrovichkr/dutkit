@@ -114,6 +114,26 @@ class GeneratedSafety(unittest.TestCase):
             generated.run.private(path, generated.fixtures()["lan"]["toml"])
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
 
+    def test_parser_invokes_syntax_and_user_specific_effective_policy(self):
+        effective = "".join(key + " " + value + "\n" for key, value in generated.ENGINEER_POLICY.items()).encode()
+        lab = SimpleNamespace(exec=unittest.mock.Mock(return_value=SimpleNamespace(stdout=effective)))
+        with tempfile.TemporaryDirectory() as temporary:
+            result = generated.accept_host(lab, Path(temporary), "lan-compute", {"files": []}, {})
+        self.assertEqual(result["status"], "pass")
+        calls = [call.args[1] for call in lab.exec.call_args_list]
+        self.assertIn(["/usr/sbin/sshd", "-f", "/fixture/lan-compute/sshd_config", "-t"], calls)
+        self.assertIn(["/usr/sbin/sshd", "-f", "/fixture/lan-compute/sshd_config", "-T", "-C",
+                       "user=engineer,host=fixture.example.test,addr=127.0.0.1"], calls)
+        # Include material is streamed explicitly, never a topology-defined path
+        # passed to docker cp or a host-mounted directory.
+        payload = json.loads(lab.exec.call_args_list[0].kwargs["data"])
+        self.assertEqual(set(payload), {"sshd_config"})
+
+    def test_colocated_plan_rejects_redundant_unit(self):
+        with tempfile.TemporaryDirectory() as temporary, self.assertRaises(RuntimeError):
+            generated.accept_host(None, Path(temporary), "colocated-all", {"files": [
+                {"path": "systemd/dutkit-redundant.service", "contents": "unit"}]}, {})
+
 
 if __name__ == "__main__":
     unittest.main()
