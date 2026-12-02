@@ -232,3 +232,27 @@ fn bounded_directory_count_depth_and_entries() {
     }
     assert!(plan_setup(root.path(), files(b"one"), "v1").is_err());
 }
+
+#[test]
+fn managed_roots_cannot_overlap_in_either_direction() {
+    let root = fixture();
+    // Managing the parent must not make its existing private child available
+    // as a separate independent managed root.
+    apply(&plan_setup(root.path(), files(b"one"), "v1").unwrap());
+    assert!(plan_setup(
+        &root.path().join("systemd"),
+        vec![DesiredFile::new("second", b"two".to_vec())],
+        "v1"
+    ).is_err());
+    assert!(!root.path().join("systemd/second").exists());
+}
+
+#[test]
+fn snapshot_byte_budget_reserves_journal_and_temporary_files_before_writes() {
+    let root = fixture();
+    for n in 0..8 {
+        fs::write(root.path().join("systemd").join(format!("large{n}")), vec![b'x'; 1_048_576]).unwrap();
+    }
+    assert!(plan_setup(root.path(), files(b"one"), "v1").is_err());
+    assert!(!root.path().join(".dutkit-pending.json").exists());
+}
