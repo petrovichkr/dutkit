@@ -97,6 +97,91 @@ fn run(args: &[&str], status: u16, body: String, headers: &str) -> (Output, Stri
     (output, request)
 }
 #[test]
+fn connect_requires_mcp_not_only_http_health_and_suppresses_mcp_diagnostics() {
+    let (_directory, token_file) = credential();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let thread = thread::spawn(move || {
+        let health = success(
+            json!({"version":"0.1.0","uptime_ms":1,"backend":"mock","devices":0,"ready_adapters":0}),
+        );
+        for (index, (status, body)) in [
+            (200, health),
+            (401, format!("untrusted diagnostic {TOKEN}")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 8192);
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8(request).unwrap();
+            assert!(request.starts_with(if index == 0 {
+                "GET /api/v1/health "
+            } else {
+                "POST /mcp "
+            }));
+            let body_size = request
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")
+                        .and_then(|n| n.parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            assert!(body_size < 8192);
+            let mut body_bytes = vec![0; body_size];
+            stream.read_exact(&mut body_bytes).unwrap();
+            if index == 1 {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&body_bytes).unwrap()["method"],
+                    "initialize"
+                );
+            }
+            let response = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+        listener
+    });
+    let output = cli()
+        .args([
+            "--output",
+            "json",
+            "--endpoint",
+            &endpoint,
+            "--timeout",
+            "2",
+            "--token-file",
+        ])
+        .arg(token_file)
+        .arg("connect")
+        .output()
+        .unwrap();
+    let listener = thread.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert!(
+        listener.accept().is_err(),
+        "diagnostic must not repeat failed MCP initialization"
+    );
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!error.contains(TOKEN));
+    assert!(!error.contains("untrusted diagnostic"));
+}
+
+#[test]
 fn status_timeout_bounds_the_whole_diagnostic_not_each_individual_read() {
     let (_directory, token_file) = credential();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

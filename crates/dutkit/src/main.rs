@@ -162,7 +162,7 @@ async fn main() -> ExitCode {
         Command::Setup(args) => {
             return ExitCode::from(lifecycle_cli::setup(args, output_json).await);
         }
-        Command::Doctor(args) => {
+        Command::Doctor(args) if !args.gateway => {
             return ExitCode::from(lifecycle_cli::doctor(args, output_json).await);
         }
         _ => {}

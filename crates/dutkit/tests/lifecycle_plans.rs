@@ -162,7 +162,8 @@ async fn exclusive_private_draft_then_review_only_setup_and_doctor() {
         lifecycle_cli::doctor(
             &DoctorArgs {
                 topology: path.clone(),
-                host: "compute".into()
+                host: "compute".into(),
+                gateway: false,
             },
             true
         )

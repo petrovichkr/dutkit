@@ -36,6 +36,10 @@ pub struct DoctorArgs {
     pub topology: PathBuf,
     #[arg(long)]
     pub host: String,
+    /// Also check the explicitly selected --endpoint using protected credentials.
+    /// Never infer a remote endpoint from topology or probe SSH/devices/services.
+    #[arg(long)]
+    pub gateway: bool,
 }
 
 /// Protected read and pure plan construction, also usable by embedding callers.

@@ -208,6 +208,9 @@ impl Request {
                 request.logs_query = Some((lease.clone(), cursor.clone(), *limit));
                 request
             }
+            Command::Doctor(args) if args.gateway => {
+                Self::new(Method::GET, "health".into(), Shape::Health)
+            }
             Command::Health | Command::Connect | Command::Status => {
                 Self::new(Method::GET, "health".into(), Shape::Health)
             }
@@ -363,6 +366,21 @@ pub async fn run(cli: &Cli) -> u8 {
             );
         }
     };
+    let doctor_plan = if let Command::Doctor(args) = &cli.command {
+        let topology = args.topology.clone();
+        let host = args.host.clone();
+        match tokio::task::spawn_blocking(move || crate::lifecycle_cli::load_plan(&topology, &host))
+            .await
+        {
+            Ok(Ok(plan)) => match serde_json::to_value(plan) {
+                Ok(plan) => Some(plan),
+                Err(_) => return diagnostic(1, "topology plan could not be represented"),
+            },
+            _ => return diagnostic(2, "topology unavailable, unsafe or invalid"),
+        }
+    } else {
+        None
+    };
     let request = Request::from_command(&cli.command);
     let mutation = request.method != Method::GET;
     let client = match reqwest::Client::builder()
@@ -413,6 +431,7 @@ pub async fn run(cli: &Cli) -> u8 {
             match cli.command {
                 Command::Connect => connection_check(&base, &client, &token, result.0).await,
                 Command::Status => gateway_status(&base, &client, &token, result.0).await,
+                Command::Doctor(_) => doctor_gateway(&base, &client, &token, result.0, doctor_plan.ok_or(ClientError::Invalid)?).await,
                 _ => Ok(result),
             }
         }) => result.map_err(|_| ClientError::Transport).and_then(|result| result).and_then(|result| {
@@ -455,6 +474,54 @@ pub async fn run(cli: &Cli) -> u8 {
             }
         }
     }
+}
+
+async fn doctor_gateway(
+    base: &Url,
+    client: &reqwest::Client,
+    token: &str,
+    health: Value,
+    plan: Value,
+) -> Result<(Value, Option<ErrorCode>), ClientError> {
+    let connected = connection_check(base, client, token, health.clone()).await?;
+    if connected.1.is_some() {
+        return Ok(connected);
+    }
+    let status = gateway_status(base, client, token, health).await?;
+    if status.1.is_some() {
+        return Ok(status);
+    }
+    let mut checks = serde_json::to_value(crate::lifecycle_cli::doctor_checks())
+        .map_err(|_| ClientError::Invalid)?;
+    let entries = checks.as_array_mut().ok_or(ClientError::Invalid)?;
+    entries.retain(|check| check["id"] != "api_hardware");
+    for (id, description) in [
+        (
+            "api_health",
+            "Authorized health responded at the explicit loopback endpoint",
+        ),
+        (
+            "mcp_catalog",
+            "Official MCP initialize and bounded tool catalog are compatible",
+        ),
+        (
+            "authorized_inventory",
+            "Authorized inventory returned; this is not physical validation",
+        ),
+    ] {
+        entries.push(json!({"id":id,"status":"pass","description":description,
+            "required_role":"observer","hint":"Read-only observation of the explicitly selected endpoint"}));
+    }
+    entries.push(json!({"id":"hardware","status":"skipped","description":"No physical devices or driver health were probed",
+        "required_role":"local_admin","hint":"Separate host/device/operation approval is required"}));
+    Ok((
+        json!({"ok":true,"request_id":status.0["request_id"],"data":{
+            "scope":"plan_and_gateway_diagnostics","operational_health_verified":false,
+            "plan":plan,"checks":checks,"gateway":status.0["data"],
+            "mcp":connected.0["data"],"profile_written":false
+        }}),
+        None,
+    ))
 }
 
 async fn gateway_status(
