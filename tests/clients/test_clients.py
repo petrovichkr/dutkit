@@ -15,6 +15,35 @@ from run import configure, isolated_env, native_tool_envelope, ready, redact, st
 
 
 class ClientsTest(unittest.TestCase):
+    def test_native_cli_profile_proposals_are_used_without_raw_bearers_or_global_changes(self):
+        import tomllib
+        endpoint = "http://127.0.0.1:12345/mcp"
+        proposals = {
+            "opencode": {"format": "json", "configuration": {"$schema": "https://opencode.ai/config.json",
+                "mcp": {"servers": {"dutkit": {"type": "remote", "url": endpoint,
+                    "oauth": False, "protocol": "legacy", "codemode": False,
+                    "headers": {"Authorization": "Bearer {env:DUTKIT_MCP_BEARER}"}}}}}},
+            "codex": {"format": "toml", "contents": f'[mcp_servers.dutkit]\nurl = "{endpoint}"\nbearer_token_env_var = "DUTKIT_MCP_BEARER"\n'},
+        }
+        for client, proposal in proposals.items():
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                isolated_env(root)
+                configure(client, root, endpoint, "http://127.0.0.1:12346/v1", profile=proposal)
+                if client == "opencode":
+                    actual = json.loads((root / "config/opencode/opencode.json").read_text())
+                    self.assertEqual(actual["mcp"], proposal["configuration"]["mcp"])
+                else:
+                    actual = tomllib.loads((root / "codex/config.toml").read_text())
+                    self.assertEqual(actual["mcp_servers"]["dutkit"]["bearer_token_env_var"], "DUTKIT_MCP_BEARER")
+                bad = dict(proposal)
+                if client == "codex":
+                    bad["contents"] = proposal["contents"].replace(endpoint, "https://evil.invalid/mcp")
+                else:
+                    bad["configuration"] = {**proposal["configuration"], "permissions": [{"effect": "allow"}]}
+                with self.assertRaises(ValueError):
+                    configure(client, root, endpoint, "http://127.0.0.1:12346/v1", profile=bad)
+
     def test_environment_is_allowlisted_and_private(self):
         with tempfile.TemporaryDirectory() as directory:
             env = isolated_env(Path(directory))
