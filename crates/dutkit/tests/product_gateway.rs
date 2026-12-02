@@ -41,11 +41,22 @@ async fn cli_connect_and_status_check_actual_gateway_without_leases_io_or_profil
     assert_eq!(connected["hardware_verified"], false);
     let profile = &connected["profile_plans"]["opencode"]["configuration"];
     assert_eq!(profile["$schema"], "https://opencode.ai/config.json");
-    assert_eq!(profile["mcp"]["servers"]["dutkit"]["url"], format!("{}/mcp", gateway.base));
-    assert_eq!(profile["mcp"]["servers"]["dutkit"]["headers"]["Authorization"], "Bearer {env:DUTKIT_MCP_BEARER}");
+    assert_eq!(
+        profile["mcp"]["servers"]["dutkit"]["url"],
+        format!("{}/mcp", gateway.base)
+    );
+    assert_eq!(
+        profile["mcp"]["servers"]["dutkit"]["headers"]["Authorization"],
+        "Bearer {env:DUTKIT_MCP_BEARER}"
+    );
     assert_eq!(profile["mcp"]["servers"]["dutkit"]["oauth"], false);
-    assert!(profile.get("permissions").is_none(), "profile proposal must not grant blanket tool permissions");
-    let codex = connected["profile_plans"]["codex"]["contents"].as_str().unwrap();
+    assert!(
+        profile.get("permissions").is_none(),
+        "profile proposal must not grant blanket tool permissions"
+    );
+    let codex = connected["profile_plans"]["codex"]["contents"]
+        .as_str()
+        .unwrap();
     assert!(codex.contains("[mcp_servers.dutkit]"));
     assert!(codex.contains("bearer_token_env_var = \"DUTKIT_MCP_BEARER\""));
     let topology = fixture._directory.path().join("topology.toml");

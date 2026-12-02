@@ -107,7 +107,32 @@ def ready(process, deadline):
     raise RuntimeError("daemon readiness timed out")
 
 
-def configure(client, root, endpoint, llm, tool="lab_health"):
+def native_profile(client, profile, endpoint):
+    import tomllib
+    if len(json.dumps(profile)) > 8192:
+        raise ValueError("native profile proposal exceeds bound")
+    if client == "opencode":
+        config = profile.get("configuration", {})
+        if (profile.get("format") != "json" or set(config) != {"$schema", "mcp"}
+                or config["$schema"] != "https://opencode.ai/config.json"):
+            raise ValueError("invalid native OpenCode proposal")
+        expected = {"servers": {"dutkit": {"type": "remote", "url": endpoint,
+            "oauth": False, "protocol": "legacy", "codemode": False,
+            "headers": {"Authorization": "Bearer {env:DUTKIT_MCP_BEARER}"}}}}
+        if config["mcp"] != expected:
+            raise ValueError("native OpenCode endpoint/auth profile differs")
+        return config["mcp"]
+    if profile.get("format") != "toml":
+        raise ValueError("invalid native Codex proposal")
+    config = tomllib.loads(profile.get("contents", ""))
+    if config != {"mcp_servers": {"dutkit": {"url": endpoint,
+            "bearer_token_env_var": "DUTKIT_MCP_BEARER"}}}:
+        raise ValueError("native Codex endpoint/auth profile differs")
+    return config["mcp_servers"]["dutkit"]
+
+
+def configure(client, root, endpoint, llm, tool="lab_health", profile=None):
+    proposed = native_profile(client, profile, endpoint) if profile is not None else None
     if client == "opencode":
         config = {"$schema": "https://opencode.ai/config.json", "snapshots": False,
                   "model": "fixture/fixture", "warming": False,
@@ -126,6 +151,8 @@ def configure(client, root, endpoint, llm, tool="lab_health"):
                 "oauth": False, "protocol": "legacy", "codemode": False,
                 "headers": {"Authorization": "Bearer {env:DUTKIT_ACCEPTANCE_TOKEN}"},
                 "timeout": {"startup": 10000, "catalog": 10000, "execution": 10000}}}}
+        if proposed is not None:
+            config["mcp"] = proposed
         # Use the runner's private XDG home, never the user's global home.
         write_private(root / "config" / "opencode" / "opencode.json", json.dumps(config))
     else:
@@ -153,9 +180,10 @@ request_max_retries = 0
 stream_max_retries = 0
 '''
         if endpoint:
+            bearer_variable = proposed["bearer_token_env_var"] if proposed is not None else "DUTKIT_ACCEPTANCE_TOKEN"
             config += f'''[mcp_servers.dutkit]
 url = {json.dumps(endpoint)}
-bearer_token_env_var = "DUTKIT_ACCEPTANCE_TOKEN"
+bearer_token_env_var = {json.dumps(bearer_variable)}
 required = true
 enabled_tools = [{json.dumps(tool)}]
 startup_timeout_sec = 10
@@ -187,15 +215,17 @@ def native_tool_envelope(output, client, tool):
     return None
 
 
-def run_client(client, workspace, endpoint, token, smoke, tool="lab_health", arguments=None):
+def run_client(client, workspace, endpoint, token, smoke, tool="lab_health", arguments=None, profile=None):
     root = workspace / client
     env = isolated_env(root)
     project = root / "project"
     project.mkdir(mode=0o700)
     env["DUTKIT_ACCEPTANCE_TOKEN"] = token
+    if profile is not None:
+        env["DUTKIT_MCP_BEARER"] = token
     env["DUTKIT_FIXTURE_KEY"] = "fixture-not-a-secret"
     with LocalLLM(smoke=smoke, tool=tool, arguments=arguments) as llm:
-        configure(client, root, endpoint, llm.url, tool=tool)
+        configure(client, root, endpoint, llm.url, tool=tool, profile=profile)
         version = command([client, "--version"], project, env, root, "version", timeout=10).strip()
         if client == "opencode":
             args = [client, "run", "--standalone", "--format", "json", "--model", "fixture/fixture"]
@@ -246,6 +276,11 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
             "--output", "json", "--timeout", "10"]
     bob = base + ["--token-file", "/acceptance/bob-token"]
     alice = base + ["--token-file", "/acceptance/token"]
+    connected = json.loads(command(alice + ["connect"], cli_root, env, cli_root,
+                                   "native-profile-plans", timeout=15, token=alice_token))
+    if connected.get("ok") is not True or connected["data"].get("profile_written") is not False:
+        raise RuntimeError("actual connect did not return read-only native profile proposals")
+    profiles = connected["data"]["profile_plans"]
     inventory = json.loads(command(alice + ["devices", "list"], cli_root, env, cli_root,
                                    "inventory", timeout=15, token=alice_token))
     expected_ids = sorted(item["device_id"] for item in inventory["data"])
@@ -263,15 +298,15 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
     exchange_jobs = []
     for client in ("opencode", "codex"):
         listed = run_client(client, root / (client + "-inventory"), endpoint, alice_token, False,
-                            tool="lab_list_devices")
+                            tool="lab_list_devices", profile=profiles[client])
         if sorted(item["device_id"] for item in listed["tool_envelope"]["data"]) != expected_ids:
             raise RuntimeError("actual MCP client inventory differs from the real CLI")
         debugged = run_client(client, root / (client + "-debug"), endpoint, alice_token, False,
-                              tool="debug_status", arguments={"device_id": "bench-probe-01"})
+                              tool="debug_status", arguments={"device_id": "bench-probe-01"}, profile=profiles[client])
         if debugged["tool_envelope"]["data"] != debug:
             raise RuntimeError("actual MCP client debug status differs from the real CLI")
         logs = run_client(client, root / (client + "-uart"), endpoint, alice_token, False,
-                          tool="uart_read_logs", arguments={"device_id": "bench-uart-01", "lease_id": lease_id})
+                          tool="uart_read_logs", arguments={"device_id": "bench-uart-01", "lease_id": lease_id}, profile=profiles[client])
         data = logs["tool_envelope"]["data"]
         if (data.get("untrusted") is not True or data.get("lease_id") != lease_id
                 or base64.b64decode(data.get("data_base64", ""), validate=True) != expected_bytes):
@@ -279,7 +314,7 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
         exchanged = run_client(client, root / (client + "-exchange"), endpoint, alice_token, False,
                                tool="uart_test_exchange", arguments={"device_id": "bench-uart-01",
                                    "lease_id": lease_id, "test_profile_id": "mock-loopback-v1",
-                                   "timeout_ms": 1000, "idempotency_key": "actual-client-one-shot"})
+                                   "timeout_ms": 1000, "idempotency_key": "actual-client-one-shot"}, profile=profiles[client])
         exchange_jobs.append(exchanged["tool_envelope"]["data"]["job_id"])
         client_operations.append({"client": client, "inventory": listed, "debug": debugged,
                                   "uart": logs, "exchange": exchanged})
@@ -325,6 +360,7 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
               "different_interfaces": ["bench-uart-01", "bench-probe-01"],
                "cli_version": cli_version,
                "client_operations": client_operations, "exchange_job": job["data"],
+               "native_profiles_from_actual_connect": True,
               "cli_busy_exit": 4, "after_release_acquire": "PASS", "final_release": "PASS"}
     write_private(root / "report.json", json.dumps(report, indent=2) + "\n")
     return report

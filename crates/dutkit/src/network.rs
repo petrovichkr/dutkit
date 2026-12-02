@@ -372,10 +372,7 @@ pub async fn run(cli: &Cli) -> u8 {
         match tokio::task::spawn_blocking(move || crate::lifecycle_cli::load_plan(&topology, &host))
             .await
         {
-            Ok(Ok(plan)) => match serde_json::to_value(plan) {
-                Ok(plan) => Some(plan),
-                Err(_) => return diagnostic(1, "topology plan could not be represented"),
-            },
+            Ok(Ok(plan)) => Some(plan),
             _ => return diagnostic(2, "topology unavailable, unsafe or invalid"),
         }
     } else {
@@ -428,10 +425,10 @@ pub async fn run(cli: &Cli) -> u8 {
         result = tokio::time::timeout(Duration::from_secs(cli.timeout), async {
             let result = exchange(builder, &request.shape).await?;
             if result.1.is_some() { return Ok(result); }
-            match cli.command {
+            match &cli.command {
                 Command::Connect => connection_check(&base, &client, &token, result.0).await,
                 Command::Status => gateway_status(&base, &client, &token, result.0).await,
-                Command::Doctor(_) => doctor_gateway(&base, &client, &token, result.0, doctor_plan.ok_or(ClientError::Invalid)?).await,
+                Command::Doctor(args) => doctor_gateway(&base, &client, &token, result.0, doctor_plan.ok_or(ClientError::Invalid)?, args.local).await,
                 _ => Ok(result),
             }
         }) => result.map_err(|_| ClientError::Transport).and_then(|result| result).and_then(|result| {
@@ -481,7 +478,8 @@ async fn doctor_gateway(
     client: &reqwest::Client,
     token: &str,
     health: Value,
-    plan: Value,
+    plan: dutkit_core::topology::ReviewablePlan,
+    local: bool,
 ) -> Result<(Value, Option<ErrorCode>), ClientError> {
     let connected = connection_check(base, client, token, health.clone()).await?;
     if connected.1.is_some() {
@@ -495,6 +493,12 @@ async fn doctor_gateway(
         .map_err(|_| ClientError::Invalid)?;
     let entries = checks.as_array_mut().ok_or(ClientError::Invalid)?;
     entries.retain(|check| check["id"] != "api_hardware");
+    if local {
+        entries.retain(|check| check["id"] != "target_os" && check["id"] != "packages_services");
+        for check in crate::lifecycle_cli::local_doctor::checks(&plan).await {
+            entries.push(serde_json::to_value(check).map_err(|_| ClientError::Invalid)?);
+        }
+    }
     for (id, description) in [
         (
             "api_health",
@@ -624,10 +628,31 @@ async fn connection_check(
     // Closing a diagnostic session never frees leases or performs tool calls.
     let _ = service.cancel().await;
     let count = checked?;
+    let mcp_url = base
+        .join("mcp")
+        .map_err(|_| ClientError::Invalid)?
+        .to_string();
+    // Native client proposals only, never a write/merge or a permission grant.
+    // The operator supplies a protected bearer to the launched client process;
+    // neither its value nor the credential file contents enter these templates.
+    let profile_plans = json!({
+        "opencode": {"format":"json","configuration":{
+            "$schema":"https://opencode.ai/config.json",
+            "mcp":{"servers":{"dutkit":{
+                "type":"remote","url":mcp_url,"oauth":false,"protocol":"legacy","codemode":false,
+                "headers":{"Authorization":"Bearer {env:DUTKIT_MCP_BEARER}"}
+            }}}
+        }},
+        "codex": {"format":"toml","contents":format!(
+            "[mcp_servers.dutkit]\nurl = {}\nbearer_token_env_var = \"DUTKIT_MCP_BEARER\"\n",
+            json!(mcp_url))},
+        "required_environment":"DUTKIT_MCP_BEARER","credentials_embedded":false,
+        "merge_required":true
+    });
     Ok((
         json!({"ok":true,"request_id":health["request_id"],"data":{
             "health":health["data"],"mcp_compatible":true,"tool_count":count,
-            "profile_written":false,"hardware_verified":false
+            "profile_written":false,"hardware_verified":false,"profile_plans":profile_plans
         }}),
         None,
     ))
