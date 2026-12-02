@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -20,6 +21,30 @@ from image_source import (GUEST_DIRECTORY, GUEST_URL, GUEST_MIRROR_URL,
 
 BASE = "debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
 SOURCE_FILES = ("Dockerfile", "harness.py", "guest.py", "image_source.py", "lab.toml")
+FIXTURE_PACKAGE_NAMES = ("gcc-14-base", "libc6", "libcap2", "libevent-core-2.1-7t64",
+                         "libgcc-s1", "libjemalloc2", "libstdc++6", "libsystemd0", "libtinfo6", "tmux")
+
+
+def fixture_package_files(root):
+    files = sorted(root.iterdir())
+    names = []
+    total = 0
+    if len(files) != len(FIXTURE_PACKAGE_NAMES):
+        raise ValueError("fixture package allowlist mismatch")
+    for path in files:
+        parts = path.name.split("_")
+        metadata = path.lstat()
+        if (len(parts) != 3 or parts[0] not in FIXTURE_PACKAGE_NAMES or parts[2] != "amd64.deb"
+                or re.fullmatch(r"[a-zA-Z0-9.+~:%-]{1,120}", parts[1]) is None
+                or not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1
+                or metadata.st_uid not in (0, os.getuid()) or metadata.st_mode & 0o022
+                or not 0 < metadata.st_size <= 16 * 1024 ** 2):
+            raise ValueError("unsafe or unexpected fixture package")
+        names.append(parts[0])
+        total += metadata.st_size
+    if len(set(names)) != len(FIXTURE_PACKAGE_NAMES) or total > 64 * 1024 ** 2:
+        raise ValueError("fixture package closure incomplete or over limit")
+    return files
 
 
 def validate_base(value):
@@ -32,7 +57,7 @@ def valid_name(name):
     return re.fullmatch(r"dutkit-vm-[0-9a-f]{32}", name) is not None
 
 
-def container_command(name, image):
+def container_command(name, image, require_os_setup=False):
     if not valid_name(name):
         raise ValueError("invalid task container name")
     return ["docker", "create", "--pull=never", "--name", name,
@@ -40,7 +65,8 @@ def container_command(name, image):
             "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--cgroupns=private", "--ipc=private",
             "--user=10001:10001", "--memory=3g", "--memory-swap=3g", "--cpus=2", "--pids-limit=256",
-            "--ulimit", "fsize=1073741824:1073741824", image,
+            "--ulimit", "fsize=1073741824:1073741824",
+            *(["--env=DUTKIT_VM_REQUIRE_OS_SETUP=1"] if require_os_setup else []), image,
             "python3", "-B", "/opt/vm/harness.py", "--inside"]
 
 
@@ -238,10 +264,28 @@ def inside():
         options[options.index("-p")] = "-P"
         run(["scp", *options, "/fixture/dutkit", "/fixture/dutkitd", "/opt/vm/guest.py",
              "/opt/vm/lab.toml", "root@127.0.0.1:/fixture/"], timeout=60)
+        packages = fixture_package_files(Path("/opt/vm/packages"))
+        index = [{"file": path.name, "size_bytes": path.stat().st_size,
+                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in packages]
+        Path("/fixture/package-index.json").write_text(json.dumps(index) + "\n")
+        report["fixture_package_inputs"] = index
+        run(ssh_command() + ["install -d -m 0700 /root/dutkit-vm-packages"])
+        run(["scp", *options, *map(str, packages), "root@127.0.0.1:/root/dutkit-vm-packages/"], timeout=60)
+        run(["scp", *options, "/fixture/package-index.json",
+             "root@127.0.0.1:/root/dutkit-vm-packages/index.json"], timeout=30)
+        run(ssh_command() + ["chmod 0600 /root/dutkit-vm-packages/index.json " +
+                             " ".join("/root/dutkit-vm-packages/" + path.name for path in packages)])
         result = run(ssh_command() + ["python3 -B /fixture/guest.py " + fixture_id], timeout=240)
         report["guest"] = json.loads(result.stdout)
         if not report["guest"].get("ok"):
             raise RuntimeError("guest product assertions failed")
+        if os.environ.get("DUTKIT_VM_REQUIRE_OS_SETUP") == "1" and not report["guest"].get("os_setup", {}).get("verified"):
+            raise RuntimeError("required product OS setup was not exercised")
+        if report["guest"].get("os_setup", {}).get("verified") is True:
+            report["scope"] = "Debian13-TCG-product-compute-LAN-setup"
+        installed = report["guest"].get("fixture_packages")
+        if installed is not None and installed["sha256"] != {item["file"]: item["sha256"] for item in index}:
+            raise RuntimeError("guest fixture package hashes differ from tools image")
         report["ok"] = True
         report["phase"] = "complete"
     except Exception as error:
@@ -296,6 +340,8 @@ def main():
     parser.add_argument("--dutkit", type=Path, required=True)
     parser.add_argument("--dutkitd", type=Path, required=True)
     parser.add_argument("--base-image", type=validate_base, required=True)
+    parser.add_argument("--require-os-setup", action="store_true",
+                        help="fail rather than accept manual fallback when the new product profile is absent")
     args = parser.parse_args()
     os.umask(0o077)
     temporary_parent = "/tmp/opencode" if Path("/tmp/opencode").is_dir() else None
@@ -305,7 +351,8 @@ def main():
     report = {"ok": False, "phase": "freeze-inputs", "private_artifacts": str(owned),
               "guest_url": GUEST_URL, "guest_sha512": GUEST_SHA512, "base_image": args.base_image,
               "allowed_guest_mirror_url": GUEST_MIRROR_URL,
-              "not_verified": ["product-installer", "generated-unit-execution", "release-trust",
+              "require_os_setup": args.require_os_setup,
+              "not_verified": ["full-os-installer", "compute-os-setup", "generated-unit-execution", "release-trust",
                                "physical-hardware", "udev-device-behavior", "ARM", "full-stage-E"]}
     created = False
     try:
@@ -336,7 +383,7 @@ def main():
         if built.returncode:
             raise RuntimeError("tools image build failed; see private build.log")
         report["tools_image"] = json.loads(run(["docker", "image", "inspect", image]).stdout)[0]["Id"]
-        command = container_command(name, report["tools_image"])
+        command = container_command(name, report["tools_image"], require_os_setup=args.require_os_setup)
         report["create_command"] = command
         run(command)
         created = True
@@ -363,6 +410,8 @@ def main():
         if report["vm"]["guest"].get("generated_transport", {}).get("byte_exact_generated_files") is True:
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("distributed-generated-unit-deployment")
+        if report["vm"]["guest"].get("os_setup", {}).get("verified") is True:
+            report["not_verified"].remove("compute-os-setup")
         report["ok"] = True
         report["phase"] = "complete"
     except Exception as error:

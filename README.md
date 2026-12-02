@@ -26,7 +26,10 @@ base64 bytes, and fixed opt-in mock exchanges return durable idempotent jobs.
 The default startup byte source is one-shot. An explicitly enabled fixed timed
 mock source also collects lease-private ticks on the worker thread, with fresh
 file-backed authentication on every append. Neither source opens a physical UART.
-Topology commands are review-only. Managed-file lifecycle can apply changes only
+The default topology plan is offline. Explicit `setup --apply` can manage one
+compute-only LAN SSH unit on Debian 13 after root terminal approval; it was
+verified only in a disposable VM and does not provision its prerequisites.
+Managed-file lifecycle can apply changes only
 inside an explicit private root after exact interactive approval; it does not install
 or start host services. Signed release distribution and verified hardware support are unavailable.
 Main configuration uses **TOML only**: [example](config/lab.example.toml).
@@ -98,8 +101,9 @@ See the [documentation map](doc/README.md) for their status and authority.
   and [generated template acceptance](doc/generated-template-acceptance.md).
 - [Local doctor](doc/local-doctor.md) — opt-in, bounded OS/package/version/unit
   observations; never installation, service start/reload or hardware discovery.
-- [Debian VM acceptance](doc/vm-acceptance.md) — actual isolated TCG/systemd mock
-  lifecycle; manual test installation is not a product OS installer.
+- [Compute OS setup](doc/os-setup.md), [Debian VM acceptance](doc/vm-acceptance.md)
+  — product apply for one generated SSH transport unit, plus separate mock
+  gateway fixture lifecycle evidence.
 - [Roadmap](doc/roadmap.md) — implementation stages and acceptance criteria.
 - [Contributing](CONTRIBUTING.md).
 

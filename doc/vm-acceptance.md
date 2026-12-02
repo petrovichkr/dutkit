@@ -1,22 +1,36 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
-## Последний подтверждённый PASS: generated SSH unit и mock lifecycle
+## Product compute OS setup: PASS
 
-2026-12-02, `/tmp/opencode/dutkit-vm-pwur3yxu/report.json`: host/VM/guest `ok=true`,
+Отчёт `/tmp/opencode/dutkit-vm-ur494nm4/report.json`: `--require-os-setup`,
+phase `complete`, readiness **35.95 с**, cleanup **PASS**. SHA-256 binaries:
+`dutkit` `3ca70da314b990a5561f18a4ee53410d28136725ab72e84383344a4ab429b8cf`,
+`dutkitd` `2bb6eddd8827ee51f6f58cf404c749d394a6a60f80dd6b6e66abb374208036f4`.
+Проверены read-only preview, отказ без TTY и при неверном подтверждении,
+отказ занять byte-identical чужой unit, установка без запуска и автозагрузки,
+явный запуск с forwarded MCP, неизменность PID при повторе и сохранение
+ручной остановки. Gateway PID, sshd-конфиги, accounts, packages, ключи и
+проверенная metadata файлов runtime не изменились во время product apply.
+Пакеты установил тестовый fixture до проверки. Это один compute-only LAN unit
+в same-guest топологии; общий installer и физическое оборудование вне проверки.
+
+## Предыдущий PASS: generated SSH unit, logs и mock lifecycle
+
+2026-12-02, `/tmp/opencode/dutkit-vm-6ctu7r11/report.json`: host/VM/guest `ok=true`,
 phase `complete`, container exit `0`, `OOMKilled=false`, cleanup **PASS**.
-Readiness — **25.84 секунды**, deadline остался 180 секунд. Гость: Debian 13,
+Readiness — **27.21 секунды**, deadline остался 180 секунд. Гость: Debian 13,
 Linux `6.12.118+deb13-cloud-amd64 x86_64`, PID 1 — systemd,
 `systemd 257 (257.13-1~deb13u1)`.
 
 - Tools image:
-  `sha256:5032b4d79714aedbac7f02dfb9e5fc853e179e116d6ec6c2ad946e99d54fbe59`.
+  `sha256:21cb5129d00a5e747545500d542797425b16af041273ec40f64d99ec7fd58c70`.
 - Frozen host и реально запущенные guest binaries имеют одинаковые SHA-256:
-  `dutkit` — `1d433fa60a64fbebb8e02a92c449f50891768dde5f2e486674b2033d73bcaa12`;
-  `dutkitd` — `9b1e299ec39b9771b767ee75c7ff6b03898bc10c0375f90a40fe05ed3fe851f4`.
+  `dutkit` — `bea29309fd98c8db0d5837f0f7704f2b257ea88e29c321cb2ef50e9759b13711`;
+  `dutkitd` — `7f16cf740db0688528d1b5abe32501bbad1869a41bd9b9cea8b3cc0ce651f69b`.
 - Harness SHA-256:
   `035da9f82e4caa1530c7b51d36d4fc34524c24dbd30b426b2634d5b14687fbce`;
   guest script:
-  `2197b3ebd4bc909f88bd4d4db3a4968ee31206b97a7afc59556bfc253cea9b47`.
+  `663d1c975d319010cca58f5fc078629da9abdfefd2eead2f57272478501a2bf3`.
   Все пять source hashes сохранены в report; более поздние изменения этим PASS
   автоматически не покрываются.
 - Actual PASS: manual fixture unit, daemon UID 10001, loopback-only listener;
@@ -32,14 +46,59 @@ Linux `6.12.118+deb13-cloud-amd64 x86_64`, PID 1 — systemd,
   connect/MCP/status, machine exec denial на стадии channel open (exit 255, без
   stdout), local doctor active `pass` / stopped `warn`, отсутствие autostart и
   восстановление только после явного manual start. Unit/policy bytes не изменялись.
+- Actual product `logs --component transport`: root увидел 8 metadata entries только
+  выбранного unit; события classified или message_suppressed, без raw MESSAGE.
+  Непривилегированный dutkit получил пустой разрешённый OS view без изменения групп;
+  history_complete false. Шесть invalid-input cases, ignored gateway globals и
+  неизменность sources/stopped services/listeners проверены.
 - Фактический inspect подтвердил isolation. QEMU stopped; owned container
-  `dutkit-vm-ad4a255130da4d64a3b9ba86496ed5c6` удалён после exact name/label check.
-  Host services/firewall/SSH/devices не изменялись. На этом snapshot — 36 offline
+  `dutkit-vm-f7bcd3c04de94589851790db26951057` удалён после exact name/label check.
+  Host services/firewall/SSH/devices не изменялись. На этом snapshot — 41 offline
   guards PASS и отдельный полный native repository/fmt/Clippy/locked-test gate PASS.
 
 Это **не продуктовый installer и не полная stage-E/MVP приёмка**. Manual gateway
 fixture и generated SSH unit устанавливает сам harness только в одноразовом госте.
 Distributed generated-unit deployment этим same-guest сценарием не доказывается.
+
+## Как проверяется product compute OS setup
+
+Владелец отдельно разрешил узкий `setup --apply [--start]`: только compute-only LAN,
+один generated SSH unit, root + exact TTY-digest, fixed systemd/private state roots.
+См. [handoff 0018](../.agents/handoffs/0018-paused-for-opencode-update.md).
+Product apply проверяется отдельным запуском `--require-os-setup`.
+
+Подготовлены `setup --plan --local`, no-TTY и declined approval, foreign-identical
+unit rejection, install без start/enable, explicit start с forwarded MCP, repeated
+apply no-op и сохранение manual stop. Новый selected compute имеет только роль
+compute; logical workstation отдельный, его неиспользуемые SSH paths не пробуются.
+Offline CLI plan такой topology уже даёт прежние generated unit bytes.
+
+PTY driver даёт настоящие stdin/stderr TTY, читает digest только из displayed JSON
+plan после exact approval prompt, не из предыдущего preview и не через argv.
+Timeout 20 секунд, stdout/stderr по 64 KiB; на ошибке child process group завершается,
+mutation не повторяется. Текущий исходник executor подтверждает этот prompt,
+exit 2/no-TTY, 7/decline, 4/conflict и nested `data.os_setup`. Review metadata проверяется отдельно: only
+install_unit/daemon_reload/start, без enable/stop/restart/packages или health claim.
+
+Продукту не приписывается установка prerequisite packages. Tools image скачивает
+tmux с полной dependency closure через empty dpkg status, только на container
+build-time. Package-only preflight:
+`/tmp/opencode/dutkit-vm-packages-2ybw9xf4/packages.json`,
+image `sha256:d8821760a9166051150b535ea3e31e07fda43ec585c0bac984dc9093bdd868ab`.
+Это подготовка 10 публичных Debian packages (5415444 bytes), **не VM/product PASS**;
+owned metadata containers удалены. Strict package allowlist также проверен внутри
+того же isolated image. Разрешены только reviewed package prefixes, regular single-link
+amd64 debs, по 16 MiB/64 MiB total; остальные файлы не передаются.
+
+Guarded run передаёт packages в root-private каталог с hash index; fixture
+устанавливает только отсутствующие dependencies без сети, до product setup. Уже установленные
+base packages не обновляются ради теста. Проверки продукта отдельно требуют
+неизменности packages/accounts/sshd/key metadata/runtime file metadata; SQLite и
+private key contents для этих проверок не открываются. Бинарник без новых flags
+остаётся в явно отмеченном manual mode. Новый test-only `--require-os-setup` запрещает
+выдать такой fallback за product acceptance. **53 offline guards PASS**;
+полный native gate: **498 выполнений Rust-тестов** и Clippy/fmt PASS,
+`/tmp/opencode/dutkit-os-setup-native-gate.log`.
 
 ## Дополнительный срез: generated systemd SSH transport
 
@@ -98,6 +157,9 @@ python3 -B tests/vm/harness.py \
   --dutkitd target/release/dutkitd \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
+
+Для будущей приёмки fresh OS-setup binary к команде добавляют
+`--require-os-setup`. Старый release с этим требованием не считается PASS.
 
 Offline guards не запускают Docker/downloads/VM. Сборка tools image ограничена
 900 секундами, выполнение контейнера — 900, SSH/cloud-init readiness — 180,

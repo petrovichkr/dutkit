@@ -1,5 +1,11 @@
 # Изолированная приёмка LAN, NAT и совмещения ролей
 
+После обновления OpenCode повторно прошли **7 из 7** Docker transport-сценариев:
+LAN-01, NAT-01–03 и COLOC-01–03. Запуск включал OpenCode 2.4.3 и Codex 0.172.0,
+CLI `bea29309…` и daemon `7f16cf74…`. Отчёт:
+`/tmp/opencode/dutkit-topology-p59wnwow/report.json`. Этот прогон предшествует
+реализации product `setup --apply`.
+
 ## Актуальный rerun с diagnostics/native-profile release
 
 **7 PASS** (LAN-01, NAT-01–03, COLOC-01–03), включая actual CLI `connect`/`status`,

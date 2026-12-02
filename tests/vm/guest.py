@@ -11,6 +11,8 @@ import time
 
 UNIT = "dutkit-fixture.service"
 TRANSPORT_UNIT = "dutkit-vmlan-compute-transport.service"
+FIXTURE_PACKAGE_NAMES = ("gcc-14-base", "libc6", "libcap2", "libevent-core-2.1-7t64",
+                         "libgcc-s1", "libjemalloc2", "libstdc++6", "libsystemd0", "libtinfo6", "tmux")
 FIXTURE = Path("/fixture")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8", "NO_COLOR": "1"}
 
@@ -90,10 +92,10 @@ def ready():
     raise RuntimeError("daemon readiness deadline exceeded")
 
 
-def transport_topology():
+def transport_topology(compute_only=False):
     # Logical hosts are distinct, but both addresses deliberately refer to THIS
     # guest. This proves generated service execution, not distributed LAN/NAT.
-    return '''schema_version = 1
+    topology = '''schema_version = 1
 [[hosts]]
 id = "gateway"
 roles = ["gateway"]
@@ -125,6 +127,27 @@ mcp_port = 18765
 agent_port = 28765
 machine_access = "compute-transport"
 '''
+    if not compute_only:
+        return topology
+    extra = '''[[hosts]]
+id = "workstation"
+roles = ["workstation"]
+ssh_address = "127.0.0.1"
+ssh_port = 22
+user = "fixture_engineer"
+uid = 10003
+[[ssh_access]]
+id = "engineer-compute"
+initiator = "workstation"
+target = "compute"
+user = "fixture_engineer"
+key_file = "/home/fixture_engineer/.ssh/interactive"
+known_hosts_file = "/home/fixture_engineer/.ssh/known_hosts"
+'''
+    return (topology.replace('roles = ["compute", "workstation"]', 'roles = ["compute"]')
+            .replace('workstation = "compute"', 'workstation = "workstation"')
+            .replace("[[routes]]\n", extra + "[[routes]]\n")
+            + 'engineer_access = "engineer-compute"\n')
 
 
 def manual_gateway_unit():
@@ -200,8 +223,9 @@ def wait_forwarded(report):
 
 def generated_transport(report):
     report["phase"] = "generated-systemd-transport"
+    product_setup = os_setup_supported(call(["/fixture/dutkit", "setup", "--help"]).stdout.decode())
     topology = FIXTURE / "transport.toml"
-    topology.write_text(transport_topology())
+    topology.write_text(transport_topology(compute_only=product_setup))
     topology.chmod(0o600)
     call(["chown", "10001:10001", str(topology)])
     compute = cli("setup", "--plan", "--topology", str(topology), "--host", "compute")["data"]
@@ -216,7 +240,7 @@ def generated_transport(report):
     call(["groupadd", "--gid", "10002", "fixture_forward"])
     call(["useradd", "--uid", "10002", "--gid", "10002", "--create-home",
           "--password", "*", "--shell", "/usr/sbin/nologin", "fixture_forward"])
-    call(["install", "-d", "-m", "0700", "-o", "10001", "-g", "10001", "/home/dutkit/.ssh"])
+    call(["install", "-d", "-m", "0700", "-o", "10001", "-g", "10001", "/home/dutkit", "/home/dutkit/.ssh"])
     call(["install", "-d", "-m", "0700", "-o", "10002", "-g", "10002", "/home/fixture_forward/.ssh"])
     call(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-guest-transport",
           "-f", "/home/dutkit/.ssh/vm_transport"], user=True)
@@ -235,16 +259,25 @@ def generated_transport(report):
     assert not policy_path.exists() and not unit_path.exists()
     policy_path.write_bytes(policy_bytes)
     policy_path.chmod(0o644)
-    unit_path.write_bytes(unit_bytes)
-    unit_path.chmod(0o644)
-    assert unit_path.read_bytes() == unit_bytes and policy_path.read_bytes() == policy_bytes
+    if not product_setup:
+        unit_path.write_bytes(unit_bytes)
+        unit_path.chmod(0o644)
+        report["os_setup"] = {"verified": False, "reason": "unsupported-frozen-release",
+                              "manual_transport_fixture": True}
+        assert unit_path.read_bytes() == unit_bytes
+    assert policy_path.read_bytes() == policy_bytes
     try:
+        if product_setup:
+            install_fixture_packages(report)
         report["phase"] = "generated-transport-policy-validation"
         call(["/usr/sbin/sshd", "-t", "-f", "/etc/ssh/sshd_config"])
         call(["systemctl", "reload", "ssh.service"])
         call(["systemctl", "daemon-reload"])
         report["phase"] = "generated-transport-start-and-forwarded-MCP"
-        call(["systemctl", "start", TRANSPORT_UNIT])
+        if product_setup:
+            product_os_setup(report, topology, unit_bytes, unit_path)
+        else:
+            call(["systemctl", "start", TRANSPORT_UNIT])
         wait_forwarded(report)
         transport_pid = call(["systemctl", "show", "-p", "MainPID", "--value", TRANSPORT_UNIT]).stdout.decode().strip()
         assert Path("/proc/" + transport_pid + "/status").read_text().split("Uid:\t")[1].split()[0] == "10001"
@@ -283,13 +316,14 @@ def generated_transport(report):
         assert forwarded_cli("connect")["mcp_compatible"] is True
         assert unit_path.read_bytes() == unit_bytes and policy_path.read_bytes() == policy_bytes
         report["generated_transport"] = {
-            "scope": "same-guest-loopback-logical-LAN-manual-install",
+            "scope": ("same-guest-loopback-product-compute-apply" if product_setup
+                      else "same-guest-loopback-logical-LAN-manual-install"),
             "unit_sha256": hashlib.sha256(unit_bytes).hexdigest(),
             "sshd_policy_sha256": hashlib.sha256(policy_bytes).hexdigest(),
             "byte_exact_generated_files": True, "local_service_active": "pass",
             "local_service_stopped": "warn", "forwarded_connect_status": True,
             "ssh_client_uid": 10001, "machine_exec_denied": True, "manual_restart_recovered": True,
-            "product_installer_verified": False}
+            "product_compute_apply_verified": product_setup, "full_os_installer_verified": False}
         report["checks"].append("actual-byte-exact-generated-systemd-SSH-transport-start-stop-restart")
     except Exception:
         state = call(["systemctl", "show", "-p", "ActiveState", "-p", "SubState", "-p", "Result",
@@ -307,6 +341,442 @@ def generated_transport(report):
         raise
     finally:
         stop_generated_transport()
+
+
+def component_logs_arguments(topology, component="transport", limit=20, extra=()):
+    return ["/fixture/dutkit", "--output", "json", "logs", "--component", component,
+            "--topology", str(topology), "--host", "compute", "--limit", str(limit), *extra]
+
+
+def validate_component_logs(data):
+    flags = {"local_machine_only": True, "remote_host_verified": False,
+             "installed_ownership_verified": False, "os_journal_permissions_used": True,
+             "raw_messages_included": False, "services_changed": False, "untrusted": True,
+             "no_transport_units": False, "visible_entries_only": True, "history_complete": False}
+    assert isinstance(data, dict)
+    assert set(data) == set(flags) | {"scope", "component", "units", "limit", "entries", "diagnostics_suppressed"}
+    assert data["scope"] == "local_transport_journal_metadata" and data["component"] == "transport"
+    assert all(data[name] is value for name, value in flags.items())
+    assert data["units"] == [TRANSPORT_UNIT] and type(data["limit"]) is int and data["limit"] == 20
+    assert type(data["diagnostics_suppressed"]) is bool
+    assert isinstance(data["entries"], list) and len(data["entries"]) <= 20
+    events = {"unit_starting", "unit_started", "unit_stopping", "unit_stopped", "unit_failed", "message_suppressed"}
+    for entry in data["entries"]:
+        assert isinstance(entry, dict) and set(entry) == {"unit", "realtime_us", "priority", "event"}
+        assert entry["unit"] == TRANSPORT_UNIT and entry["event"] in events
+        assert type(entry["realtime_us"]) is int and 0 < entry["realtime_us"] <= 2 ** 64 - 1
+        assert entry["priority"] is None or (type(entry["priority"]) is int and 0 <= entry["priority"] <= 7)
+    return {"entry_count": len(data["entries"]), "events": sorted({entry["event"] for entry in data["entries"]}),
+            "units": data["units"], "visible_entries_only": True, "history_complete": False,
+            "raw_messages_included": False, "services_changed": False,
+            "diagnostics_suppressed": data["diagnostics_suppressed"]}
+
+
+def query_component_logs(topology, user=False):
+    result = call(component_logs_arguments(topology), user=user)
+    envelope = json.loads(result.stdout)
+    assert set(envelope) == {"ok", "data"} and envelope["ok"] is True
+    validate_component_logs(envelope["data"])
+    return envelope["data"]
+
+
+def component_logs_state():
+    states = tuple(call(["systemctl", "show", "-p", "ActiveState", "-p", "SubState", "-p", "MainPID", unit]).stdout
+                   for unit in (UNIT, TRANSPORT_UNIT))
+    assert all(b"ActiveState=inactive\n" in state and b"MainPID=0\n" in state for state in states)
+    listeners = tuple(call(["ss", "-H", "-ltn", "sport", "=", ":" + port]).stdout for port in ("18765", "28765"))
+    assert listeners == (b"", b"")
+    return states, listeners
+
+
+def component_logs_fingerprints(paths):
+    # Compare source bytes/ownership/mode/mtime, never export paths or digests.
+    result = []
+    for path in paths:
+        metadata = path.stat()
+        result.append((hashlib.sha256(path.read_bytes()).digest(), metadata.st_uid, metadata.st_gid,
+                       metadata.st_mode, metadata.st_mtime_ns))
+    return result
+
+
+def component_logs_acceptance(report, help_text):
+    report["phase"] = "product-component-logs"
+    if not command_supported(help_text, "logs"):
+        report["component_logs"] = {"verified": False, "reason": "unsupported-frozen-release"}
+        raise RuntimeError("component logs requires a new frozen release")
+    # Private copies belong to the invoking UID; selected logical host ownership
+    # is not substituted for current-machine journal permissions.
+    source = FIXTURE / "transport.toml"
+    private = Path("/root/dutkit-vm-logs")
+    private.mkdir(mode=0o700)
+    root_topology = private / "transport.toml"
+    root_topology.write_bytes(source.read_bytes())
+    root_topology.chmod(0o600)
+    user_topology = Path("/home/dutkit/transport-logs.toml")
+    assert not user_topology.exists()
+    user_topology.write_bytes(source.read_bytes())
+    user_topology.chmod(0o600)
+    call(["chown", "10001:10001", str(user_topology)])
+    paths = (source, root_topology, user_topology, Path("/etc/systemd/system") / TRANSPORT_UNIT,
+             Path("/etc/ssh/sshd_config.d/50-dutkit-vmlan.conf"))
+    fingerprints = component_logs_fingerprints(paths)
+    state = component_logs_state()
+    groups = call(["id", "-Gn", "dutkit"]).stdout
+    assert not {b"adm", b"systemd-journal"}.intersection(groups.split())
+    root = validate_component_logs(query_component_logs(root_topology))
+    assert root["entry_count"] > 0 and set(root["events"]) & {
+        "unit_starting", "unit_started", "unit_stopping", "unit_stopped"}
+    # Local logs must not try to read these unrelated gateway credentials or
+    # contact the deliberately absent endpoint, even when global flags exist.
+    missing_token = private / "missing.token"
+    assert not missing_token.exists()
+    ignored = call(["/fixture/dutkit", "--endpoint", "http://127.0.0.1:1",
+                    "--token-file", str(missing_token), *component_logs_arguments(root_topology)[1:]])
+    ignored_data = json.loads(ignored.stdout)
+    assert ignored_data["ok"] is True
+    validate_component_logs(ignored_data["data"])
+    negative = [component_logs_arguments(root_topology, component="gateway"),
+                component_logs_arguments(root_topology, component="hardware"),
+                component_logs_arguments(root_topology, extra=("--unit", "arbitrary.service")),
+                component_logs_arguments(root_topology, extra=("--follow",)),
+                component_logs_arguments(root_topology, limit=0),
+                component_logs_arguments(root_topology, limit=201)]
+    for args in negative:
+        call(args, expected=2)
+    unprivileged = call(component_logs_arguments(user_topology), expected=None, user=True)
+    if unprivileged.returncode == 0:
+        envelope = json.loads(unprivileged.stdout)
+        assert set(envelope) == {"ok", "data"} and envelope["ok"] is True
+        user_view = validate_component_logs(envelope["data"])
+        user_view["result"] = "visible-metadata" if user_view["entry_count"] else "empty-os-view"
+    else:
+        assert unprivileged.returncode == 2
+        assert json.loads(unprivileged.stdout) == {"ok": False, "error": {
+            "code": "INVALID_ARGUMENT", "message": "local component journal unavailable, unsafe, unsupported or invalid",
+            "retryable": False}}
+        user_view = {"result": "static-unavailable", "history_complete": False}
+    assert call(["id", "-Gn", "dutkit"]).stdout == groups
+    assert component_logs_state() == state
+    assert component_logs_fingerprints(paths) == fingerprints
+    report["component_logs"] = {"verified": True, "root": root, "unprivileged": user_view,
+                                "invalid_inputs_rejected": len(negative), "global_gateway_flags_ignored": True,
+                                "source_files_unchanged": True, "services_and_listeners_unchanged": True,
+                                "os_groups_unchanged": True, "raw_messages_exported": False}
+    report["checks"].append("actual-product-transport-logs-metadata-stopped-no-autostart")
+
+
+def displayed_setup_digest(terminal):
+    import re
+    prompt = b"Type the exact 64-character plan_digest to approve, or anything else to reject:"
+    if prompt not in terminal:
+        return None
+    digests = []
+    for line in terminal.splitlines():
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(value, dict):
+            continue
+        plan = value.get("data", value)
+        if isinstance(plan, dict) and "plan_digest" in plan:
+            digest = plan["plan_digest"]
+            if not isinstance(digest, str) or re.fullmatch("[0-9a-f]{64}", digest) is None:
+                raise ValueError("invalid displayed setup digest")
+            digests.append(digest)
+    if len(digests) != 1:
+        raise ValueError("missing or ambiguous displayed setup digest")
+    return digests[0]
+
+
+def setup_pty(args, approve, timeout=20):
+    import errno
+    import pty
+    import selectors
+    import signal
+    import termios
+    from types import SimpleNamespace
+    master, slave = pty.openpty()
+    process = None
+    selector = selectors.DefaultSelector()
+    streams = {"terminal": bytearray(), "stdout": bytearray()}
+    answered = False
+    sent = False
+    try:
+        attributes = termios.tcgetattr(slave)
+        attributes[3] &= ~termios.ECHO
+        termios.tcsetattr(slave, termios.TCSANOW, attributes)
+        process = subprocess.Popen(args, stdin=slave, stderr=slave, stdout=subprocess.PIPE,
+                                   env=ENV, start_new_session=True)
+        os.close(slave)
+        slave = None
+        selector.register(master, selectors.EVENT_READ, "terminal")
+        selector.register(process.stdout, selectors.EVENT_READ, "stdout")
+        deadline = time.monotonic() + min(timeout, 20)
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("setup PTY deadline exceeded; mutation not replayed")
+            for key, _ in selector.select(min(0.1, remaining)):
+                try:
+                    chunk = os.read(key.fd, 4096)
+                except OSError as error:
+                    if error.errno != errno.EIO:
+                        raise
+                    chunk = b""
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                streams[key.data].extend(chunk)
+                if len(streams[key.data]) > 65536:
+                    raise RuntimeError("setup PTY output exceeded bound; mutation not replayed")
+                if key.data == "terminal" and not answered:
+                    digest = displayed_setup_digest(bytes(streams["terminal"]))
+                    if digest is not None:
+                        os.write(master, (digest if approve else "DECLINE").encode() + b"\n")
+                        answered = True
+                        sent = approve
+        code = process.wait(timeout=max(0.001, deadline - time.monotonic()))
+        return SimpleNamespace(returncode=code, stdout=bytes(streams["stdout"]), approval_sent=sent)
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait(timeout=5)
+            if process.stdout is not None:
+                process.stdout.close()
+        selector.close()
+        os.close(master)
+        if slave is not None:
+            os.close(slave)
+
+
+def install_fixture_packages(report):
+    import stat
+    require_guest(sys.argv[1] if len(sys.argv) == 2 else "")
+    report["phase"] = "fixture-prerequisite-install"
+    root = Path("/root/dutkit-vm-packages")
+    directory = root.lstat()
+    assert stat.S_ISDIR(directory.st_mode) and directory.st_uid == 0 and directory.st_mode & 0o777 == 0o700
+    index_path = root / "index.json"
+    index_metadata = index_path.lstat()
+    assert stat.S_ISREG(index_metadata.st_mode) and index_metadata.st_nlink == 1 and index_metadata.st_uid == 0
+    assert index_metadata.st_mode & 0o777 == 0o600 and index_metadata.st_size <= 16384
+    index = json.loads(index_path.read_text())
+    assert isinstance(index, list) and len(index) == len(FIXTURE_PACKAGE_NAMES)
+    assert sum(item["size_bytes"] for item in index) <= 64 * 1024 ** 2
+    assert set(path.name for path in root.iterdir()) == {item["file"] for item in index} | {"index.json"}
+    missing = []
+    hashes = {}
+    seen = set()
+    assert call(["dpkg", "--audit"]).stdout == b""
+    for item in index:
+        assert set(item) == {"file", "sha256", "size_bytes"}
+        filename = item["file"]
+        parts = filename.split("_")
+        assert len(parts) == 3 and parts[0] in FIXTURE_PACKAGE_NAMES and parts[2] == "amd64.deb"
+        assert parts[0] not in seen and "/" not in filename
+        seen.add(parts[0])
+        path = root / filename
+        metadata = path.lstat()
+        assert stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1 and metadata.st_uid == 0
+        assert metadata.st_mode & 0o777 == 0o600 and 0 < metadata.st_size <= 16 * 1024 ** 2
+        assert metadata.st_size == item["size_bytes"]
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == item["sha256"]
+        assert call(["dpkg-deb", "-f", str(path), "Package"]).stdout.strip().decode() == parts[0]
+        assert call(["dpkg-deb", "-f", str(path), "Architecture"]).stdout == b"amd64\n"
+        hashes[filename] = item["sha256"]
+        installed = call(["dpkg-query", "-W", "-f=${db:Status-Status}\\n", parts[0]], expected=None)
+        if installed.returncode != 0 or installed.stdout != b"installed\n":
+            missing.append(path)
+    assert seen == set(FIXTURE_PACKAGE_NAMES)
+    if missing:
+        call(["dpkg", "--unpack", *map(str, missing)])
+        call(["dpkg", "--configure", "--pending"])
+    assert call(["dpkg", "--audit"]).stdout == b""
+    for name in FIXTURE_PACKAGE_NAMES:
+        assert call(["dpkg-query", "-W", "-f=${db:Status-Status}\\n", name]).stdout == b"installed\n"
+    assert call(["tmux", "-V"]).stdout.startswith(b"tmux ")
+    report["fixture_packages"] = {"downloaded_closure": len(index), "sha256": hashes,
+                                  "installed_missing": [path.name.split("_")[0] for path in missing],
+                                  "installed_by_test_fixture": True, "product_package_installer": False,
+                                  "guest_network_used": False}
+
+
+def os_setup_supported(help_text):
+    import re
+    return all(re.search(r"(?m)^\s+--" + flag + r"(?:\s|$)", help_text) is not None
+               for flag in ("apply", "local"))
+
+
+def local_setup_arguments(topology, mode, start=False):
+    if mode not in ("plan", "apply") or mode == "plan" and start:
+        raise ValueError("invalid test setup mode")
+    return (["/fixture/dutkit", "--output", "json", "setup", "--" + mode]
+            + (["--local"] if mode == "plan" else [])
+            + (["--start"] if start else [])
+            + ["--topology", str(topology), "--host", "compute"])
+
+
+def validate_os_setup_review(data, unit_bytes, applied=False, start=False):
+    import re
+    flags = {"eligible": True, "application_available": True, "applied": applied,
+             "start_requested": start, "enable_on_boot": False, "prerequisites_verified": True,
+             "api_mcp_hardware_health_verified": False}
+    assert set(data) == set(flags) | {"scope", "schema", "unit", "unit_root", "state_root", "unit_sha256",
+                                      "plan_digest", "actions", "noop"}
+    assert all(data[name] is value for name, value in flags.items())
+    assert data["scope"] == "local_compute_lan_os_setup" and type(data["schema"]) is int and data["schema"] == 1
+    assert data["unit"] == TRANSPORT_UNIT and data["unit_root"] == "/etc/systemd/system"
+    assert data["state_root"] == "/var/lib/dutkit-os-setup"
+    assert data["unit_sha256"] == hashlib.sha256(unit_bytes).hexdigest()
+    assert isinstance(data["plan_digest"], str) and re.fullmatch("[0-9a-f]{64}", data["plan_digest"]) is not None
+    assert isinstance(data["actions"], list) and len(data["actions"]) <= 3
+    assert len(set(data["actions"])) == len(data["actions"])
+    assert all(action in {"install_unit", "daemon_reload", "start"} for action in data["actions"])
+    assert start or "start" not in data["actions"]
+    assert type(data["noop"]) is bool and data["noop"] == (not data["actions"])
+    return data
+
+
+def os_setup_files_state(unit_path, ownership_root):
+    import stat
+    records = []
+    total = 0
+    paths = [unit_path] if unit_path.exists() or unit_path.is_symlink() else []
+    if ownership_root.exists() or ownership_root.is_symlink():
+        root_meta = ownership_root.lstat()
+        assert stat.S_ISDIR(root_meta.st_mode) and root_meta.st_uid == 0 and root_meta.st_mode & 0o777 == 0o700
+        paths.append(ownership_root)
+        for root, dirs, files in os.walk(ownership_root, followlinks=False):
+            assert len(Path(root).relative_to(ownership_root).parts) <= 4
+            paths.extend(Path(root) / name for name in sorted(dirs + files))
+            assert len(paths) <= 64
+    for path in paths:
+        metadata = path.lstat()
+        assert metadata.st_uid == 0 and not metadata.st_mode & 0o022
+        if stat.S_ISDIR(metadata.st_mode):
+            records.append((str(path), metadata.st_ino, metadata.st_uid, metadata.st_mode))
+        else:
+            assert stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1 and metadata.st_size <= 262144
+            total += metadata.st_size
+            assert total <= 1048576
+            records.append((str(path), metadata.st_ino, metadata.st_uid, metadata.st_mode,
+                            metadata.st_mtime_ns, hashlib.sha256(path.read_bytes()).digest()))
+    return tuple(records)
+
+
+def product_os_setup(report, topology, unit_bytes, unit_path):
+    require_guest(sys.argv[1] if len(sys.argv) == 2 else "")
+    report["phase"] = "product-os-setup-local-preview"
+    private = Path("/root/dutkit-vm-os-setup")
+    private.mkdir(mode=0o700)
+    root_topology = private / "transport.toml"
+    root_topology.write_bytes(topology.read_bytes())
+    root_topology.chmod(0o600)
+    ownership = Path("/var/lib/dutkit-os-setup")
+    assert not unit_path.exists() and not ownership.exists()
+    protected_sources = (root_topology, topology, Path("/etc/passwd"), Path("/etc/group"),
+                         Path("/etc/ssh/sshd_config"), Path("/etc/ssh/sshd_config.d/00-fixture.conf"),
+                         Path("/etc/ssh/sshd_config.d/50-dutkit-vmlan.conf"))
+    key_paths = (Path("/home/dutkit"), Path("/home/dutkit/.ssh"),
+                 Path("/home/dutkit/.ssh/vm_transport"), Path("/home/dutkit/.ssh/known_hosts"))
+
+    def outside_target():
+        runtime = sorted((FIXTURE / "runtime").iterdir())
+        assert len(runtime) <= 16
+        # Inspect only file metadata, never open SQLite or copy private keys.
+        metadata = tuple((str(path), info.st_ino, info.st_uid, info.st_gid, info.st_mode, info.st_size,
+                          info.st_mtime_ns, info.st_ctime_ns)
+                         for path in (*key_paths, *runtime) for info in (path.lstat(),))
+        packages = call(["dpkg-query", "-W", "-f=${binary:Package}=${Version}=${db:Status-Status}\\n"]).stdout
+        assert len(packages) <= 65536
+        return component_logs_fingerprints(protected_sources), metadata, hashlib.sha256(packages).digest()
+
+    non_target = outside_target()
+    gateway_pid = call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout
+    assert gateway_pid.strip().isdigit() and gateway_pid.strip() != b"0"
+    preview = json.loads(call(local_setup_arguments(root_topology, "plan")).stdout)
+    assert preview["ok"] is True
+    validate_os_setup_review(preview["data"]["os_setup"], unit_bytes)
+    assert not unit_path.exists() and not ownership.exists()
+    report["phase"] = "product-os-setup-no-tty-and-declined"
+    call(local_setup_arguments(root_topology, "apply"), expected=2)
+    declined = setup_pty(local_setup_arguments(root_topology, "apply"), approve=False)
+    assert declined.returncode == 7 and not declined.approval_sent
+    assert not unit_path.exists() and not ownership.exists()
+    report["phase"] = "product-os-setup-foreign-identical-rejection"
+    unit_path.write_bytes(unit_bytes)
+    unit_path.chmod(0o644)
+    foreign = component_logs_fingerprints((unit_path,))
+    call(local_setup_arguments(root_topology, "plan"), expected=4)
+    refused = setup_pty(local_setup_arguments(root_topology, "apply"), approve=True)
+    assert refused.returncode == 4 and not refused.approval_sent
+    assert component_logs_fingerprints((unit_path,)) == foreign and not ownership.exists()
+    # This file was created by this test solely as the foreign-identical case.
+    # Never ask product setup to adopt or delete it.
+    assert unit_path.read_bytes() == unit_bytes
+    unit_path.unlink()
+    call(["systemctl", "daemon-reload"])
+
+    def apply(start=False, noop=False):
+        result = setup_pty(local_setup_arguments(root_topology, "apply", start=start), approve=True)
+        assert result.returncode == 0 and result.approval_sent
+        envelope = json.loads(result.stdout)
+        assert envelope["ok"] is True
+        review = validate_os_setup_review(envelope["data"]["os_setup"], unit_bytes, applied=True, start=start)
+        assert review["noop"] is noop
+        assert unit_path.read_bytes() == unit_bytes
+        assert call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout == gateway_pid
+        assert call(["systemctl", "is-enabled", TRANSPORT_UNIT], expected=None).stdout == b"disabled\n"
+
+    def inactive():
+        assert call(["systemctl", "is-active", TRANSPORT_UNIT], expected=None).stdout == b"inactive\n"
+        assert call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout == b""
+
+    report["phase"] = "product-os-setup-install-without-start"
+    apply()
+    inactive()
+    before = os_setup_files_state(unit_path, ownership)
+    assert ownership.is_dir()
+    report["phase"] = "product-os-setup-repeat-inactive-noop"
+    apply(noop=True)
+    inactive()
+    assert os_setup_files_state(unit_path, ownership) == before
+    report["phase"] = "product-os-setup-explicit-start"
+    apply(start=True)
+    wait_forwarded(report)
+    assert forwarded_cli("connect")["mcp_compatible"] is True
+    before = os_setup_files_state(unit_path, ownership)
+    active_pid = call(["systemctl", "show", "-p", "MainPID", "--value", TRANSPORT_UNIT]).stdout
+    report["phase"] = "product-os-setup-repeat-active-noop"
+    apply(noop=True)
+    assert call(["systemctl", "show", "-p", "MainPID", "--value", TRANSPORT_UNIT]).stdout == active_pid
+    assert os_setup_files_state(unit_path, ownership) == before
+    report["phase"] = "product-os-setup-manual-stop-preserved"
+    stop_generated_transport()
+    before = os_setup_files_state(unit_path, ownership)
+    apply(noop=True)
+    inactive()
+    assert os_setup_files_state(unit_path, ownership) == before
+    forwarded_cli("connect", expected=5)
+    report["phase"] = "product-os-setup-explicit-restart"
+    apply(start=True)
+    wait_forwarded(report)
+    assert forwarded_cli("connect")["mcp_compatible"] is True
+    assert outside_target() == non_target
+    report["os_setup"] = {"verified": True, "scope": "product-compute-only-LAN-one-unit",
+                          "preview_local_read_only": True, "no_tty_rejected": True, "declined_unchanged": True,
+                          "foreign_identical_rejected": True, "install_without_start": True,
+                          "explicit_start_forwarded_MCP": True, "repeated_apply_noop": True,
+                          "manual_stop_preserved": True, "gateway_pid_unchanged": True,
+                          "enabled_on_boot": False, "fixture_installed_packages_not_product": True,
+                          "non_target_sources_packages_keys_runtime_metadata_unchanged": True,
+                          "approval_from_displayed_tty_digest_only": True, "mutation_replayed": False}
+    report["checks"].append("actual-product-compute-os-setup-exact-TTY-digest-noop-stop-preservation")
 
 
 def main():
@@ -441,8 +911,9 @@ def main():
         cli("lease", "release", fresh)
         report["checks"].append("stop-no-autostart-restart-invalidates-lease-cursor-durable-job-key")
         generated_transport(report)
-        report["phase"] = "fail-closed-startup"
         call(["systemctl", "stop", UNIT])
+        component_logs_acceptance(report, help_text)
+        report["phase"] = "fail-closed-startup"
         original = (FIXTURE / "lab.toml").read_bytes()
         (FIXTURE / "lab.toml").write_bytes(b"not valid TOML !!!!")
         call(["systemctl", "start", UNIT], expected=None)

@@ -2,8 +2,28 @@
 
 Status: work resumed at the owner's explicit request
 Date: 2026-12-02
-Current HEAD: 563c7a3 (local; follow-up not pushed)
-Published baseline: a74e929
+Pause checkpoint: 563c7a3
+Published baseline at the pause: a74e929
+
+## Verified after resumption
+
+- Product compute-only LAN setup implemented in `c987463`, plus the workspace
+  lockfile refresh. `--require-os-setup` VM acceptance passed on Debian 13,
+  `/tmp/opencode/dutkit-vm-ur494nm4/report.json`, cleanup passed. The VM exercised
+  exact TTY approval, rejected a foreign identical unit, installed without
+  starting or enabling, forwarded MCP after explicit start, and preserved a
+  manual stop on reapply. This is one unit in a same-guest logical LAN; no
+  product package, user, sshd, binary or DB installation.
+- Native gate: fmt, Clippy and 498 Rust test executions passed; log
+  `/tmp/opencode/dutkit-os-setup-native-gate.log`. Python suites: 7+17+13+44+53+18.
+  Release smoke and signed candidate review reports:
+  `/tmp/opencode/dutkit-poc-qwm9w9wu/report.json` and
+  `/tmp/opencode/dutkit-releases-ot5tc9rs/report.json`.
+- Before the OS-setup changes, isolated Docker commit `4757391` passed 460 Rust
+  executions and all seven transport scenarios passed with OpenCode 2.4.3 and
+  Codex 0.172.0. See the Docker and topology evidence docs for exact hashes.
+- Further OS apply profiles, product uninstall/recovery executor, binary
+  upgrade/migration policy and hardware remain separate scope decisions.
 
 ## Resume instructions
 
@@ -35,7 +55,7 @@ baseline and native x86_64/aarch64 CI, not the current unpublished follow-up.
    protected topology plan, OS journal permissions without sudo, bounded metadata
    and classified systemd events, **no raw MESSAGE**. Gateway/hardware remain
    unsupported; no guessed unit names or implicit service actions.
-3. **First OS apply contract, approved but NOT implemented:**
+3. **First OS apply contract, approved and since verified in VM:**
    `setup --apply [--start]`, exactly compute-only LAN/one generated SSH unit;
    fixed `/etc/systemd/system` and private `/var/lib/dutkit-os-setup`; existing
    verified nonroot account/dependencies/keys; local root plus exact TTY-digest
@@ -49,7 +69,7 @@ baseline and native x86_64/aarch64 CI, not the current unpublished follow-up.
 
 No physical devices, DTR/RTS, flash/reset/power or developer-host service/SSH/
 firewall changes were authorized. Do not confuse VM fixture installation with
-product setup. The product OS executor remains absent at this checkpoint.
+product setup. The narrow product OS executor was completed after the pause.
 
 ## Latest verified software
 
@@ -95,7 +115,7 @@ product setup. The product OS executor remains absent at this checkpoint.
   and successor cursor rejection; 17 Python client guards. These hashes precede
   the last signed-review/log additions; do not attribute them to newer binaries.
 
-## Uncommitted integration and next actions AFTER resume
+## Historical state at the pause
 
 - `release_cli.rs`, parent main/network wiring, CLI fixture dev-dependencies/tests,
   workflow/snapshot guards, VM logs hook, docs and handoff updates are uncommitted.

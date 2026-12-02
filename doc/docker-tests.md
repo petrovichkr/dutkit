@@ -1,5 +1,15 @@
 # Изолированная Docker-проверка mock workspace
 
+## Контрольная точка `4757391`
+
+Чистый checkout `4757391` прошёл `python3 tests/docker/verify.py`:
+форматирование, Clippy и **460 выполнений Rust-тестов**. Снимок исходников
+`9c4dda011e507a6055177c91e25534917bc042f3a6de0e782d7c52af6e07a7ba`,
+образ linux/amd64
+`sha256:0b0729710cdd9bb06b0bb3813cdb9382fd28e2a86546060e56850812ccb4d060`.
+В срезе есть offline release review и transport journal CLI; product
+`setup --apply` в этой контрольной точке ещё не реализован.
+
 ## Актуальный software source gate, 2026-12-02
 
 `python3 tests/docker/verify.py`: **PASS**, fmt, workspace all-target Clippy

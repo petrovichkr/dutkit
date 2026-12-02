@@ -12,7 +12,225 @@ def temporary_directory():
     return tempfile.TemporaryDirectory(dir=parent)
 
 
+def component_log_fixture():
+    import guest
+    return {"scope": "local_transport_journal_metadata", "component": "transport",
+            "local_machine_only": True, "remote_host_verified": False,
+            "installed_ownership_verified": False, "os_journal_permissions_used": True,
+            "raw_messages_included": False, "services_changed": False, "untrusted": True,
+            "no_transport_units": False, "units": [guest.TRANSPORT_UNIT], "limit": 20,
+            "entries": [{"unit": guest.TRANSPORT_UNIT, "realtime_us": 1,
+                         "priority": 6, "event": "unit_started"}],
+            "visible_entries_only": True, "history_complete": False, "diagnostics_suppressed": False}
+
+
 class Guards(unittest.TestCase):
+    def test_setup_approval_uses_only_the_digest_in_the_displayed_terminal_plan(self):
+        import guest
+        import json
+        digest = "a" * 64
+        display = json.dumps({"data": {"plan_digest": digest}}).encode() + b"\r\n"
+        self.assertIsNone(guest.displayed_setup_digest(display))
+        prompt = b"Type the exact 64-character plan_digest to approve, or anything else to reject:\r\n"
+        self.assertEqual(guest.displayed_setup_digest(display + prompt), digest)
+        self.assertEqual(guest.displayed_setup_digest(json.dumps(
+            {"plan_digest": digest}).encode() + b"\r\n" + prompt), digest)
+        with self.assertRaises(ValueError):
+            guest.displayed_setup_digest(display + json.dumps(
+                {"data": {"plan_digest": "b" * 64}}).encode() + b"\r\n" + prompt)
+
+    def test_local_setup_arguments_are_compute_scoped_and_never_approve_via_argv(self):
+        import guest
+        path = Path("/root/private/transport.toml")
+        self.assertEqual(guest.local_setup_arguments(path, "plan"), [
+            "/fixture/dutkit", "--output", "json", "setup", "--plan", "--local",
+            "--topology", str(path), "--host", "compute"])
+        apply = guest.local_setup_arguments(path, "apply", start=True)
+        self.assertIn("--apply", apply)
+        self.assertIn("--start", apply)
+        self.assertNotIn("--local", apply)
+        self.assertNotIn("--yes", apply)
+        with self.assertRaises(ValueError):
+            guest.local_setup_arguments(path, "plan", start=True)
+
+    def test_product_setup_detection_requires_actual_apply_and_local_option_lines(self):
+        import guest
+        self.assertFalse(guest.os_setup_supported("Review only; setup --apply --local is not implemented"))
+        self.assertFalse(guest.os_setup_supported("      --apply  Apply\n"))
+        self.assertTrue(guest.os_setup_supported("      --apply  Apply\n      --local  Local preview\n"))
+
+    def test_product_os_review_is_narrow_metadata_and_never_approves_enable_or_stop(self):
+        import guest
+        import hashlib
+        data = {"scope": "local_compute_lan_os_setup", "eligible": True, "application_available": True,
+                "applied": False, "schema": 1, "unit": guest.TRANSPORT_UNIT,
+                "unit_root": "/etc/systemd/system", "state_root": "/var/lib/dutkit-os-setup",
+                "unit_sha256": hashlib.sha256(b"unit").hexdigest(), "plan_digest": "a" * 64,
+                "actions": ["install_unit", "daemon_reload"], "start_requested": False,
+                "noop": False, "enable_on_boot": False, "prerequisites_verified": True,
+                "api_mcp_hardware_health_verified": False}
+        guest.validate_os_setup_review(data, b"unit")
+        for action in ("enable", "stop", "restart", "install_package"):
+            bad = dict(data, actions=[action])
+            with self.assertRaises(AssertionError):
+                guest.validate_os_setup_review(bad, b"unit")
+        with self.assertRaises(AssertionError):
+            guest.validate_os_setup_review(dict(data, actions=["start"]), b"unit")
+        with self.assertRaises(AssertionError):
+            guest.validate_os_setup_review(dict(data, api_mcp_hardware_health_verified=True), b"unit")
+
+    def test_fixture_package_installer_refuses_developer_host_before_any_command(self):
+        import guest
+        from unittest.mock import patch
+        with patch.object(guest, "require_guest", side_effect=ValueError), patch.object(guest, "call") as execute:
+            with self.assertRaises(ValueError):
+                guest.install_fixture_packages({})
+        execute.assert_not_called()
+
+    def test_product_setup_scenario_refuses_developer_host_before_any_command(self):
+        import guest
+        from unittest.mock import patch
+        with patch.object(guest, "require_guest", side_effect=ValueError), patch.object(guest, "call") as execute:
+            with self.assertRaises(ValueError):
+                guest.product_os_setup({}, Path("/absent"), b"fixture", Path("/absent"))
+        execute.assert_not_called()
+
+    def test_setup_pty_approval_has_real_input_and_stderr_ttys_and_no_mutation_retry(self):
+        import guest
+        import sys
+        script = ("import os,json,sys; "
+                  "assert os.isatty(0) and os.isatty(2); "
+                  "d='c'*64; print(json.dumps({'data':{'plan_digest':d}}),file=sys.stderr); "
+                  "print('Type the exact 64-character plan_digest to approve, or anything else to reject:',"
+                  "file=sys.stderr,flush=True); "
+                  "answer=sys.stdin.readline(); print(json.dumps({'approved':answer==d+'\\n'})); "
+                  "sys.exit(0 if answer==d+'\\n' else 7)")
+        result = guest.setup_pty([sys.executable, "-c", script], approve=True)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stdout.strip(), b'{"approved": true}')
+        self.assertTrue(result.approval_sent)
+        declined = guest.setup_pty([sys.executable, "-c", script], approve=False)
+        self.assertEqual(declined.returncode, 7)
+        self.assertFalse(declined.approval_sent)
+
+    def test_setup_pty_missing_prompt_and_output_flood_stop_without_approval_or_retry(self):
+        import guest
+        import sys
+        with self.assertRaisesRegex(RuntimeError, "deadline.*not replayed"):
+            guest.setup_pty([sys.executable, "-c", "input()"], approve=True, timeout=0.1)
+        with self.assertRaisesRegex(RuntimeError, "output exceeded.*not replayed"):
+            guest.setup_pty([sys.executable, "-c", "import os; os.write(2,b'x'*100000); input()"], approve=True)
+
+    def test_fixture_packages_download_dependency_closure_without_host_install(self):
+        dockerfile = (Path(__file__).parent / "Dockerfile").read_text()
+        self.assertIn("Dir::State::status=/dev/null", dockerfile)
+        self.assertIn("--download-only", dockerfile)
+        self.assertIn("install tmux", dockerfile)
+
+    def test_fixture_package_payload_has_only_reviewed_bounded_debian_prefixes(self):
+        import os
+        import guest
+        self.assertEqual(harness.FIXTURE_PACKAGE_NAMES, guest.FIXTURE_PACKAGE_NAMES)
+        with temporary_directory() as directory:
+            root = Path(directory)
+            for name in harness.FIXTURE_PACKAGE_NAMES:
+                path = root / (name + "_1.0_amd64.deb")
+                path.write_bytes(b"synthetic-deb-fixture")
+                path.chmod(0o600)
+            self.assertEqual(len(harness.fixture_package_files(root)), 10)
+            private = root / "private.pem"
+            private.write_bytes(b"must-not-be-read-or-transferred")
+            with self.assertRaises(ValueError):
+                harness.fixture_package_files(root)
+            private.unlink()
+            package = next(root.iterdir())
+            alternate = root / "hardlink"
+            os.link(package, alternate)
+            with self.assertRaises(ValueError):
+                harness.fixture_package_files(root)
+            alternate.unlink()
+            package.unlink()
+            package.symlink_to(root / "absent")
+            with self.assertRaises(ValueError):
+                harness.fixture_package_files(root)
+
+    def test_component_logs_calls_only_exact_local_product_command(self):
+        import guest
+        import json
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        with patch.object(guest, "call", return_value=SimpleNamespace(
+                stdout=json.dumps({"ok": True, "data": component_log_fixture()}).encode())) as execute:
+            data = guest.query_component_logs(Path("/root/private/transport.toml"))
+        self.assertEqual(data["scope"], "local_transport_journal_metadata")
+        execute.assert_called_once_with([
+            "/fixture/dutkit", "--output", "json", "logs", "--component", "transport",
+            "--topology", "/root/private/transport.toml", "--host", "compute", "--limit", "20"], user=False)
+
+    def test_component_logs_metadata_projection_never_exports_messages_or_private_fields(self):
+        import guest
+        import copy
+        data = component_log_fixture()
+        summary = guest.validate_component_logs(data)
+        self.assertEqual(summary["entry_count"], 1)
+        self.assertEqual(summary["events"], ["unit_started"])
+        for key in ("MESSAGE", "__CURSOR", "_BOOT_ID", "_HOSTNAME", "_PID", "_UID", "path"):
+            bad = copy.deepcopy(data)
+            bad["entries"][0][key] = "Bearer SYNTHETIC-UART-SECRET\u001b[31m"
+            with self.assertRaises(AssertionError):
+                guest.validate_component_logs(bad)
+        for key in ("MESSAGE", "journal", "private_path"):
+            bad = copy.deepcopy(data)
+            bad[key] = "DutKit SSH transport"
+            with self.assertRaises(AssertionError):
+                guest.validate_component_logs(bad)
+
+    def test_component_logs_rejects_foreign_units_unbounded_entries_and_false_health_claims(self):
+        import guest
+        import copy
+        for field, value in (("unit", "dutkit-fixture.service"), ("event", "Bearer PRIVATE"),
+                             ("priority", 8), ("priority", True), ("realtime_us", -1),
+                             ("realtime_us", True)):
+            bad = component_log_fixture()
+            bad["entries"][0][field] = value
+            with self.assertRaises(AssertionError):
+                guest.validate_component_logs(bad)
+        for field, value in (("history_complete", True), ("raw_messages_included", True),
+                             ("services_changed", True), ("installed_ownership_verified", True),
+                             ("remote_host_verified", True), ("units", ["foreign.service"])):
+            bad = component_log_fixture()
+            bad[field] = value
+            with self.assertRaises(AssertionError):
+                guest.validate_component_logs(bad)
+        bad = component_log_fixture()
+        bad["entries"] = copy.deepcopy(bad["entries"] * 21)
+        with self.assertRaises(AssertionError):
+            guest.validate_component_logs(bad)
+
+    def test_component_logs_empty_os_view_never_becomes_complete_history(self):
+        import guest
+        data = component_log_fixture()
+        data["entries"] = []
+        data["diagnostics_suppressed"] = True
+        summary = guest.validate_component_logs(data)
+        self.assertEqual(summary["entry_count"], 0)
+        self.assertIs(summary["history_complete"], False)
+
+    def test_component_logs_state_snapshot_uses_only_read_only_service_and_listener_probes(self):
+        import guest
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        def result(args, **kwargs):
+            if args[0] == "systemctl":
+                return SimpleNamespace(stdout=b"ActiveState=inactive\nSubState=dead\nMainPID=0\n")
+            return SimpleNamespace(stdout=b"")
+        with patch.object(guest, "call", side_effect=result) as execute:
+            guest.component_logs_state()
+        for call in execute.call_args_list:
+            args = call.args[0]
+            self.assertTrue(args[:2] == ["systemctl", "show"] or args[:2] == ["ss", "-H"])
+            self.assertNotIn("sudo", args)
+
     def test_generated_transport_topology_is_explicit_same_guest_loopback_lan(self):
         import guest
         import tomllib
@@ -23,6 +241,16 @@ class Guards(unittest.TestCase):
         self.assertEqual((route["mode"], route["mcp_port"], route["agent_port"]),
                          ("lan", 18765, 28765))
         self.assertNotEqual(route["gateway"], route["compute"])
+
+    def test_product_setup_fixture_selects_only_compute_without_probing_other_roles(self):
+        import guest
+        import tomllib
+        topology = tomllib.loads(guest.transport_topology(compute_only=True))
+        compute = next(host for host in topology["hosts"] if host["id"] == "compute")
+        self.assertEqual(compute["roles"], ["compute"])
+        self.assertEqual(topology["routes"][0]["mode"], "lan")
+        self.assertEqual(topology["routes"][0]["workstation"], "workstation")
+        self.assertEqual(topology["routes"][0]["machine_access"], "compute-transport")
 
     def test_manual_gateway_explicitly_allows_only_the_expected_forwarded_authority(self):
         import guest
@@ -124,6 +352,12 @@ class Guards(unittest.TestCase):
             self.assertFalse(any(arg == flag or arg.startswith(flag + "=") for arg in args))
         with self.assertRaises(ValueError):
             harness.container_command("foreign", "sha256:test")
+
+    def test_product_setup_requirement_never_silently_accepts_manual_fallback(self):
+        args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", require_os_setup=True)
+        self.assertIn("--env=DUTKIT_VM_REQUIRE_OS_SETUP=1", args)
+        for flag in ("--network=none", "--cap-drop=ALL", "--user=10001:10001", "--memory=3g"):
+            self.assertIn(flag, args)
 
     def test_actual_docker_inspection_rejects_host_access_or_weakened_limits(self):
         import copy

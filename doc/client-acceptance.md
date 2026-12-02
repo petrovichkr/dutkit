@@ -1,5 +1,11 @@
 # Приёмка настоящих MCP-клиентов
 
+После обновления клиента **OpenCode 2.4.3** и **Codex 0.172.0** прошли
+`--cross-lease --timed-source` с release `bea29309…` / `7f16cf74…`.
+Использованы профили из `dutkit connect`; подтверждены timed mock UART,
+изоляция cursor между арендами и общий idempotency key.
+Отчёт: `/tmp/opencode/dutkit-clients-v8kem26b/report.json`.
+
 ## Актуальное продолжение: native profile proposals
 
 Последний расширенный release run: **PASS** с профилями из настоящего `connect`,

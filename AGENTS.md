@@ -5,9 +5,11 @@
 This repository has stage-A foundations, partial B1 journal/group leases and a
 verified mock-only gateway: file-backed authentication, real HTTP/MCP/network CLI,
 lease-private UART logs, idempotent exchange jobs and local Unix operator recovery.
-Main configuration is TOML only. Topology CLI is review-only; managed-file apply
-requires an explicit private root and exact terminal approval. There is no host
-service/package/binary install/control executor or real hardware. Explicit
+Main configuration is TOML only. `setup --plan` is offline; explicit OS apply
+supports one compute-only LAN SSH unit with exact terminal approval, verified
+only in a disposable Debian 13 VM. Managed-file apply requires an explicit
+private root and exact terminal approval. There is no package/binary installer
+or real hardware. Explicit
 `doctor --local` performs only bounded named read-only checks. The product is DutKit;
 binaries are `dutkit` and `dutkitd`. See the current handoff for verified scope.
 Do not treat examples or test-only transport fixtures as implemented product features.

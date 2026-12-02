@@ -27,7 +27,7 @@ release trust/миграции не объявляются завершённы�
 | A/B1/B2 | Strict TOML, DTO/policy, durable groups/leases/jobs/recovery, actual authenticated HTTP/MCP/CLI | Физические adapters; прочие этапы не следуют из этого PASS |
 | C | Private ring/cursors, fixed exchange jobs, background fixed mock ticks, fresh file authority per append/dispatch, graceful drain | Настоящий UART/PTY collector как product backend, открытие порта/DTR/RTS и аппаратные faults |
 | D | Ambiguity-safe snapshots, approved-catalog binding review, mock debug status | Host discovery и утверждённые реальные USB/debug devices; matched не значит ready |
-| E | Typed topology, 7 transport-сценариев, запуск вручную установленного generated SSH unit в Debian VM, connect/status, native client proposals, local/gateway doctor и [metadata-only transport logs](component-logs.md) | Product OS setup/apply: согласован узкий compute-only LAN срез; общий installer и distributed generated deployment не приняты |
+| E | Typed topology, 7 transport-сценариев, connect/status, native client proposals, local/gateway doctor, [metadata-only transport logs](component-logs.md) и [product compute-only LAN setup/apply](vm-acceptance.md) для одного unit в Debian 13 VM | Общий installer и distributed generated deployment не приняты |
 | E2 | Exact-approved private nested files, process-crash recovery, foreign preservation, [offline Ed25519 verification и upgrade --plan](release-bundles.md) | Применение binary upgrade, production trust root/rotation, migration и rollback policy |
 
 Для оставшегося product upgrade нельзя молча выбирать signing key, менять public
