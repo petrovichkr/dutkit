@@ -9,6 +9,23 @@ use std::time::Duration;
 const CONFIG: &str = "schema_version: 1\nserver:\n  bind: 127.0.0.1\n  port: 8765\n  max_request_bytes: 65536\ndevices:\n  - id: uart-1\n    kind: uart\n    physical_resource_group: board-1\n    selector:\n      by_id: /dev/serial/by-id/APPROVED_EXAMPLE\n    baudrate: 115200\n    permissions: [read_logs]\n    max_read_bytes: 8192\n";
 
 #[test]
+fn main_configuration_accepts_only_toml() {
+    let toml = r#"schema_version = 1
+devices = []
+[server]
+bind = "127.0.0.1"
+port = 8765
+max_request_bytes = 65536
+"#;
+    assert!(Config::parse(toml).is_ok());
+}
+
+#[test]
+fn legacy_yaml_configuration_is_rejected() {
+    assert!(Config::parse(CONFIG).is_err());
+}
+
+#[test]
 fn configuration_is_strict_at_each_level() {
     assert!(Config::parse(CONFIG).is_ok());
     for config in [
