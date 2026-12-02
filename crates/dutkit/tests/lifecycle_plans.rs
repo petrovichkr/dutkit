@@ -21,7 +21,11 @@ enum Command {
 fn doctor_checks_always_explain_the_required_role_and_next_action() {
     let checks = serde_json::to_value(lifecycle_cli::doctor_checks()).unwrap();
     for check in checks.as_array().unwrap() {
-        assert!(check["required_role"].as_str().is_some_and(|role| !role.is_empty()));
+        assert!(
+            check["required_role"]
+                .as_str()
+                .is_some_and(|role| !role.is_empty())
+        );
         assert!(check["hint"].as_str().is_some_and(|hint| !hint.is_empty()));
         assert!(["pass", "warn", "fail", "skipped"].contains(&check["status"].as_str().unwrap()));
     }

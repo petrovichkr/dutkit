@@ -1,5 +1,33 @@
 # Приёмка настоящих MCP-клиентов
 
+## Актуальное продолжение: native profile proposals
+
+Последний расширенный release run: **PASS** с профилями из настоящего `connect`,
+а не независимо написанной MCP-конфигурацией runner. OpenCode **2.2.7** и Codex
+**0.172.0** выполнили inventory/debug/UART/exchange; общий job key, конфликт
+физической группы и успешный successor после release подтверждены.
+Report: `/tmp/opencode/dutkit-clients-fkvi9ib4/report.json`.
+SHA-256 `dutkit`: `d6322508824cbfce02edaaa419c9b2951342a871e9d63983c5e6ae0829b9a6bc`;
+`dutkitd`: `001b89d57ddbc91b18a292714717d83223bc4a9bc47485a404dc66c5cfc71a71`.
+Python client guards: **16 PASS**. Профили содержат только env reference, не bearer;
+исправление over-redaction сохраняет строго один literal placeholder, но не
+настоящие credentials или suffixed lookalikes. См. [diagnostics](gateway-diagnostics.md).
+Отдельный release PoC с timed source/renew/privacy, connect/status/gateway doctor,
+provision/revoke/restart — **PASS**, `/tmp/opencode/dutkit-poc-30kzsub1/report.json`.
+Ни hardware, ни guest systemd этим не проверяются. Следующий раздел — исторический
+опубликованный baseline, а не идентификаторы нынешних binaries.
+
+Дополнительный hardware-free срез C: `--cross-lease --timed-source` включает
+фиксированный источник `mock-uart-ticks-v1`. Реальные OpenCode/Codex получают
+растущую binary history под одной lease; проверяются ограничение 4096 bytes,
+`untrusted`, точные ticks и отказ от старого cursor у successor. Никакой physical
+UART или произвольный source plugin не включается. **PASS** на тех же binaries:
+`/tmp/opencode/dutkit-clients-tcq09x6t/report.json`; **17 Python guards PASS**.
+```sh
+python3 -B tests/clients/run.py --dutkitd target/release/dutkitd \
+  --dutkit target/release/dutkit --cross-lease --timed-source
+```
+
 ## Итоговая release-проверка, 2026-12-02
 
 `python3 -B tests/clients/run.py --dutkitd target/release/dutkitd --dutkit target/release/dutkit --cross-lease`:

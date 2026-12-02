@@ -7,7 +7,8 @@ verified mock-only gateway: file-backed authentication, real HTTP/MCP/network CL
 lease-private UART logs, idempotent exchange jobs and local Unix operator recovery.
 Main configuration is TOML only. Topology CLI is review-only; managed-file apply
 requires an explicit private root and exact terminal approval. There is no host
-service/package/binary executor or real hardware. The product is DutKit;
+service/package/binary install/control executor or real hardware. Explicit
+`doctor --local` performs only bounded named read-only checks. The product is DutKit;
 binaries are `dutkit` and `dutkitd`. See the current handoff for verified scope.
 Do not treat examples or test-only transport fixtures as implemented product features.
 Local mock PoC evidence is recorded in the current handoff. The owner explicitly
@@ -21,6 +22,8 @@ do not confuse publication with MVP, topology or hardware acceptance.
    `doc/adr/` contains proposals unless explicitly accepted.
 3. Use `.agents/README.md` to load only the workflow needed for the task.
    For current implementation and verification, read
+   `.agents/handoffs/0018-paused-for-opencode-update.md`; prior progress is in
+   `.agents/handoffs/0017-remaining-software.md`; the verified published baseline is
    `.agents/handoffs/0016-software-roadmap.md`.
    For approved architecture and Docker authorization, read
    `.agents/handoffs/0007-deployment-roles.md`; for implementation progress read

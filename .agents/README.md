@@ -5,7 +5,7 @@ guidance plus an executable verification gate, not a background agent service.
 It does not depend on a particular model, IDE, or agent framework.
 
 Continuing implementation in a fresh session? Read the
-[current handoff](handoffs/0016-software-roadmap.md), the
+[current handoff](handoffs/0018-paused-for-opencode-update.md), the
 [deployment requirements](handoffs/0007-deployment-roles.md), then the
 [implementation baseline](handoffs/0006-mock-worker.md).
 The [bootstrap handoff](handoffs/0001-implementation-start.md) retains the original context.

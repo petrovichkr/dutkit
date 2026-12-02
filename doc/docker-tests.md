@@ -1,5 +1,19 @@
 # Изолированная Docker-проверка mock workspace
 
+## Актуальный software source gate, 2026-12-02
+
+`python3 tests/docker/verify.py`: **PASS**, fmt, workspace all-target Clippy
+`-D warnings`, **420 Rust test executions**. Некоторые helper tests исполняются
+в нескольких targets; unique-test count и coverage percentage не заявляются.
+Snapshot `4b1fe2dcae62a15f9deb395185ed752dfa8f4f208f672c6cb8f7695474df180e`;
+image `sha256:c8d71aaa4667108c4151803c17e9f2443a521137d8eaec0a471e9677176b5958`,
+tag `dutkit-mock-verify:5b974dfe6d874b2c9b7c09758e9a398b`, linux/amd64.
+Тот же pinned Rust base указан ниже. Это snapshot рабочего дерева, не hash коммита;
+последующие VM harness/docs правки не объявляются проверенными этим image.
+Python Docker guards: **12 PASS**; VM source allowlist допускает Python,
+Dockerfile и строго `tests/vm/lab.toml`, но не произвольный TOML, images, keys,
+seed disks или runtime JSON. Older protocols ниже — исторические checkpoints.
+
 Это воспроизводимая среда проверки исходников, а не способ установки DutKit.
 Она запускает обычный gate: документацию, `cargo fmt --check`, Clippy для всего
 workspace/all-targets с `--locked -D warnings`, `cargo test --workspace --locked`.

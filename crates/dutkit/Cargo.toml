@@ -18,6 +18,8 @@ tokio = { workspace = true, features = ["rt", "macros", "signal", "io-util", "ne
 
 [dev-dependencies]
 tempfile.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
 dutkitd = { path = "../dutkitd" }
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 

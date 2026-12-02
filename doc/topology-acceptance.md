@@ -1,5 +1,22 @@
 # Изолированная приёмка LAN, NAT и совмещения ролей
 
+## Актуальный rerun с diagnostics/native-profile release
+
+**7 PASS** (LAN-01, NAT-01–03, COLOC-01–03), включая actual CLI `connect`/`status`,
+14 настоящих OpenCode/Codex catalog/health completions и cleanup всех cases.
+Report: `/tmp/opencode/dutkit-topology-8l3est2p/report.json`.
+SHA-256 `dutkit`: `d6322508824cbfce02edaaa419c9b2951342a871e9d63983c5e6ae0829b9a6bc`;
+`dutkitd`: `001b89d57ddbc91b18a292714717d83223bc4a9bc47485a404dc66c5cfc71a71`.
+Image/base и package versions — как в следующем историческом протоколе;
+Python topology guards теперь **44 PASS**. Предыдущая попытка не дошла до cases
+из-за ENOSPC при копировании Codex; после переноса собственных старых runtime
+архивов без удаления данных полный rerun прошёл. Это не retry side effects.
+
+Отдельно generated templates на этом же CLI: **8 SSH plans и 3 systemd units PASS**,
+invalid-ExecStart control отвергнут, cleanup PASS:
+`/tmp/opencode/dutkit-generated-soi825gp/report.json`.
+Static verifier по-прежнему не доказывает запуск generated unit или VM installer.
+
 ## Итоговый release rerun, 2026-12-02
 
 **7 PASS**: LAN-01, NAT-01–03, COLOC-01–03, с `--scenario all --clients`;

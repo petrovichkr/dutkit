@@ -81,6 +81,16 @@ def main():
     try:
         start()
         assert cli("alice", "health")["data"]["backend"] == "mock"
+        connected = cli("alice", "connect")["data"]
+        assert connected["mcp_compatible"] is True and connected["profile_written"] is False
+        status = cli("alice", "status")["data"]
+        assert status["backend"] == "mock" and status["atomic_snapshot"] is False
+        assert status["hardware_verified"] is False and len(status["devices"]) == 3
+        invoke([binaries["dutkit"], "--output", "json", "init", "--topology", str(directory / "topology.toml")])
+        doctor = cli("alice", "doctor", "--topology", str(directory / "topology.toml"), "--host", "compute", "--gateway")["data"]
+        assert doctor["scope"] == "plan_and_gateway_diagnostics"
+        assert doctor["operational_health_verified"] is False
+        checks.append("read-only-connect-status-and-explicit-gateway-doctor")
         assert len(cli("observer", "devices", "list")["data"]) == 3
         debug = cli("observer", "debug", "status", "bench-probe-01")["data"]
         assert debug["backend"] == "mock" and debug["service_state"] == "running"
@@ -121,6 +131,7 @@ def main():
         daemon.stderr.close()
         daemon = None
         fixture["devices"][0]["bytes"] = []
+        fixture["devices"][0]["log_source"] = "mock-uart-ticks-v1"
         fixture_path.write_text(json.dumps(fixture))
         start()
         assert cli("alice", *exchange)["data"]["job_id"] == job
@@ -129,6 +140,19 @@ def main():
         assert cli("alice", "uart", "logs", "bench-uart-01", "--lease", restarted,
                    "--cursor", logs["next_cursor"], expected=2)["error"]["code"] == "INVALID_ARGUMENT"
         checks.append("restart-invalidates-old-leases-and-cursors-but-preserves-job-key")
+        # A genuine idle timer is covered independently by worker counters in
+        # Rust tests. Here verify the same source through actual product binaries.
+        time.sleep(0.35)
+        timed = cli("alice", "uart", "logs", "bench-uart-01", "--lease", restarted)["data"]
+        received = base64.b64decode(timed["data_base64"], validate=True)
+        assert received and len(received) % 4 == 0
+        assert received == bytes([0, 255, 84, 10]) * (len(received) // 4)
+        assert timed["untrusted"] is True
+        cli("alice", "lease", "renew", restarted)
+        tail = cli("alice", "uart", "logs", "bench-uart-01", "--lease", restarted,
+                   "--cursor", timed["next_cursor"])["data"]
+        assert tail["next_cursor"].split("-")[0] == timed["next_cursor"].split("-")[0]
+        checks.append("timed-mock-source-and-renew-private-cursor")
         invoke([binaries["dutkitd"], "credentials", "revoke", "--store", str(store),
                 "--credential-id", "alice-key"])
         assert cli("alice", "health", expected=3)["error"]["code"] == "UNAUTHORIZED"

@@ -4,16 +4,39 @@
 конфигурация, выдача/отзыв credentials, реальные HTTP/MCP/CLI, private UART logs,
 идемпотентные exchange jobs и локальный Unix operator flow. Проверены реальные
 OpenCode/Codex inventory/logs/exchange и общий job key, а не только SDK fixtures.
-См. [quickstart](quickstart.md) и [актуальный handoff](../.agents/handoffs/0016-software-roadmap.md).
+См. [quickstart](quickstart.md) и [актуальный handoff](../.agents/handoffs/0018-paused-for-opencode-update.md).
 
 Продолжения D/E/E2: ambiguity-safe synthetic inventory matching, typed topology,
 review-only systemd/sshd templates и managed-file manifest/backup/recovery ядро.
 CLI init/setup --plan/doctor и private-file `managed --apply` не означают готовый OS installer. Отдельная
 [Docker SSH-приёмка](topology-acceptance.md) фиксирует только выполненную матрицу.
-Физические adapters, timed UART collector, настоящий systemd/udev lifecycle,
-release trust/миграции и ARM-приёмка не объявляются завершёнными.
+Физические adapters и UART collector, настоящий systemd/udev lifecycle и
+release trust/миграции не объявляются завершёнными. Fixed timed mock проверен
+отдельно; опубликованный baseline прошёл native software CI на x86_64/aarch64.
 
 Ниже — историческая последовательность срезов; полный MVP не принят.
+
+## Текущая проверенная программная область
+
+Это карта доказательств, **не автоматическая приёмка этапов владельцем**.
+Актуальные commands/hashes/counts находятся в
+[handoff 0018](../.agents/handoffs/0018-paused-for-opencode-update.md).
+
+| Этап | Что проверено без физического оборудования | Что ещё не доказано/не согласовано |
+|---|---|---|
+| A/B1/B2 | Strict TOML, DTO/policy, durable groups/leases/jobs/recovery, actual authenticated HTTP/MCP/CLI | Физические adapters; прочие этапы не следуют из этого PASS |
+| C | Private ring/cursors, fixed exchange jobs, background fixed mock ticks, fresh file authority per append/dispatch, graceful drain | Настоящий UART/PTY collector как product backend, открытие порта/DTR/RTS и аппаратные faults |
+| D | Ambiguity-safe snapshots, approved-catalog binding review, mock debug status | Host discovery и утверждённые реальные USB/debug devices; matched не значит ready |
+| E | Typed topology, 7 transport-сценариев, запуск вручную установленного generated SSH unit в Debian VM, connect/status, native client proposals, local/gateway doctor и [metadata-only transport logs](component-logs.md) | Product OS setup/apply: согласован узкий compute-only LAN срез; общий installer и distributed generated deployment не приняты |
+| E2 | Exact-approved private nested files, process-crash recovery, foreign preservation, [offline Ed25519 verification и upgrade --plan](release-bundles.md) | Применение binary upgrade, production trust root/rotation, migration и rollback policy |
+
+Для оставшегося product upgrade нельзя молча выбирать signing key, менять public
+release/migration contract или выдавать manual VM fixture за product installer.
+[ADR 0010](adr/0010-release-trust-and-migration-policy.md) частично принят для
+offline verification/review-only; остальная политика остаётся предложением. Независимые software проверки
+продолжаются без физического I/O и изменений служб разработческого хоста.
+
+## Историческая последовательность оснований
 
 Состояние: реализован первый независимый срез A — workspace, строгая конфигурация,
 входные DTO/коды ошибок, role/capability policy, mock и часы. Теперь есть mock gateway;

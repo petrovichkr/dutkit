@@ -269,6 +269,8 @@ impl Request {
             #[cfg(target_os = "linux")]
             Command::Operator { .. } => unreachable!("local command handled before networking"),
             Command::Config { .. }
+            | Command::Logs(_)
+            | Command::Upgrade(_)
             | Command::Init(_)
             | Command::Setup(_)
             | Command::Doctor(_)

@@ -59,5 +59,10 @@ permission problems. Ненулевой exit, timeout и overflow — общая
 ошибка `INVALID_ARGUMENT`, exit 2. Нет follow/cursor/since или raw-режима.
 
 Unit и CLI tests используют injected records и собственный fixture process,
-не читают журнал разработческого хоста. Реальная journal/systemd-приёмка
-требует отдельно разрешённой disposable VM; software tests её не заменяют.
+не читают журнал разработческого хоста. В одноразовой Debian 13 VM
+(`report.json`: `/tmp/opencode/dutkit-vm-6ctu7r11/report.json`) root получил
+8 metadata-записей только выбранного generated unit; непривилегированный
+пользователь получил пустое видимое представление без изменения групп.
+Шесть недопустимых запросов отклонены; файлы, состояния служб и listeners
+не изменились. Raw messages не экспортировались. Тест использовал вручную
+установленный unit и не является приёмкой `setup --apply`.

@@ -14,7 +14,7 @@ Read не вызывает адаптер, не создаёт job и не по�
 
 ## Источник данных и ограничения
 
-Это **не фоновый UART collector**. Явный startup mock-fixture синтезируется один
+Обычный startup fixture — **не фоновый UART collector**. Он синтезируется один
 раз за runtime каждого UART при первой успешной аренде его physical group,
 внутри свежепроверенного core callback. Следующие аренды получают пустую историю,
 а не повтор fixture. Внутренний `FixtureRead` сохраняет прежнюю test-only семантику
@@ -25,7 +25,10 @@ Trusted local `MockControl::feed_logs` добавляет до 8192 synthetic by
 endpoint и не authentication bypass для HTTP/MCP. Bytes, переданные без действующей
 аренды, отклоняются без append и не сохраняются для последующего владельца.
 Физические порты, `/dev`, DTR/RTS, PTY collector, UART test jobs/idempotency и
-таймер сбора не реализованы этим срезом; hardware approval не подразумевается.
+таймер сбора не реализованы этим исходным срезом; hardware approval не подразумевается.
+Последующее независимое продолжение добавило явный fixed
+[timed mock collector](mock-uart-collector.md), без физического порта и без
+изменения wire-контракта. Без его opt-in прежняя one-shot семантика сохраняется.
 
 Кольцо: 8192 bytes на сконфигурированный UART с ReadLogs, не на cursor или lease.
 Чтение: 1–8192 bytes, default 4096, дополнительно ограничено конфигурацией устройства.

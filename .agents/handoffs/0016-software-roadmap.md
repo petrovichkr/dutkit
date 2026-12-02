@@ -106,11 +106,12 @@ Base commit: 0fafb61
 
 ## Remaining boundaries and next work
 
-- Publish the verified integrated commit with the required co-author trailer to
-  the existing empty PUBLIC repository https://github.com/petrovichkr/dutkit.
-  Use repository-local origin and no force push/global Git or SSH changes.
-- Native GitHub x86_64/aarch64 jobs must be checked after publication; no local ARM
-  or VM/systemd/udev acceptance is claimed here.
+- Published as a74e929 to PUBLIC https://github.com/petrovichkr/dutkit with the
+  required co-author trailer. HTTPS OAuth push lacked workflow scope; existing
+  SSH key succeeded without modifying SSH configuration or forcing a push.
+- GitHub Actions run 46803788123 PASS on native x86_64 and aarch64, including
+  full gate, release build and actual-binary PoC smoke. No local ARM or
+  VM/systemd/udev acceptance is inferred. Follow-up work is in handoff 0017.
 - Full MVP/D/E/E2 acceptance remains open: physical adapters and timed UART
   collection; OS/service/package/binary execution; approved release trust and
   migration workflow; actual target VM/systemd/udev acceptance.

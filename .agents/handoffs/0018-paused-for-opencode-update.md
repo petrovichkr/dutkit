@@ -1,0 +1,129 @@
+# Paused for OpenCode update and session restart
+
+Status: work resumed at the owner's explicit request
+Date: 2026-12-02
+Current HEAD: 563c7a3 (local; follow-up not pushed)
+Published baseline: a74e929
+
+## Resume instructions
+
+The owner paused to update OpenCode, then explicitly resumed work. Continue the
+hardware-free roadmap under the approvals below.
+Inspect `git status --short` first. Preserve all modified/untracked work.
+
+At the pause all delegated agents had returned. The OS-setup agent was told to stop and
+confirmed: **no files changed, no implementation/tests/probes/commits/pushes, no
+  active background jobs**. The previously running VM has completed successfully.
+
+On resumption product implementation and disposable-VM test preparation were
+assigned separately. The existing offline suites passed: gate scripts 7,
+clients 17, Docker 13, topology 44, VM 41, release 18.
+
+Read handoff 0017 for earlier context, but its active-work and proposal statuses
+are historical: this file supersedes them. Handoff 0016 describes the published
+baseline and native x86_64/aarch64 CI, not the current unpublished follow-up.
+
+## Newly approved owner decisions
+
+1. **Offline Ed25519:** signed local bundle verification and review-only
+   `dutkit upgrade --plan --bundle-dir ... --trusted-key-file ...`. Explicit local
+   public-key pin outside bundle; schema 3 only; no install, artifact execution,
+   runtime DB inspection/migration/restore, key generation/rotation or downloader.
+   ADR 0010 is only partially accepted; its remaining migration/apply policies
+   must not be silently marked accepted.
+2. **Component logs:** first local transport-only slice, units from the explicit
+   protected topology plan, OS journal permissions without sudo, bounded metadata
+   and classified systemd events, **no raw MESSAGE**. Gateway/hardware remain
+   unsupported; no guessed unit names or implicit service actions.
+3. **First OS apply contract, approved but NOT implemented:**
+   `setup --apply [--start]`, exactly compute-only LAN/one generated SSH unit;
+   fixed `/etc/systemd/system` and private `/var/lib/dutkit-os-setup`; existing
+   verified nonroot account/dependencies/keys; local root plus exact TTY-digest
+   approval. No enable-on-boot, package/account/sshd/binary/DB changes. Uncertain
+   service commands leave recovery-required journal and block replay. Default
+   `--plan` stays offline; OS preview requires explicit `--plan --local`.
+   **Actual apply acceptance only in the disposable Debian VM, never the developer
+   host.** Initial approval interaction aborted; a repeated interaction explicitly
+   selected “Да, узкий compute apply”. The owner then asked what the question was;
+   it was explained, without expanding authority, and work was subsequently paused.
+
+No physical devices, DTR/RTS, flash/reset/power or developer-host service/SSH/
+firewall changes were authorized. Do not confuse VM fixture installation with
+product setup. The product OS executor remains absent at this checkpoint.
+
+## Latest verified software
+
+- Parent integrated gate: **460 Rust test executions PASS**, fmt and workspace
+  all-target Clippy `-D warnings`; log
+  `/tmp/opencode/dutkit-component-logs-native-gate.log`.
+- Locked release build PASS. Current files:
+  - dutkit `bea29309fd98c8db0d5837f0f7704f2b257ea88e29c321cb2ef50e9759b13711`
+  - dutkitd `7f16cf740db0688528d1b5abe32501bbad1869a41bd9b9cea8b3cc0ce651f69b`
+- Actual Debian 13 TCG VM **PASS**, phase complete:
+  `/tmp/opencode/dutkit-vm-6ctu7r11/report.json`. Includes manual gateway lifecycle,
+  byte-exact CLI-generated SSH transport unit execution, CLI/MCP, local/combined
+  doctor, metadata-only component logs, stopped-service invariance and unprivileged
+  journal access without changing groups. Cleanup/unchanged isolation PASS.
+  This is same-guest logical LAN and manual installation, NOT a product installer.
+- VM offline guards: **41 PASS** before the latest actual run. VM guest/log hook
+  changes remain uncommitted in `tests/vm/guest.py` and `test_guards.py`.
+- Core signed-release verifier GREEN d92d2a5: 14 integration and 3 private release
+  tests; full core suite 170 PASS at that checkpoint. CLI adds 4 actual-process
+  release-plan tests. Explicit current-UID protected inputs, domain-separated
+  strict Ed25519, streaming hashes, ELF64 target checks and mutation guards.
+- Independent OpenSSL + actual CLI signed-candidate acceptance **PASS**:
+  `/tmp/opencode/dutkit-releases-uc4910fd/report.json`, repeated positive review
+  and **29 negative cases**, 18 Python guards; GREEN 54bd05a. Ephemeral TEST KEY,
+  not an official release/production trust root. Inputs were CLI 8a8b0958… / daemon
+  7f16cf74… (before component logs), not the latest CLI above. Cargo binaries had
+  nlink 2; explicit single-link copies in
+  `/tmp/opencode/dutkit-release-inputs-759pkk8g/` preserved identical hashes rather
+  than weakening hardlink rejection. Earlier i9a4t0oo attempt failed preflight.
+- Component logs GREEN 563c7a3: 8 unit/owned-fixture + 4 actual CLI tests and
+  focused Clippy PASS. No developer-host journals/services probed.
+- Managed process-crash recovery GREEN 8be2a27: six real child exits around actual
+  apply/recovery boundaries, explicit approval, OS-lock release, original backup
+  and foreign preservation. No production crash hook; not a power-loss proof.
+- Canonical deadline fix a7e83dd: real authenticated middleware GET/HEAD 504
+  TIMEOUT versus POST/DELETE 503 OUTCOME_UNKNOWN. CLI input-rejection fix ad74e9f
+  accepts documented 405/413 INVALID_ARGUMENT only, other mismatches remain invalid.
+- Latest seven-case transport rerun before signed-review dependencies: **7 PASS**,
+  14 real OpenCode/Codex completions and cleanup:
+  `/tmp/opencode/dutkit-topology-2es48jpm/report.json` (CLI 1d433fa6… / daemon9b1e299e…).
+- Real native-profile timed MCP clients PASS:
+  `/tmp/opencode/dutkit-clients-opu304i5/report.json`; growing bounded UART history
+  and successor cursor rejection; 17 Python client guards. These hashes precede
+  the last signed-review/log additions; do not attribute them to newer binaries.
+
+## Uncommitted integration and next actions AFTER resume
+
+- `release_cli.rs`, parent main/network wiring, CLI fixture dev-dependencies/tests,
+  workflow/snapshot guards, VM logs hook, docs and handoff updates are uncommitted.
+  Existing local GREEN/RED commits after a74e929 have not been pushed.
+- Docker source gate last completed for **422** tests, not the latest 460:
+  snapshot `ce50f242b7590b06cc72b92e45191550bcdef70232cd3322d9052497c6b0acf6`,
+  image `sha256:bf11427e37837d8ea3de6241195541334cb9776f3bcb79a9fc852ba86799b059`.
+  Re-run against the final integrated tree. Latest Python Docker source guards:
+  13 PASS, release harness Python only; no private keys/pins/signatures/runtime.
+- New immutable CI refs and VM/release offline guard discovery are wired locally,
+  but not yet verified by a new GitHub run. Native baseline CI run 46803788123 PASS
+  does not prove this later tree. Cargo audit is **not installed**; no audit PASS
+  claimed and no host tool installation performed.
+- The optional signed-review payload/acceptance INSIDE the VM is NOT implemented.
+  Its public test candidate/pin were inspected but not copied. Do not claim it ran.
+- Before publication: integrate accurate latest docs/handoffs, run full gate and
+  Python suites, relevant final binary acceptance, secret/runtime scan of working
+  tree/staging/history, review diff, commit with required co-author and push without
+  force via existing SSH. Await both native CI jobs. Do not publish unfinished WIP
+  as verified merely because the owner paused for an app update.
+- On resumption implement the explicitly approved narrow OS-setup profile as a
+  new bounded slice; read prior contract above. No OS-setup source file exists yet.
+
+## Publication and storage notes
+
+Required final trailer: `Co-authored-by: GPT-6.1 Sol (OpenAI) <noreply@openai.com>`.
+Repo: existing PUBLIC https://github.com/petrovichkr/dutkit; no force push/new repo.
+HTTPS token lacks workflow scope; use command-local existing SSH options from 0017.
+Old task runtime archives were moved intact to
+`/var/tmp/dutkit-acceptance-archive-w814hlzs/`, with original /tmp paths preserved
+as symlinks after tmpfs filled. No evidence data or foreign Docker resources deleted.

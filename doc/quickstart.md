@@ -52,6 +52,10 @@ target/release/dutkit --endpoint http://127.0.0.1:18765 \
   --token-file "$LAB/alice.token" --output json devices list
 target/release/dutkit --endpoint http://127.0.0.1:18765 \
   --token-file "$LAB/alice.token" --output json debug status bench-probe-01
+target/release/dutkit --endpoint http://127.0.0.1:18765 \
+  --token-file "$LAB/alice.token" --output json connect
+target/release/dutkit --endpoint http://127.0.0.1:18765 \
+  --token-file "$LAB/alice.token" --output json status
 ```
 
 Readiness is JSON on daemon stderr, with `backend: "mock"`; daemon stdout is empty.
@@ -84,6 +88,12 @@ lease never inherits the previous lease's bytes or cursors. The explicit startup
 fixture is a one-shot synthetic source, not a physical or timed UART collector.
 See [UART scope](uart-logs.md).
 
+For a separate explicit timed mock, use empty `bytes` and
+`"log_source":"mock-uart-ticks-v1"` on the UART fixture before startup. It emits
+fixed binary ticks only under a live authorized lease. This does not open a port,
+accept arbitrary bytes/periods or replay the one-shot fixture; see
+[timed collector](mock-uart-collector.md).
+
 ## Fixed mock exchange jobs
 
 ```sh
@@ -109,6 +119,11 @@ target/release/dutkit --output json doctor --topology "$LAB/topology.toml" --hos
 The draft contains example hosts/paths. These commands do not connect to them,
 install packages or start services. Doctor reports skipped operational checks
 explicitly. See [topology plans](topology-plans.md).
+
+To additionally check the explicitly selected gateway HTTP/MCP endpoint, use
+`doctor --topology "$LAB/topology.toml" --host compute --gateway` with the same
+global endpoint and token-file options. It does not infer a target from the
+draft, start SSH or write a client profile. See [gateway diagnostics](gateway-diagnostics.md).
 
 [Managed-file lifecycle](managed-lifecycle.md) supports a separate existing private
 0700 root and a protected TOML bundle. `--plan` is read-only; `--apply` requires a

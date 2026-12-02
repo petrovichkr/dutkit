@@ -36,6 +36,11 @@ No complete implementation stage has been accepted yet.
 | [Credentials](credential-admin.md), [UART](uart-logs.md) / [exchange jobs](uart-exchange.md), [operator socket](operator-socket.md) | Local PoC continuation | Actual binaries and common worker paths tested; physical collection absent |
 | [Topology plans](topology-plans.md), [managed lifecycle](managed-lifecycle.md), [SSH acceptance](topology-acceptance.md) | E/E2 bounded software work | Topology plans, approved private-file apply; actual isolated transport evidence separately scoped |
 | [Debug status](debug-status.md) | Shared read-only status endpoint | Explicit mock service state only, no physical/debug-service probe |
+| [Timed mock collector](mock-uart-collector.md), [gateway diagnostics](gateway-diagnostics.md) | Hardware-free C/E continuations | Fresh file authority per append/dispatch; no physical UART or implicit host changes |
+| [Generated template acceptance](generated-template-acceptance.md) | Actual CLI-generated SSH/systemd validation | OpenSSH effective policies and static systemd verifier; not runtime VM installation |
+| [Local doctor](local-doctor.md) | Explicit current-machine read-only checks | Named bounded subprocesses; no implicit SSH/device/service changes |
+| [Debian VM acceptance](vm-acceptance.md) | Actual isolated guest systemd/mock lifecycle | Manual fixture installation, not product installer or physical/udev acceptance |
+| [ADR 0010](adr/0010-release-trust-and-migration-policy.md) | Release trust and migration policy | Proposal only; owner decisions required before product upgrade implementation |
 | [Open contracts](open-contracts.md) | Specific owner decisions still needed | Questions, not approved defaults |
 
 The Russian specification is currently the authoritative requirements document.
@@ -59,5 +64,5 @@ and verification of its implementation are separate events.
 
 Use only `doc/` for product documentation; `.agents/` contains agent workflows.
 The next implementation session starts with the
-[current handoff](../.agents/handoffs/0016-software-roadmap.md), then the
+[current handoff](../.agents/handoffs/0017-remaining-software.md), then the
 [implementation baseline](../.agents/handoffs/0006-mock-worker.md).

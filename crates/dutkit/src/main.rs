@@ -4,11 +4,13 @@ use dutkit_protocol::ErrorCode;
 use serde_json::json;
 use std::{io::Read, path::PathBuf, process::ExitCode};
 
+mod component_logs;
 mod lifecycle_cli;
 mod managed_cli;
 mod network;
 #[cfg(target_os = "linux")]
 mod operator;
+mod release_cli;
 
 const MAX_CONFIG_BYTES: u64 = 1_048_576;
 
@@ -40,6 +42,10 @@ enum Output {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Read bounded local transport journal metadata; never raw messages or services control.
+    Logs(component_logs::LogsArgs),
+    /// Verify a local Ed25519 bundle and review upgrade; never install or execute it.
+    Upgrade(release_cli::UpgradeArgs),
     /// Read explicit mock debug state; never start services or access target memory.
     Debug {
         #[command(subcommand)]
@@ -155,6 +161,16 @@ async fn main() -> ExitCode {
     }
     let output_json = matches!(cli.output, Output::Json);
     match &cli.command {
+        Command::Logs(args) => {
+            return ExitCode::from(
+                component_logs::run(args, matches!(cli.output, Output::Json)).await,
+            );
+        }
+        Command::Upgrade(args) => {
+            return ExitCode::from(
+                release_cli::run(args, matches!(cli.output, Output::Json)).await,
+            );
+        }
         Command::Managed { command } => {
             return ExitCode::from(managed_cli::run(command, output_json).await);
         }

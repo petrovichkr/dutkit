@@ -31,6 +31,8 @@ def allowed(name):
         return False
     if path.parts[:2] in {("tests", "topology"), ("tests", "vm")}:
         return path.suffix == ".py" or name in {"tests/topology/Dockerfile", "tests/vm/Dockerfile", "tests/vm/lab.toml"}
+    if path.parts[:2] == ("tests", "releases"):
+        return path.suffix == ".py"
     return name in ROOT_FILES or (
         (path.parts[0] in TREES or path.parts[:2] == ("tests", "docker")
          or (path.parts[:2] == ("tests", "transport_probe") and path.suffix == ".rs")
@@ -70,7 +72,7 @@ def source_names(root, includes):
         name = path.relative_to(root).as_posix()
         if path.is_file() and allowed(name):
             names.add(name)
-    for tree in ("tests/topology", "tests/vm"):
+    for tree in ("tests/topology", "tests/vm", "tests/releases"):
         for path in root.joinpath(tree).rglob("*"):
             name = path.relative_to(root).as_posix()
             if path.is_file() and allowed(name):

@@ -23,7 +23,9 @@ OpenCode 2.2.7 and Codex 0.172.0 have invoked the real mock service. See the
 [gateway guide](doc/http-mcp-cli.md) and [client evidence](doc/client-acceptance.md).
 Local config validation remains available. UART logs are lease-private bounded
 base64 bytes, and fixed opt-in mock exchanges return durable idempotent jobs.
-The synthetic startup byte source is one-shot, not a physical or timed UART collector.
+The default startup byte source is one-shot. An explicitly enabled fixed timed
+mock source also collects lease-private ticks on the worker thread, with fresh
+file-backed authentication on every append. Neither source opens a physical UART.
 Topology commands are review-only. Managed-file lifecycle can apply changes only
 inside an explicit private root after exact interactive approval; it does not install
 or start host services. Signed release distribution and verified hardware support are unavailable.
@@ -92,6 +94,12 @@ See the [documentation map](doc/README.md) for their status and authority.
 - [Topology plans](doc/topology-plans.md), [managed-file lifecycle](doc/managed-lifecycle.md)
   and [isolated SSH acceptance](doc/topology-acceptance.md) — explicit scope, not full deployment readiness.
 - [Mock debug status](doc/debug-status.md) — safe read-only state, not an OpenOCD or hardware probe.
+- [Timed mock collection](doc/mock-uart-collector.md), [gateway diagnostics](doc/gateway-diagnostics.md)
+  and [generated template acceptance](doc/generated-template-acceptance.md).
+- [Local doctor](doc/local-doctor.md) — opt-in, bounded OS/package/version/unit
+  observations; never installation, service start/reload or hardware discovery.
+- [Debian VM acceptance](doc/vm-acceptance.md) — actual isolated TCG/systemd mock
+  lifecycle; manual test installation is not a product OS installer.
 - [Roadmap](doc/roadmap.md) — implementation stages and acceptance criteria.
 - [Contributing](CONTRIBUTING.md).
 
@@ -107,7 +115,7 @@ architectural experience; compatibility with labgrid is not claimed.
 ## Development and agent workflow
 
 Start with [AGENTS.md](AGENTS.md) and the [agent workflow guide](.agents/README.md).
-The [current handoff](.agents/handoffs/0016-software-roadmap.md) captures
+The [current handoff](.agents/handoffs/0017-remaining-software.md) captures
 implementation, verification and blockers; [deployment requirements](.agents/handoffs/0007-deployment-roles.md)
 record the approved roles and Docker authorization. The [implementation baseline](.agents/handoffs/0006-mock-worker.md)
 records runtime progress, verification evidence and open contracts.
