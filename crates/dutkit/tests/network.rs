@@ -401,6 +401,32 @@ fn lease_scope_is_required_and_strict_for_acquire_and_renew_responses() {
     }
 }
 #[test]
+fn documented_method_and_body_rejections_remain_structured_invalid_arguments() {
+    for status in [405, 413] {
+        let (out, request) = run(&["lease", "acquire", "board"], status,
+            json!({"ok":false,"request_id":"rejected-1","error":{
+                "code":"INVALID_ARGUMENT","message":"untrusted-secret-path","retryable":true
+            }}).to_string(), "");
+        assert!(request.starts_with("POST "));
+        assert_eq!(out.status.code(), Some(2), "documented HTTP {status} rejection");
+        let envelope: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(envelope["error"]["code"], "INVALID_ARGUMENT");
+        assert_eq!(envelope["error"]["retryable"], false);
+        assert_eq!(envelope["request_id"], "rejected-1");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("untrusted-secret"));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("untrusted-secret"));
+    }
+    for code in ["UNAUTHORIZED", "OUTCOME_UNKNOWN", "TIMEOUT"] {
+        let (out, _) = run(&["lease", "acquire", "board"], 413,
+            json!({"ok":false,"request_id":"mismatched-1","error":{
+                "code":code,"message":"untrusted-secret","retryable":false
+            }}).to_string(), "");
+        assert_eq!(out.status.code(), Some(8));
+        assert!(out.stdout.is_empty(), "other status/code mismatches must remain invalid");
+    }
+}
+
+#[test]
 fn errors_use_domain_codes_not_just_http_status_and_never_server_messages() {
     for (code, status, exit) in [
         ("UNAUTHORIZED", 401, 3),
