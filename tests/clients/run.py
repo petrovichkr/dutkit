@@ -55,7 +55,12 @@ def stop(process):
 def redact(text, token):
     text = text.replace(token, "[REDACTED]") if token else text
     text = text.replace("fixture-not-a-secret", "[REDACTED]")
-    return re.sub(r"(?i)Bearer\s+[^\s\"']+", "Bearer [REDACTED]", text)
+    # This one literal contains no credential and must remain usable in native
+    # config proposals. Exact equality only: a suffix or another variable is not
+    # an escape hatch for a real bearer value.
+    return re.sub(r"(?i)Bearer\s+[^\s\"']+", lambda match:
+                  match.group(0) if match.group(0) == "Bearer {env:DUTKIT_MCP_BEARER}"
+                  else "Bearer [REDACTED]", text)
 
 
 def command(args, cwd, env, root, label, timeout=60, token="", expected_code=0):
@@ -109,6 +114,8 @@ def ready(process, deadline):
 
 def native_profile(client, profile, endpoint):
     import tomllib
+    if not isinstance(profile, dict):
+        raise ValueError("native profile proposal is missing or invalid")
     if len(json.dumps(profile)) > 8192:
         raise ValueError("native profile proposal exceeds bound")
     if client == "opencode":
@@ -281,6 +288,11 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
     if connected.get("ok") is not True or connected["data"].get("profile_written") is not False:
         raise RuntimeError("actual connect did not return read-only native profile proposals")
     profiles = connected["data"]["profile_plans"]
+    if (profiles.get("credentials_embedded") is not False or profiles.get("merge_required") is not True
+            or profiles.get("required_environment") != "DUTKIT_MCP_BEARER"):
+        raise RuntimeError("actual connect returned unsafe profile metadata")
+    for client in ("opencode", "codex"):
+        native_profile(client, profiles.get(client), endpoint)
     inventory = json.loads(command(alice + ["devices", "list"], cli_root, env, cli_root,
                                    "inventory", timeout=15, token=alice_token))
     expected_ids = sorted(item["device_id"] for item in inventory["data"])
@@ -479,6 +491,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except ValueError:
+        print("client acceptance: invalid native profile or acceptance metadata", file=sys.stderr)
+        raise SystemExit(1)
     except (RuntimeError, OSError) as error:
         print(f"client acceptance: {error}", file=sys.stderr)
         raise SystemExit(1)
