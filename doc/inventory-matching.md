@@ -57,6 +57,47 @@ Generation/availability остаются ответственностью сущ
 промежуточный offline. Изменение любого наблюдаемого поля меняет source. Проверки
 непосредственно перед I/O, неизвестный outcome и recovery не реализуются заново.
 
+## Локальный bridge к утверждённому каталогу
+
+[`dutkitd::inventory::match_catalog`](../crates/dutkitd/src/inventory.rs) — чистый
+локальный binding/review plan, не новый transport contract. Принимает immutable
+`DeviceCatalog` и явно переданный `Snapshot`, возвращает только известные logical
+IDs и `Offline`, `Unique(MatchedEndpoint)` либо `Ambiguous`. Новые наблюдения не
+добавляют устройства, группы или capabilities; catalog не изменяется. Результат
+не сериализуется, не клонируется и заимствует snapshot, не выдавая lifetime-free
+handle. `Debug` скрывает serial, пути, canonical source и comparison digest.
+
+Используются только существующие selectors, без расширения TOML/schema:
+
+- `Usb`: точные VID/PID/serial и строго kind `Usb`. Совпадение нескольких ports
+  остаётся неоднозначным: существующая конфигурация не умеет уточнить port.
+- `DebugProbe`: точный serial и kind `UsbDebug` среди **всех** VID/PID; одинаковый
+  serial нескольких endpoints не разрешается выбором первого.
+- `Uart`: точный `by_id` и kind `UsbUart` по caller-supplied `identity_path`.
+  Это не поиск symlink target: caller обязан согласованно представить alias
+  утверждённого by-id endpoint. Путь `/dev/ttyUSB…` сам по себе не совпадёт с
+  `/dev/serial/by-id/…`. Host canonicalization, sysfs/udev и чтения `/dev` нет.
+- Новые pure queries `match_serial` и `match_endpoint_path` используют тот же
+  unique-match helper, не раскрывая список raw records. Selector, который нельзя
+  представить валидным observation, остаётся offline, без изменения core schema.
+- Защитная проверка нескольких claims одного snapshot record переводит **все**
+  такие claims в `Ambiguous`. Текущая строгая конфигурация уже исключает одинаковые
+  same-kind selectors; duplicate paths разных kinds отклоняются самим snapshot.
+  Группировка физических плат по descriptors не угадывается.
+
+`MatchedEndpoint::local_comparison_identity()` вычисляет domain-separated SHA-256
+от полного canonical source и возвращает redacted `DeviceIdentity` фиксированного
+размера (prefix + 64 hex digits). Это устраняет несовместимость пределов source
+и core identity (1024 bytes), но **не** вводит глобальный публичный identifier,
+credential или гарантию непрерывности между snapshots. Raw source остаётся
+доступен только через чувствительную локальную границу handle. Digest также
+нельзя публиковать. Отдельный offline между unplug/replug нельзя пропускать.
+
+`Unique` означает **matched, не ready**. Bridge не создаёт adapters, не строит
+`ObservationState::Ready`, не вызывает GatewayCore/worker, не меняет observations,
+leases, jobs, authorization или SQLite. Реальные discovery, explicit readiness
+observation и проверка непосредственно перед I/O остаются отдельной работой.
+
 ## Проверки и границы доказательства
 
 [`tests/inventory.rs`](../crates/dutkit-hardware/tests/inventory.rs) проверяет
@@ -74,4 +115,28 @@ synthetic unplug/replug/replacement, bounds, redaction и canonical encoding.
 Полный repository gate и Docker acceptance выполняются интегрирующей сессией.
 Coverage percentage не измерялся. Реальная стабильность descriptors, kernel/udev,
 USB hotplug, permission checks и утверждённое физическое оборудование здесь
-не проверялись. Связь с core config/worker/public inventory ещё не реализована.
+не проверялись. Связь с worker/public inventory ещё не реализована.
+
+Проверки software-only bridge (journey: trusted local adapter сопоставляет только
+утверждённый каталог, без activation или расширения policy):
+
+- RED checkpoint `22b1343`: `cargo test -p dutkitd --test inventory --locked`
+  → ожидаемый `E0432`, отсутствующий модуль `dutkitd::inventory`.
+- Та же команда после реализации → **8 passed**: offline, debug ambiguity во
+  всех VID/PID и обоих порядках, multiport UART, USB kind/VID/PID/serial,
+  unplug/replacement digest, unchanged membership/capabilities и redaction.
+- `cargo test -p dutkit-hardware --test inventory_bridge --locked` → **3 passed**:
+  pure queries, aliases/kind, duplicate/noncanonical paths.
+- `cargo test -p dutkitd --lib inventory --locked` → **1 passed**: все конфликтующие
+  claims отклонены, независимый endpoint сохранён.
+- `cargo test -p dutkitd --doc --locked` → **1 passed**, compile-fail lifetime proof.
+- `cargo test -p dutkit-hardware --locked` → **29 passed**.
+- `cargo clippy -p dutkitd --test inventory --locked -- -D warnings` и
+  `cargo clippy -p dutkit-hardware --all-targets --locked -- -D warnings` → PASS.
+- `cargo clippy -p dutkitd --all-targets --locked -- -D warnings` → PASS после
+  устранения временного compile blocker в параллельной collector-ветке работы.
+
+Coverage percentage для bridge не измерялся. Repository gate запускался, но на
+момент проверки остановился на форматировании параллельно изменяемых CLI/worker
+файлов вне этого среза; окончательный полный gate выполняет интегрирующая сессия.
+HTTP/MCP DTO не менялись. Этап D целиком и аппаратная готовность не заявляются.

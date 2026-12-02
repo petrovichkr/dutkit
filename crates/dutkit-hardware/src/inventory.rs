@@ -238,11 +238,40 @@ impl Snapshot {
     }
 
     pub fn match_selector(&self, selector: &UsbSelector) -> Result<Match<'_>, InventoryError> {
+        self.unique_match(|record| selector.matches(&record.observed))
+    }
+
+    /// Exact kind and serial only, across every observed VID/PID. Does not
+    /// inherit parent values or select the first of several matching endpoints.
+    pub fn match_serial(
+        &self,
+        kind: DeviceKind,
+        serial: &str,
+    ) -> Result<Match<'_>, InventoryError> {
+        self.unique_match(|record| {
+            record.observed.kind == kind && record.observed.serial.as_deref() == Some(serial)
+        })
+    }
+
+    /// Exact caller-supplied endpoint identity path, not physical ID_PATH.
+    /// Alias resolution/canonicalization is the caller's responsibility; no I/O.
+    pub fn match_endpoint_path(
+        &self,
+        kind: DeviceKind,
+        path: &str,
+    ) -> Result<Match<'_>, InventoryError> {
+        self.unique_match(|record| record.observed.kind == kind && record.identity_path == path)
+    }
+
+    fn unique_match(
+        &self,
+        matches: impl Fn(&SnapshotRecord) -> bool,
+    ) -> Result<Match<'_>, InventoryError> {
         let mut matches = self
             .records
             .iter()
             .enumerate()
-            .filter(|(_, record)| selector.matches(&record.observed));
+            .filter(|(_, record)| matches(record));
         let Some((index, record)) = matches.next() else {
             return Ok(Match::Offline);
         };

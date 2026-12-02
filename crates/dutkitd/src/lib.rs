@@ -3,6 +3,7 @@ pub mod api;
 pub mod auth;
 pub mod auth_file;
 mod http_auth;
+pub mod inventory;
 pub mod operator_policy;
 #[cfg(target_os = "linux")]
 pub mod operator_socket;
