@@ -96,6 +96,18 @@ fn ttl_and_identity_are_checked_before_dispatch() {
             .is_err()
         );
         assert!(!called);
+        assert_eq!(
+            core.job(&alice, &job.id).unwrap().state,
+            if changed_identity {
+                JobState::OutcomeUnknown
+            } else {
+                JobState::Failed
+            }
+        );
+        assert_eq!(
+            core.blocked_group("bench-board-01").unwrap().is_some(),
+            changed_identity
+        );
         let mut new_key = spec.clone();
         new_key.idempotency_key = id("new-key");
         assert!(core.queue_exchange(&alice, &new_key).is_err());
@@ -192,6 +204,10 @@ fn uncertain_completion_and_panic_never_allow_another_callback() {
         Err(JournalError::Domain(ErrorCode::OutcomeUnknown))
     );
     assert!(!called);
+    assert_eq!(
+        core.job(&alice, &first.id).unwrap().state,
+        JobState::Running
+    );
     // Restart must retain both the key and recovery block for this dispatch.
     drop(core);
     let mut core =
@@ -535,7 +551,7 @@ fn execution_is_once_and_uses_exchange_policy() {
     core.start_exchange(&alice, &job.id).unwrap();
     let mut calls = 0;
     assert!(
-        core.dispatch_exchange(&revoked, &job.id, || {
+        core.dispatch_exchange(&context("bob"), &job.id, || {
             calls += 1;
             Completion::SafeSuccess
         })
@@ -558,4 +574,78 @@ fn execution_is_once_and_uses_exchange_policy() {
     assert_eq!(calls, 1);
     assert_eq!(core.exchange_spec(&alice, &job.id).unwrap(), spec);
     assert!(core.exchange_spec(&context("bob"), &job.id).is_err());
+}
+
+#[test]
+fn dispatch_validation_expiry_settles_without_claim_or_callback() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = SharedClock::default();
+    let alice = context("alice");
+    let mut core = GatewayCore::open(&dir.path().join("db"), catalog(), clock.clone()).unwrap();
+    ready(&mut core);
+    let request = spec(&mut core, &alice);
+    let job = core.queue_exchange(&alice, &request).unwrap().job;
+    core.start_exchange(&alice, &job.id).unwrap();
+    clock.0.store(3600, std::sync::atomic::Ordering::SeqCst);
+    let mut calls = 0;
+    assert_eq!(
+        core.dispatch_exchange(&alice, &job.id, || {
+            calls += 1;
+            Completion::SafeSuccess
+        }),
+        Err(JournalError::Domain(ErrorCode::LeaseExpired))
+    );
+    assert_eq!(calls, 0);
+    assert_eq!(core.job(&alice, &job.id).unwrap().state, JobState::Failed);
+    let replay = core.queue_exchange(&alice, &request).unwrap();
+    assert!(!replay.created);
+    assert_eq!(replay.job.id, job.id);
+    assert_eq!(replay.job.state, JobState::Failed);
+    assert!(core.blocked_group("bench-board-01").unwrap().is_none());
+    core.release(&alice, &request.lease_id).unwrap();
+    let successor = spec(&mut core, &alice);
+    assert_ne!(successor.lease_id, request.lease_id);
+}
+
+#[test]
+fn revoked_owner_dispatch_settles_only_an_unclaimed_running_exchange() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice = context("alice");
+    let revoked = AccessContext::new(id("alice"), Role::Observer, id("revoked"));
+    let mut core =
+        GatewayCore::open(&dir.path().join("db"), catalog(), ManualClock::default()).unwrap();
+    ready(&mut core);
+    let request = spec(&mut core, &alice);
+    let job = core.queue_exchange(&alice, &request).unwrap().job;
+    core.start_exchange(&alice, &job.id).unwrap();
+    assert_eq!(
+        core.dispatch_exchange(&revoked, &job.id, || panic!("must not dispatch")),
+        Err(JournalError::Domain(ErrorCode::Forbidden))
+    );
+    assert_eq!(core.job(&alice, &job.id).unwrap().state, JobState::Failed);
+    assert_eq!(
+        core.queue_exchange(&alice, &request).unwrap().job.state,
+        JobState::Failed
+    );
+}
+
+#[test]
+fn dispatch_validation_cannot_settle_a_legacy_read_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice = context("alice");
+    let mut core =
+        GatewayCore::open(&dir.path().join("db"), catalog(), ManualClock::default()).unwrap();
+    ready(&mut core);
+    let request = spec(&mut core, &alice);
+    let job = core
+        .queue_read(&alice, request.device_id.as_str(), &request.lease_id)
+        .unwrap();
+    core.start_read(&alice, &job.id).unwrap();
+    assert_eq!(
+        core.dispatch_exchange(&alice, &job.id, || panic!("must not dispatch")),
+        Err(JournalError::Domain(ErrorCode::InvalidArgument))
+    );
+    assert_eq!(core.job(&alice, &job.id).unwrap().state, JobState::Running);
+    core.complete_read(&alice, &job.id, Completion::SafeSuccess)
+        .unwrap();
 }
