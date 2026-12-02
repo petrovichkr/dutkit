@@ -29,6 +29,36 @@ use tokio::sync::oneshot;
 
 type Sdk = RunningService<RoleClient, ClientConfig>;
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_connect_and_status_check_actual_gateway_without_leases_io_or_profile_writes() {
+    let fixture = Fixture::new();
+    let mut gateway = Gateway::start(&fixture).await;
+    let connected = gateway.cli(&fixture, 0, &["connect"]).await;
+    let connected = &connected.success()["data"];
+    assert_eq!(connected["mcp_compatible"], true);
+    assert_eq!(connected["tool_count"], 11);
+    assert_eq!(connected["profile_written"], false);
+    assert_eq!(connected["hardware_verified"], false);
+    let status = gateway.cli(&fixture, 0, &["status"]).await;
+    let status = &status.success()["data"];
+    assert_eq!(status["backend"], "mock");
+    assert_eq!(status["devices"].as_array().unwrap().len(), 3);
+    assert_eq!(status["transport_service_verified"], false);
+    assert_eq!(status["hardware_verified"], false);
+    assert!(status["devices"].as_array().unwrap().iter().all(|d| d["leased"] == false));
+    let revoked = fs::read(&fixture.paths.credentials).unwrap();
+    let mut credentials = CredentialFile::parse(&revoked).unwrap();
+    credentials.revoke(&id("alice-key")).unwrap();
+    private_file(&fixture.paths.credentials, &credentials.to_json().unwrap());
+    gateway.cli(&fixture, 0, &["connect"]).await.error(3, "UNAUTHORIZED");
+    gateway.cli(&fixture, 0, &["status"]).await.error(3, "UNAUTHORIZED");
+    let report = gateway.shutdown().await;
+    assert!(report.read_attempts.values().all(|count| *count == 0));
+    assert!(report.exchange_attempts.values().all(|count| *count == 0));
+    assert!(!fixture._directory.path().join("opencode.json").exists());
+    assert!(!fixture._directory.path().join("config.toml").exists());
+}
+
 async fn terminal_job(sdk: &Sdk, job: &str) -> Value {
     // Normal bounded job polling, not retrying an exchange or hiding failures.
     for _ in 0..128 {
