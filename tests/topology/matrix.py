@@ -288,6 +288,7 @@ def accept(lab, owned):
     print("CASE " + lab.scenario + " actual CLI/MCP and explicit placements", flush=True)
     cli("health")
     cli("devices", "list")
+    run.accept_diagnostics(cli)
     on_compute(["python3", "/fixture/peer.py", "protocol", str(endpoint_port)])
     lease = cli("lease", "acquire", "bench-uart-01")["data"]["lease_id"]
     if cli("lease", "acquire", "bench-probe-01", expected=4).get("error", {}).get("code") != "BUSY":

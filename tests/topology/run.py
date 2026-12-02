@@ -213,6 +213,25 @@ def provision(lab, owned, args):
     provision_product(lab, owned, args)
 
 
+def accept_diagnostics(cli):
+    connected = cli("connect")
+    data = connected.get("data", {})
+    if (connected.get("ok") is not True or data.get("mcp_compatible") is not True
+            or not isinstance(data.get("tool_count"), int) or data["tool_count"] < 11
+            or data.get("profile_written") is not False or data.get("hardware_verified") is not False
+            or data.get("health", {}).get("backend") != "mock"):
+        raise RuntimeError("actual connect did not verify MCP without profile/hardware side effects")
+    status = cli("status")
+    data = status.get("data", {})
+    devices = data.get("devices", [])
+    if (status.get("ok") is not True or data.get("backend") != "mock"
+            or data.get("hardware_verified") is not False or data.get("atomic_snapshot") is not False
+            or data.get("transport_service_verified") is not False
+            or sorted(item.get("device_id", "") for item in devices) != ["bench-probe-01", "bench-uart-01", "bench-usb-01"]
+            or any(item.get("leased") is not False for item in devices)):
+        raise RuntimeError("actual status is missing authorized inventory or overclaims operational health")
+
+
 def accept(lab):
     # -f exits only after successful SSH auth and local bind; no startup retries.
     forward = ssh("machine", "gateway")
@@ -228,6 +247,7 @@ def accept(lab):
     print("CASE actual workstation SSH → compute CLI → forwarding → gateway", flush=True)
     cli("health")
     cli("devices", "list")
+    accept_diagnostics(cli)
     lease = cli("lease", "acquire", "bench-uart-01")["data"]["lease_id"]
     cli("lease", "release", lease)
     lab.exec("workstation", engineer + ["python3 /fixture/peer.py protocol"], user="root")
