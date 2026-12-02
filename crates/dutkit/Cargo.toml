@@ -16,6 +16,9 @@ reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 tokio = { workspace = true, features = ["rt", "macros", "signal", "io-util", "net", "time", "process"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 ed25519-dalek.workspace = true

@@ -4,6 +4,7 @@ pub mod clock;
 pub mod config;
 pub mod gateway;
 pub mod lifecycle;
+pub mod os_setup;
 pub mod policy;
 pub mod protected_file;
 pub mod release;

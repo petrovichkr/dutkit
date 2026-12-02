@@ -1,7 +1,9 @@
-//! Local draft creation, review plans and explicitly opted-in read-only diagnostics.
+//! Local drafts, offline review, narrow OS setup and opt-in read-only diagnostics.
 #[path = "local_doctor.rs"]
 pub mod local_doctor;
-use clap::Args;
+#[path = "os_setup_cli.rs"]
+pub mod os_setup_cli;
+use clap::{ArgGroup, Args};
 use dutkit_core::{
     protected_file::read_private_file,
     topology::{ReviewablePlan, Topology},
@@ -15,14 +17,24 @@ const INPUT_ERROR: &str =
     "topology unavailable, unsafe or invalid; use a protected regular TOML file";
 
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("setup_mode").required(true).multiple(false).args(["plan", "apply"])))]
 pub struct SetupArgs {
     #[arg(long)]
     pub topology: PathBuf,
     #[arg(long)]
     pub host: String,
-    /// Required: this command cannot install or apply changes.
-    #[arg(long, required = true)]
+    /// Offline review by default; --local explicitly opts into OS observations.
+    #[arg(long)]
     pub plan: bool,
+    /// Fixed-path compute-only LAN setup; requires local root and exact TTY approval.
+    #[arg(long)]
+    pub apply: bool,
+    /// Observe THIS machine's OS prerequisites; never a remote probe.
+    #[arg(long)]
+    pub local: bool,
+    /// Explicitly start an inactive owned unit; requires --apply or --plan --local.
+    #[arg(long)]
+    pub start: bool,
 }
 
 #[derive(Debug, Args)]
@@ -57,11 +69,14 @@ pub fn load_plan(path: &Path, host: &str) -> Result<ReviewablePlan, &'static str
 }
 
 pub async fn setup(args: &SetupArgs, output_json: bool) -> u8 {
-    if !args.plan {
+    if args.plan == args.apply || (args.start && !args.apply && !args.local) {
         return failure(
-            "setup requires --plan; applying infrastructure changes is not implemented",
+            "setup requires exactly --plan or --apply; --start requires --apply or --plan --local",
             output_json,
         );
+    }
+    if args.apply || args.local {
+        return os_setup_cli::run(args, output_json).await;
     }
     match load_plan(&args.topology, &args.host) {
         Ok(plan) => emit(&json!({"ok": true, "data": plan}), output_json),

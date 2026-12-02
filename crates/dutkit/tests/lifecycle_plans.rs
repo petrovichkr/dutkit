@@ -74,7 +74,7 @@ fn actual_cli_creates_draft_then_reports_review_only_setup_and_doctor() {
 }
 
 #[test]
-fn setup_requires_explicit_plan_and_rejects_application_options() {
+fn setup_requires_explicit_mode_and_rejects_unconditional_approval() {
     assert!(
         Cli::try_parse_from([
             "test",
@@ -95,6 +95,18 @@ fn setup_requires_explicit_plan_and_rejects_application_options() {
             "--host",
             "compute",
             "--plan"
+        ])
+        .is_ok()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "test",
+            "setup",
+            "--topology",
+            "topology.toml",
+            "--host",
+            "compute",
+            "--apply"
         ])
         .is_ok()
     );
@@ -153,7 +165,10 @@ async fn exclusive_private_draft_then_review_only_setup_and_doctor() {
             &SetupArgs {
                 topology: path.clone(),
                 host: "compute".into(),
-                plan: true
+                plan: true,
+                apply: false,
+                local: false,
+                start: false,
             },
             true
         )
@@ -165,7 +180,10 @@ async fn exclusive_private_draft_then_review_only_setup_and_doctor() {
             &SetupArgs {
                 topology: path.clone(),
                 host: "compute".into(),
-                plan: false
+                plan: false,
+                apply: false,
+                local: false,
+                start: false,
             },
             true
         )
