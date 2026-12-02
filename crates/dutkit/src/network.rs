@@ -710,7 +710,14 @@ fn parse<T: DeserializeOwned + Serialize>(
     match &mut response {
         ApiResponse::Success(_) if status != StatusCode::OK => return Err(ClientError::Invalid),
         ApiResponse::Failure(failure) => {
-            if status.as_u16() != http_status(failure.error.code) {
+            // The published API also uses INVALID_ARGUMENT for transport-level
+            // method/body rejection. Only these documented exceptions are valid.
+            let input_rejection = failure.error.code == ErrorCode::InvalidArgument
+                && matches!(
+                    status,
+                    StatusCode::METHOD_NOT_ALLOWED | StatusCode::PAYLOAD_TOO_LARGE
+                );
+            if status.as_u16() != http_status(failure.error.code) && !input_rejection {
                 return Err(ClientError::Invalid);
             }
             // Messages are untrusted free text, not a credential-safe projection.
