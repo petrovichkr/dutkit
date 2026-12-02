@@ -78,6 +78,19 @@ class ClientsTest(unittest.TestCase):
             config = json.loads((root / "config/opencode/opencode.json").read_text())
             self.assertEqual(config["permissions"][1]["action"], "dutkit_lab_acquire")
 
+    def test_codex_explicit_uart_tool_permission_is_narrow(self):
+        import tomllib
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            isolated_env(root)
+            configure("codex", root, "http://127.0.0.1:12345/mcp", "http://127.0.0.1:12346/v1",
+                      tool="uart_read_logs")
+            server = tomllib.loads((root / "codex/config.toml").read_text())["mcp_servers"]["dutkit"]
+            self.assertEqual(server["enabled_tools"], ["uart_read_logs"])
+            self.assertEqual(list(server["tools"]), ["uart_read_logs"])
+            self.assertEqual(server["tools"]["uart_read_logs"]["approval_mode"], "approve")
+
     def test_ready_accepts_only_ephemeral_loopback(self):
         for address, valid in (("127.0.0.1:12345", True), ("0.0.0.0:12345", False),
                                ("127.0.0.1:0", False), ("127.0.0.1:99999", False)):
