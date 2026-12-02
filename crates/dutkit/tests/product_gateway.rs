@@ -39,6 +39,17 @@ async fn cli_connect_and_status_check_actual_gateway_without_leases_io_or_profil
     assert_eq!(connected["tool_count"], 11);
     assert_eq!(connected["profile_written"], false);
     assert_eq!(connected["hardware_verified"], false);
+    let topology = fixture._directory.path().join("topology.toml");
+    private_file(&topology, include_bytes!("../../../config/topology.example.toml"));
+    let diagnosed = gateway.cli(&fixture, 0, &["doctor", "--topology", topology.to_str().unwrap(), "--host", "compute", "--gateway"]).await;
+    let diagnosed = &diagnosed.success()["data"];
+    assert_eq!(diagnosed["scope"], "plan_and_gateway_diagnostics");
+    assert_eq!(diagnosed["operational_health_verified"], false);
+    let checks = diagnosed["checks"].as_array().unwrap();
+    for required in ["api_health", "mcp_catalog", "authorized_inventory"] {
+        assert!(checks.iter().any(|check| check["id"] == required && check["status"] == "pass"));
+    }
+    assert!(checks.iter().any(|check| check["id"] == "hardware" && check["status"] == "skipped"));
     let status = gateway.cli(&fixture, 0, &["status"]).await;
     let status = &status.success()["data"];
     assert_eq!(status["backend"], "mock");
