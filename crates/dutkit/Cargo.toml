@@ -14,7 +14,7 @@ serde_json.workspace = true
 serde.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
-tokio = { workspace = true, features = ["rt", "macros", "signal", "io-util", "net", "time"] }
+tokio = { workspace = true, features = ["rt", "macros", "signal", "io-util", "net", "time", "process"] }
 
 [dev-dependencies]
 tempfile.workspace = true

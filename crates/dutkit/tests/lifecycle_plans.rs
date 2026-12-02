@@ -174,6 +174,7 @@ async fn exclusive_private_draft_then_review_only_setup_and_doctor() {
                 topology: path.clone(),
                 host: "compute".into(),
                 gateway: false,
+                local: false,
             },
             true
         )

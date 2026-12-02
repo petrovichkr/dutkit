@@ -1,4 +1,6 @@
-//! Local draft creation and review-only stage-E helpers. No process executor.
+//! Local draft creation, review plans and explicitly opted-in read-only diagnostics.
+#[path = "local_doctor.rs"]
+pub mod local_doctor;
 use clap::Args;
 use dutkit_core::{
     protected_file::read_private_file,
@@ -40,6 +42,10 @@ pub struct DoctorArgs {
     /// Never infer a remote endpoint from topology or probe SSH/devices/services.
     #[arg(long)]
     pub gateway: bool,
+    /// Read-only OS, package, version and generated-unit checks on THIS machine.
+    /// Does not contact the selected host, SSH endpoints or hardware.
+    #[arg(long)]
+    pub local: bool,
 }
 
 /// Protected read and pure plan construction, also usable by embedding callers.
@@ -125,10 +131,17 @@ pub fn doctor_checks() -> Vec<DoctorCheck> {
 
 pub async fn doctor(args: &DoctorArgs, output_json: bool) -> u8 {
     match load_plan(&args.topology, &args.host) {
-        Ok(plan) => emit(
-            &json!({"ok": true, "data": {"scope": "plan_only", "operational_health_verified": false, "plan": plan, "checks": doctor_checks()}}),
-            output_json,
-        ),
+        Ok(plan) => {
+            let mut checks = doctor_checks();
+            if args.local {
+                checks.retain(|check| !matches!(check.id, "target_os" | "packages_services"));
+                checks.extend(local_doctor::checks(&plan).await);
+            }
+            emit(
+                &json!({"ok": true, "data": {"scope": if args.local { "local_machine" } else { "plan_only" }, "operational_health_verified": false, "plan": plan, "checks": checks}}),
+                output_json,
+            )
+        }
         Err(error) => failure(error, output_json),
     }
 }
