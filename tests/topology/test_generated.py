@@ -134,6 +134,47 @@ class GeneratedSafety(unittest.TestCase):
             generated.accept_host(None, Path(temporary), "colocated-all", {"files": [
                 {"path": "systemd/dutkit-redundant.service", "contents": "unit"}]}, {})
 
+    def test_empty_unit_set_is_explicitly_verified_not_unconditionally_not_run(self):
+        effective = "".join(key + " " + value + "\n" for key, value in generated.ENGINEER_POLICY.items()).encode()
+        lab = SimpleNamespace(exec=unittest.mock.Mock(return_value=SimpleNamespace(stdout=effective)))
+        with tempfile.TemporaryDirectory() as temporary:
+            result = generated.accept_host(lab, Path(temporary), "lan-compute", {"files": []}, {})
+        self.assertEqual(result["systemd"], {"status": "not-applicable", "count": 0, "units": {}})
+
+    def test_unit_paths_are_bounded_and_selected_without_execution(self):
+        valid = {"path": "systemd/dutkit-lab-machine.service", "contents": "[Service]\nExecStart=/usr/bin/ssh\n"}
+        self.assertEqual(generated.systemd_files({"files": [valid]}), [valid])
+        for path in ("systemd/../foreign.service", "systemd/x/y.service", "systemd/x.timer"):
+            with self.assertRaises(ValueError):
+                generated.systemd_files({"files": [{**valid, "path": path}]})
+        with self.assertRaises(ValueError):
+            generated.systemd_files({"files": [valid, valid]})
+        with self.assertRaises(ValueError):
+            generated.systemd_files({"files": [{**valid, "contents": "x" * 65537}]})
+
+    def test_static_verifier_has_no_generators_manager_or_dependency_suppression(self):
+        lab = SimpleNamespace(exec=unittest.mock.Mock(return_value=SimpleNamespace(returncode=0, stdout=b"", stderr=b"")))
+        unit = {"path": "systemd/dutkit-lab-machine.service", "contents": "fixture"}
+        result = generated.verify_units(lab, "/fixture/test", [unit])
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["count"], 1)
+        args = lab.exec.call_args.args[1]
+        self.assertEqual(args, ["systemd-analyze", "--offline=yes", "--generators=no", "--man=no", "--no-pager",
+                                "verify", "/fixture/test/systemd/dutkit-lab-machine.service"])
+        self.assertEqual(lab.exec.call_args.kwargs, {"expected": None, "timeout": 30})
+
+    def test_failed_static_verification_retains_bounded_redacted_exit_diagnostics(self):
+        diagnostics = b"/fixture/test/systemd/dutkit-lab-machine.service: Bearer private-token " + b"x" * 5000
+        lab = SimpleNamespace(exec=unittest.mock.Mock(return_value=SimpleNamespace(returncode=1, stdout=b"", stderr=diagnostics)))
+        result = generated.verify_units(lab, "/fixture/test", [
+            {"path": "systemd/dutkit-lab-machine.service", "contents": "fixture"}])
+        self.assertEqual(result["status"], "fail")
+        detail = result["units"]["systemd/dutkit-lab-machine.service"]
+        self.assertEqual(detail["exit"], 1)
+        self.assertLessEqual(len(detail["diagnostic"]), 4096)
+        self.assertNotIn("private-token", detail["diagnostic"])
+        self.assertNotIn("/fixture/test", detail["diagnostic"])
+
 
 if __name__ == "__main__":
     unittest.main()
