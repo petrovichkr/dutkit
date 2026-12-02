@@ -1,0 +1,119 @@
+"""Offline safety and independent-oracle tests for generated-plan acceptance."""
+import json
+from pathlib import Path
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+
+import generated
+
+
+class GeneratedSafety(unittest.TestCase):
+    def test_fixtures_are_strict_toml_with_distinct_nat_accounts(self):
+        fixtures = generated.fixtures()
+        self.assertEqual(set(fixtures), {"lan", "nat", "colocated"})
+        for case in fixtures.values():
+            parsed = tomllib.loads(case["toml"])
+            self.assertEqual(parsed["schema_version"], 1)
+            self.assertEqual(set(case["hosts"]), {h["id"] for h in parsed["hosts"]})
+        nat = tomllib.loads(fixtures["nat"]["toml"])
+        users = [a["user"] for a in nat["ssh_access"]]
+        self.assertEqual(len(users), len(set(users)))
+
+    def test_expected_policies_use_changed_not_example_ports(self):
+        cases = generated.fixtures()
+        self.assertEqual(cases["lan"]["hosts"]["gateway"]["machine"],
+                         {"direction": "local", "open": ["127.0.0.1:9411"], "listen": []})
+        policies = cases["nat"]["hosts"]["bastion"]
+        self.assertEqual(policies["compute_forward"]["direction"], "yes")
+        self.assertEqual(policies["compute_forward"]["open"], ["127.0.0.1:29413"])
+        self.assertEqual(policies["compute_forward"]["listen"], ["127.0.0.1:2413"])
+        self.assertEqual(policies["gateway_forward"]["direction"], "remote")
+        self.assertTrue(all(not p for p in cases["colocated"]["hosts"].values()))
+
+    def test_only_bounded_sshd_basename_is_selected(self):
+        valid = {"path": "sshd/dutkit-lab-machine.conf", "contents": "Match all\n"}
+        self.assertEqual(generated.sshd_files({"files": [valid]}), [valid])
+        self.assertEqual(generated.sshd_files({"files": [
+            {"path": "systemd/dutkit-lab-machine.service", "contents": "unit"}]}), [])
+        for path in ("sshd/../../etc/ssh.conf", "sshd/x/y.conf", "sshd/.conf"):
+            with self.assertRaises(ValueError):
+                generated.sshd_files({"files": [{"path": path, "contents": "x"}]})
+        with self.assertRaises(ValueError):
+            generated.sshd_files({"files": [valid, valid]})
+        with self.assertRaises(ValueError):
+            generated.sshd_files({"files": [{**valid, "contents": "x" * 65537}]})
+
+    def test_domain_envelope_required(self):
+        self.assertEqual(generated.plan_data(b'{"ok":true,"data":{"files":[]}}'), {"files": []})
+        for value in ({"ok": False}, {"data": {}}, {"ok": True, "data": []}):
+            with self.assertRaises(ValueError):
+                generated.plan_data(json.dumps(value).encode())
+
+    def test_immutable_owned_image_and_exact_base_required(self):
+        image = "sha256:" + "a" * 64
+        base = "debian:13-slim@sha256:" + "b" * 64
+        inspected = {"Id": image, "Config": {"Labels": {"org.dutkit.test": "topology"}},
+                     "RootFS": {"Layers": ["base", "tools"]}}
+        origin = {"RootFS": {"Layers": ["base"]}}
+        replies = [SimpleNamespace(stdout=json.dumps([v]).encode()) for v in (inspected, origin)]
+        with patch.object(generated.run, "command", side_effect=replies):
+            self.assertEqual(generated.verify_image(image, base), image)
+        for bad in ("latest", "dutkit:tag", image + "\n"):
+            with self.assertRaises(ValueError), patch.object(generated.run, "command") as invoked:
+                generated.verify_image(bad, base)
+            invoked.assert_not_called()
+        for change in ({"Config": {"Labels": {}}}, {"RootFS": {"Layers": ["foreign"]}},
+                       {"Id": "sha256:" + "c" * 64}):
+            replies = [SimpleNamespace(stdout=json.dumps([{**inspected, **change}]).encode()),
+                       SimpleNamespace(stdout=json.dumps([origin]).encode())]
+            with patch.object(generated.run, "command", side_effect=replies), self.assertRaises(ValueError):
+                generated.verify_image(image, base)
+
+    def test_container_is_single_owned_network_none_without_capabilities(self):
+        lab = generated.ParserLab("sha256:" + "a" * 64)
+        with patch.object(generated.run, "command") as invoked:
+            lab.start()
+        create = invoked.call_args_list[0].args[0]
+        self.assertEqual(create[create.index("--network") + 1], "none")
+        self.assertIn("org.dutkit.test=topology", create)
+        self.assertIn("--cap-drop=ALL", create)
+        for forbidden in ("--privileged", "-v", "--volume", "--publish", "--device", "NET_ADMIN"):
+            self.assertNotIn(forbidden, create)
+        self.assertEqual(len(lab.containers), 1)
+        self.assertIsNone(lab.network)
+
+    def test_sshd_effective_projection_is_not_substring_matching(self):
+        raw = b"maxsessions 0\npermitopen 127.0.0.1:9411\npermitlisten none\n"
+        self.assertEqual(generated.projection(raw)["permitopen"], ["127.0.0.1:9411"])
+        with self.assertRaises(ValueError):
+            generated.projection(raw + b"maxsessions 10\n")
+
+    def test_wrong_port_or_extra_permission_fails_independent_oracle(self):
+        expected = generated.fixtures()["lan"]["hosts"]["gateway"]["machine"]
+        effective = {key: value.split() for key, value in generated.MACHINE_POLICY.items()}
+        effective.update(allowtcpforwarding=["local"], permitopen=["127.0.0.1:9411"], permitlisten=["none"])
+        generated.assert_machine(effective, expected)
+        for change in ({"permitopen": ["127.0.0.1:9412"]}, {"permitlisten": ["any"]},
+                       {"maxsessions": ["10"]}, {"allowtcpforwarding": ["yes"]},
+                       {"permitopen": ["127.0.0.1:9411", "127.0.0.1:22"]}):
+            with self.assertRaises(RuntimeError):
+                generated.assert_machine({**effective, **change}, expected)
+
+    def test_match_reset_or_engineer_restriction_leak_is_detected(self):
+        effective = {key: value.split() for key, value in generated.ENGINEER_POLICY.items()}
+        generated.assert_engineer(effective)
+        with self.assertRaises(RuntimeError):
+            generated.assert_engineer({**effective, "maxsessions": ["0"]})
+
+    def test_private_artifacts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "fixture.toml"
+            generated.run.private(path, generated.fixtures()["lan"]["toml"])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()
