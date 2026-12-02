@@ -97,6 +97,36 @@ fn run(args: &[&str], status: u16, body: String, headers: &str) -> (Output, Stri
     (output, request)
 }
 #[test]
+fn status_timeout_bounds_the_whole_diagnostic_not_each_individual_read() {
+    let (_directory, token_file) = credential();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let thread = thread::spawn(move || {
+        for data in [json!({"version":"0.1.0","uptime_ms":1,"backend":"mock","devices":0,"ready_adapters":0}), json!([])] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 8192);
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            thread::sleep(std::time::Duration::from_millis(700));
+            let body = success(data);
+            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let output = cli().args(["--output", "json", "--endpoint", &endpoint, "--timeout", "1", "--token-file"])
+        .arg(token_file).arg("status").output().unwrap();
+    thread.join().unwrap();
+    assert_eq!(output.status.code(), Some(5));
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(TOKEN));
+}
+
+#[test]
 fn routes_methods_query_body_and_authentication() {
     let cases = [
         (
