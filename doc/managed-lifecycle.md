@@ -157,8 +157,8 @@ snapshot удерживаются до конца application: каждый да
 Необходимо исключительное локальное администрирование root; advisory directory
 `flock` сериализует только cooperating callers, включая normal/recovery apply.
 Это не блокировка любых операций файловой системы того же UID.
-Crash/power-loss/filesystem-fault
-durability на реальном хосте не проверена. В частности, ошибка fsync после
+Power-loss/filesystem-fault durability на реальном хосте не проверена.
+Process-crash проверка ниже не заменяет её. В частности, ошибка fsync после
 unlink marker не доказывает его сохранность после power loss. Не выдавать
 этот протокол за доказанный transactional installer.
 
@@ -201,6 +201,39 @@ CLI-слой с локальным exact-digest подтверждением о�
 Host service actions, создание/удаление каталогов, миграции БД, release provenance,
 подписи, политика credentials/user-data и power-loss acceptance остаются
 отдельными задачами. Этот срез не расширяет разрешение на хостовые операции.
+
+### Actual process-crash acceptance в private root
+
+Unit tests `lifecycle::tests::process_crash_*` запускают текущий Rust test
+executable через `--exact lifecycle::tests::process_crash_child --test-threads=1`
+с очищенным environment и только private test root/phase. Helper без test
+sentinel просто возвращается; ignored tests не добавлены. Два `cfg(test)`
+checkpoint в **настоящем `apply_plan`** вызывают `std::process::exit(73)` после
+создания/fsync pending marker и после первой завершённой nested owned записи.
+Rust destructors, включая retained directory FD, не выполняются. В production
+build отсутствуют callback и environment-controlled crash trigger.
+
+Parent проверяет exit 73, сохранённый schema-1 marker, отсутствие temp и
+повторный захват настоящего directory `flock`: lock освобождён ядром после
+завершения child, а не через Rust Drop. Обычные setup/upgrade/rollback/uninstall
+при marker отказываются; recovery review без approval не пишет, exact-plan
+`LocalApproval` восстанавливает исходные owned bytes, manifest и **точный прежний
+backup** (включая его SHA-256). Повторное применение старого recovery plan
+отвергается, а новый recovery без marker не строится; обычный setup снова no-op.
+Дополнительный child обрывает сам recovery после nested restore: исходный journal
+сохраняется, следующий явно подтверждённый recovery завершается. Unknown binary
+bytes или mode drift после crash дают Conflict без перезаписи; чужие binary files,
+private directories и пустой каталог сохраняются.
+
+Проверки: `cargo test -p dutkit-core --locked` — 153 PASS, 0 ignored;
+`cargo clippy -p dutkit-core --all-targets --locked -- -D warnings` — PASS.
+Четыре новых test entrypoints включают один child helper и три parent tests,
+вместе выполняющие шесть реальных child process exits. Первоначальный тестовый
+assertion ошибочно требовал непустой file review даже до первой записи; он
+исправлен: marker-only cleanup всё равно требует approval и не является no-op.
+Это не найденный production defect и не искусственный RED/GREEN feature fix.
+Проверка не моделирует power loss, потерю page cache, отказ fsync/накопителя,
+SIGKILL внутри write/rename, host services или физическое оборудование.
 
 ## Private-file CLI: plan и подтверждённое apply
 

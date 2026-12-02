@@ -971,10 +971,14 @@ pub fn apply_plan(plan: &ManagedPlan, approval: Option<LocalApproval>) -> Result
         // marker remains after interruption; it is not itself a live lock.
         root.create(PENDING, &journal)
             .map_err(|_| LifecycleError::NeedsRecovery)?;
+        #[cfg(test)]
+        tests::apply_boundary("pending");
     }
     for change in &plan.changes {
         root.change(change)
             .map_err(|_| LifecycleError::NeedsRecovery)?;
+        #[cfg(test)]
+        tests::apply_boundary(&change.path);
     }
     let final_state = root.snapshot().map_err(|_| LifecycleError::NeedsRecovery)?;
     for change in &plan.changes {
@@ -1055,6 +1059,226 @@ pub fn apply_plan(_: &ManagedPlan, _: Option<LocalApproval>) -> Result<()> {
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::PermissionsExt};
+
+    // Only the unit-test executable has this seam. Production application has
+    // neither a callback nor an environment-controlled crash trigger.
+    type ApplyBoundary = fn(&str);
+    thread_local! {
+        static APPLY_BOUNDARY: std::cell::Cell<Option<ApplyBoundary>> = const {
+            std::cell::Cell::new(None)
+        };
+    }
+
+    pub(super) fn apply_boundary(path: &str) {
+        APPLY_BOUNDARY.with(|callback| {
+            if let Some(callback) = callback.get() {
+                callback(path);
+            }
+        });
+    }
+
+    fn crash_files(version: &[u8]) -> Vec<DesiredFile> {
+        ["systemd/first", "systemd/second"]
+            .into_iter()
+            .map(|path| DesiredFile::new(path, version.to_vec()))
+            .collect()
+    }
+
+    fn crash_fixture() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        for folder in ["systemd", "empty"] {
+            fs::create_dir(directory.path().join(folder)).unwrap();
+            fs::set_permissions(
+                directory.path().join(folder),
+                fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+        }
+        for path in ["foreign", "systemd/foreign"] {
+            fs::write(directory.path().join(path), b"foreign\x00\xff").unwrap();
+        }
+        let setup = plan_setup(directory.path(), crash_files(b"v0"), "v0").unwrap();
+        apply_plan(&setup, Some(LocalApproval::for_plan(&setup))).unwrap();
+        let upgrade = plan_upgrade(directory.path(), crash_files(b"v1"), "v1").unwrap();
+        apply_plan(&upgrade, Some(LocalApproval::for_plan(&upgrade))).unwrap();
+        directory
+    }
+
+    fn crash_child(root: &Path, phase: &str) {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "lifecycle::tests::process_crash_child",
+                "--test-threads=1",
+            ])
+            .env_clear()
+            .env("DUTKIT_TEST_CRASH_ROOT", root)
+            .env("DUTKIT_TEST_CRASH_PHASE", phase)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(73), "{output:?}");
+        assert!(root.join(PENDING).is_file());
+        assert!(!root.join(TEMP).exists());
+        // The child's retained FD was not dropped by Rust. Successful flock
+        // here proves the kernel released the process's live-writer lock.
+        let reopened = Root::open(root).unwrap();
+        reopened.lock_exclusive().unwrap();
+    }
+
+    #[test]
+    fn process_crash_child() {
+        let Some(phase) = std::env::var_os("DUTKIT_TEST_CRASH_PHASE") else {
+            return;
+        };
+        let root = std::path::PathBuf::from(std::env::var_os("DUTKIT_TEST_CRASH_ROOT").unwrap());
+        let plan = if phase == "recovery" {
+            plan_recovery(&root).unwrap()
+        } else {
+            plan_upgrade(&root, crash_files(b"v2"), "v2").unwrap()
+        };
+        APPLY_BOUNDARY.with(|callback| {
+            callback.set(Some(|path| {
+                let phase = std::env::var("DUTKIT_TEST_CRASH_PHASE").unwrap();
+                if (phase == "pending" && path == "pending")
+                    || (phase != "pending" && path == "systemd/first")
+                {
+                    // Skips stack destructors, including the lock-owning Root.
+                    // This is abrupt process termination, not a power-loss test.
+                    std::process::exit(73);
+                }
+            }));
+        });
+        apply_plan(&plan, Some(LocalApproval::for_plan(&plan))).unwrap();
+        panic!("the requested apply checkpoint was not reached");
+    }
+
+    fn assert_foreign_preserved(root: &Path) {
+        for path in ["foreign", "systemd/foreign"] {
+            assert_eq!(fs::read(root.join(path)).unwrap(), b"foreign\x00\xff");
+        }
+        for folder in ["systemd", "empty"] {
+            let metadata = fs::metadata(root.join(folder)).unwrap();
+            assert!(metadata.is_dir());
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o700);
+        }
+    }
+
+    fn approved_crash_recovery(root: &Path, original: &BTreeMap<String, Vec<u8>>) {
+        assert!(inspect(root).unwrap().needs_recovery);
+        assert!(matches!(
+            plan_uninstall(root),
+            Err(LifecycleError::NeedsRecovery)
+        ));
+        assert!(matches!(
+            plan_upgrade(root, crash_files(b"v2"), "v2"),
+            Err(LifecycleError::NeedsRecovery)
+        ));
+        assert!(matches!(
+            plan_setup(root, crash_files(b"v1"), "v1"),
+            Err(LifecycleError::NeedsRecovery)
+        ));
+        assert!(matches!(
+            plan_rollback(root),
+            Err(LifecycleError::NeedsRecovery)
+        ));
+        let recovery = plan_recovery(root).unwrap();
+        // A crash before any change (or after the last restorative change)
+        // needs only marker cleanup: its file review is legitimately empty,
+        // but recovery still requires exact-plan approval and is not a no-op.
+        assert!(recovery.review().iter().all(|change| {
+            [MANIFEST, BACKUP, "systemd/first", "systemd/second"].contains(&change.path.as_str())
+        }));
+        assert!(!recovery.is_noop());
+        let interrupted = Root::open(root).unwrap().snapshot().unwrap().bytes;
+        assert_eq!(apply_plan(&recovery, None), Err(LifecycleError::Declined));
+        assert_eq!(
+            Root::open(root).unwrap().snapshot().unwrap().bytes,
+            interrupted
+        );
+        apply_plan(&recovery, Some(LocalApproval::for_plan(&recovery))).unwrap();
+        assert_eq!(
+            apply_plan(&recovery, Some(LocalApproval::for_plan(&recovery))),
+            Err(LifecycleError::StalePlan)
+        );
+        assert_eq!(
+            &Root::open(root).unwrap().snapshot().unwrap().bytes,
+            original
+        );
+        assert!(!inspect(root).unwrap().needs_recovery);
+        assert!(
+            plan_setup(root, crash_files(b"v1"), "v1")
+                .unwrap()
+                .is_noop()
+        );
+        assert!(matches!(plan_recovery(root), Err(LifecycleError::Conflict)));
+        assert_foreign_preserved(root);
+    }
+
+    #[test]
+    fn process_crash_after_marker_and_nested_write_requires_approved_recovery() {
+        for phase in ["pending", "owned"] {
+            let directory = crash_fixture();
+            let root = directory.path();
+            let original = Root::open(root).unwrap().snapshot().unwrap().bytes;
+            let backup_hash = hash(original.get(BACKUP).unwrap());
+            crash_child(root, phase);
+            assert_eq!(fs::read(root.join("systemd/second")).unwrap(), b"v1");
+            assert_eq!(
+                fs::read(root.join("systemd/first")).unwrap(),
+                if phase == "pending" { b"v1" } else { b"v2" }
+            );
+            let marker: Journal = decode(&fs::read(root.join(PENDING)).unwrap()).unwrap();
+            assert_eq!(marker.schema, 1);
+            assert!(
+                marker
+                    .changes
+                    .iter()
+                    .any(|change| change.path == "systemd/first")
+            );
+            approved_crash_recovery(root, &original);
+            assert_eq!(hash(&fs::read(root.join(BACKUP)).unwrap()), backup_hash);
+        }
+    }
+
+    #[test]
+    fn process_crash_during_recovery_retains_original_journal_and_backup() {
+        let directory = crash_fixture();
+        let root = directory.path();
+        let original = Root::open(root).unwrap().snapshot().unwrap().bytes;
+        crash_child(root, "owned");
+        let marker = fs::read(root.join(PENDING)).unwrap();
+        crash_child(root, "recovery");
+        assert_eq!(fs::read(root.join(PENDING)).unwrap(), marker);
+        assert_eq!(fs::read(root.join("systemd/first")).unwrap(), b"v1");
+        approved_crash_recovery(root, &original);
+    }
+
+    #[test]
+    fn process_crash_recovery_preserves_unknown_bytes_and_mode_drift() {
+        for drift in ["bytes", "mode"] {
+            let directory = crash_fixture();
+            let root = directory.path();
+            crash_child(root, "owned");
+            let file = root.join("systemd/first");
+            if drift == "bytes" {
+                fs::write(&file, b"unknown\x00\xff").unwrap();
+            } else {
+                fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
+            }
+            let before = Root::open(root).unwrap().snapshot().unwrap();
+            assert!(matches!(plan_recovery(root), Err(LifecycleError::Conflict)));
+            assert!(matches!(
+                plan_uninstall(root),
+                Err(LifecycleError::NeedsRecovery)
+            ));
+            let after = Root::open(root).unwrap().snapshot().unwrap();
+            assert_eq!(after.bytes, before.bytes);
+            assert_eq!(after.modes, before.modes);
+            assert!(root.join(PENDING).exists());
+            assert_foreign_preserved(root);
+        }
+    }
 
     #[test]
     fn retained_parent_descriptors_reject_replacement_between_owned_writes() {
