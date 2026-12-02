@@ -8,6 +8,11 @@ from unittest.mock import patch
 import harness
 
 
+def temporary_directory():
+    parent = "/tmp/opencode" if Path("/tmp/opencode").is_dir() else None
+    return tempfile.TemporaryDirectory(prefix="dutkit-releases-guard-", dir=parent)
+
+
 class Guards(unittest.TestCase):
     def test_domain_preserves_exact_bytes(self):
         self.assertEqual(harness.message(b"a\r\n"), b"DutKit release manifest v1\0a\r\n")
@@ -34,20 +39,20 @@ class Guards(unittest.TestCase):
         self.assertEqual(harness.fixed_path(Path("/owned"), "dutkit"), Path("/owned/dutkit"))
 
     def test_regular_input(self):
-        with tempfile.TemporaryDirectory() as root:
+        with temporary_directory() as root:
             p = Path(root) / "input"
             p.write_bytes(b"abc")
             self.assertEqual(harness.input_stat(p).st_size, 3)
 
     def test_symlink_input_rejected(self):
-        with tempfile.TemporaryDirectory() as root:
+        with temporary_directory() as root:
             p = Path(root) / "input"
             p.symlink_to("missing")
             with self.assertRaises(ValueError):
                 harness.input_stat(p)
 
     def test_hardlink_input_rejected(self):
-        with tempfile.TemporaryDirectory() as root:
+        with temporary_directory() as root:
             p = Path(root) / "input"
             p.write_bytes(b"x")
             os.link(p, Path(root) / "other")
@@ -55,12 +60,12 @@ class Guards(unittest.TestCase):
                 harness.input_stat(p)
 
     def test_directory_input_rejected(self):
-        with tempfile.TemporaryDirectory() as root:
+        with temporary_directory() as root:
             with self.assertRaises(ValueError):
                 harness.input_stat(Path(root))
 
     def test_oversize_input_rejected(self):
-        with tempfile.TemporaryDirectory() as root:
+        with temporary_directory() as root:
             p = Path(root) / "input"
             with p.open("wb") as stream:
                 stream.truncate(harness.MAX_BINARY + 1)
@@ -103,6 +108,15 @@ class Guards(unittest.TestCase):
         self.assertEqual(data["version"], "0.1.1")
         self.assertEqual(data["runtime_schema"], 3)
         self.assertEqual([a["name"] for a in data["artifacts"]], ["dutkit", "dutkitd"])
+
+    def test_parser_rejection_is_empty_stdout_not_a_json_error(self):
+        h = harness
+        h.validate_rejection((2, b"", b"error: unexpected argument '--apply' found\n"), parser=True)
+        h.validate_rejection((2, b'{"ok":false,"error":{"code":"INVALID_ARGUMENT"}}', b""), parser=False)
+        for result, parser in (((0, b"", b""), True), ((2, b"{}", b"error"), True),
+                               ((2, b"", b"error"), False), ((2, b'{"error":{"code":"OTHER"}}', b""), False)):
+            with self.assertRaises(AssertionError):
+                h.validate_rejection(result, parser=parser)
 
 
 if __name__ == "__main__":
