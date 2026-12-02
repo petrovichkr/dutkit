@@ -43,7 +43,8 @@ impl<C: Clock> State<C> {
         for entry in self.entries.values_mut() {
             if entry.log_source.is_some() {
                 entry.collector = None;
-                entry.history = None;
+                // Shutdown closes admission but drains accepted log reads.
+                // Keep retention until validation purges it or State drops.
             }
         }
     }

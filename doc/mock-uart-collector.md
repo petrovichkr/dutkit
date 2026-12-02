@@ -75,7 +75,10 @@ SQLite. Произвольные payload/path/command/period не поддерж
 - Ring ограничен 8192 bytes. Clock regression/storage failure оставляют core
   fail-closed; отказавший источник не перезапускается. Panic завершает worker по
   существующему unwind path и poisoning authentication. Shutdown прекращает
-  collectors, сохраняя drain уже принятых mailbox/pending exchange команд.
+  новые ticks, но сохраняет private retention до drain уже принятых
+  mailbox/pending exchange команд и `State` drop. Admitted logs повторно
+  проверяют текущие credentials/lease/TTL; shutdown не отменяет реальные
+  основания denial/purge. Новые команды после stop не принимаются.
 - Нет UART jobs, adapter fixture reads, exchange attempts или payload в audit/DB/Debug.
   `MockControl::collection_attempts` — только локальный read-only счётчик успешных
   append turns, без payload/identity и без wire endpoint.
@@ -95,16 +98,22 @@ Journeys: получать synthetic bytes во время простаиваю�
   выполнил 1 попытку вместо 0. Ни HTTP admission, ни explicit provider reload
   не помогали воспроизведению. Исправление добавляет reload на worker thread до
   auth lock, а не ослабляет policy или повторяет I/O.
+- Shutdown runtime RED checkpoint `2751098`:
+  `cargo test -p dutkitd --lib shutdown_drains_admitted_authenticated_logs --locked`
+  воспроизвёл `INVALID_ARGUMENT` для заранее принятого logs read: shutdown
+  ошибочно стирал историю до drain. Исправление останавливает только timer;
+  bounded worker test проверяет одинаковые payload/cursor двух admitted reads,
+  отсутствие новых ticks во время drain и отказ новых admissions.
 - GREEN: тот же test target, private startup JSON и настоящий idle worker timer;
   дополнительные deterministic tests — `worker::collector::tests`. Они проверяют
   renewal, no catch-up, bounded retention, successor cursor/privacy, revoke и
   role generation, exact TTL, offline/drift/fault, clock/journal poisoning и panic.
 - Integration проверяет отсутствие jobs/per-tick audit и adapter read/exchange
   attempts. Существующие worker/auth/exchange/API/startup тесты сохраняются.
-- Проверено после file-freshness fix:
+- Проверено после file-freshness и shutdown fixes:
   `cargo test -p dutkitd --test collector --locked` — **4 PASS**;
-  `cargo test -p dutkitd --lib worker::collector --locked` — **13 PASS**;
-  `cargo test -p dutkitd --locked` — **156 PASS**, включая rustdoc target.
+  `cargo test -p dutkitd --lib worker::collector --locked` — **14 PASS**;
+  `cargo test -p dutkitd --locked` — **157 PASS**, включая rustdoc target.
   Один запуск `python3 .agents/scripts/check.py` прошёл repository/docs, fmt и
   workspace all-target Clippy `-D warnings`, но остановился на unrelated
   `helper_bundle_parser_is_strict_toml_and_bounded` в
@@ -113,7 +122,8 @@ Journeys: получать synthetic bytes во время простаиваю�
   это не объявление GREEN всей текущей интегрированной ветки.
   Последующий запуск остановился на formatting параллельного
   `crates/dutkit/tests/lifecycle_plans.rs`; эти чужие файлы не исправлялись
-  collector-срезом. Повторный daemon-only locked suite сохранил **156 PASS**.
+  collector-срезом. Повторный daemon-only locked suite дал **157 PASS**;
+  daemon all-target Clippy `-D warnings` также PASS.
 
 Coverage процент не измерялся; 80% не заявляется. Нет физического UART, DTR/RTS,
 host service changes, arbitrary source plugin или hardware acceptance. Полную

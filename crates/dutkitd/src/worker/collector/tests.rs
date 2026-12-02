@@ -415,45 +415,110 @@ async fn shutdown_drains_admitted_authenticated_logs_without_erasing_history_or_
         let credential = authority.issue(id("alice"), Role::Tester).unwrap();
         let auth = authority.authenticator();
         let worker = MockWorker::start_authenticated(
-            dir.path().join("db"), catalog, ManualClock::default(),
-            vec![MockDevice::new(id("bench-uart-01"), "uart".into(), vec![])
-                .with_log_source(Some(MockLogSource::MockUartTicksV1))],
-            8, auth.clone(),
-        ).await.unwrap();
+            dir.path().join("db"),
+            catalog,
+            ManualClock::default(),
+            vec![
+                MockDevice::new(id("bench-uart-01"), "uart".into(), vec![])
+                    .with_log_source(Some(MockLogSource::MockUartTicksV1)),
+            ],
+            8,
+            auth.clone(),
+        )
+        .await
+        .unwrap();
         let client = worker.authenticated_client(credential.clone()).unwrap();
-        let lease = client.acquire(id("acquire"), AcquireRequest {
-            device_id: id("bench-uart-01"), ttl_seconds: Default::default(),
-        }).await.unwrap().lease_id;
-        let request = ReadLogsRequest { device_id: id("bench-uart-01"), lease_id: lease.clone(), cursor: None, limit_bytes: Default::default() };
+        let lease = client
+            .acquire(
+                id("acquire"),
+                AcquireRequest {
+                    device_id: id("bench-uart-01"),
+                    ttl_seconds: Default::default(),
+                },
+            )
+            .await
+            .unwrap()
+            .lease_id;
+        let request = ReadLogsRequest {
+            device_id: id("bench-uart-01"),
+            lease_id: lease.clone(),
+            cursor: None,
+            limit_bytes: Default::default(),
+        };
         let context = || AccessContext::new(id("alice"), Role::Tester, id("local"));
-        worker.control().feed_logs(context(), request.clone(), b"abc".to_vec()).await.unwrap();
+        worker
+            .control()
+            .feed_logs(context(), request.clone(), b"abc".to_vec())
+            .await
+            .unwrap();
         let (entered, receive) = tokio::sync::oneshot::channel();
         let (resume, wait) = std::sync::mpsc::channel();
-        worker.control().install_hook(TestHook::Pause {
-            stage: Stage::Queued, entered, resume: wait,
-        }).await.unwrap();
-        let pending = worker.client().submit_read(context(), FixtureReadRequest {
-            device_id: id("bench-uart-01"), lease_id: lease, limit: Default::default(),
-        }).unwrap();
+        worker
+            .control()
+            .install_hook(TestHook::Pause {
+                stage: Stage::Queued,
+                entered,
+                resume: wait,
+            })
+            .await
+            .unwrap();
+        let pending = worker
+            .client()
+            .submit_read(
+                context(),
+                FixtureReadRequest {
+                    device_id: id("bench-uart-01"),
+                    lease_id: lease,
+                    limit: Default::default(),
+                },
+            )
+            .unwrap();
         receive.await.unwrap(); // worker is now unable to service any timers
-        let before = worker.endpoint.submit(|reply| Command::CollectionAttempts(id("bench-uart-01"), reply)).unwrap();
-        let ticket = auth.ticket(&credential, id("already-admitted-logs")).unwrap();
-        let logs = worker.endpoint.submit(|reply| Command::Authenticated(AuthCommand::Logs(ticket.clone(), request.clone(), reply))).unwrap();
-        let repeated_logs = worker.endpoint.submit(|reply| Command::Authenticated(AuthCommand::Logs(ticket, request, reply))).unwrap();
-        let after = worker.endpoint.submit(|reply| Command::CollectionAttempts(id("bench-uart-01"), reply)).unwrap();
+        let before = worker
+            .endpoint
+            .submit(|reply| Command::CollectionAttempts(id("bench-uart-01"), reply))
+            .unwrap();
+        let ticket = auth
+            .ticket(&credential, id("already-admitted-logs"))
+            .unwrap();
+        let logs = worker
+            .endpoint
+            .submit(|reply| {
+                Command::Authenticated(AuthCommand::Logs(ticket.clone(), request.clone(), reply))
+            })
+            .unwrap();
+        let repeated_logs = worker
+            .endpoint
+            .submit(|reply| Command::Authenticated(AuthCommand::Logs(ticket, request, reply)))
+            .unwrap();
+        let after = worker
+            .endpoint
+            .submit(|reply| Command::CollectionAttempts(id("bench-uart-01"), reply))
+            .unwrap();
         worker.endpoint.stop();
-        assert_eq!(worker.client().list_devices(context(), None).await, Err(WorkerError::Closed));
+        assert_eq!(
+            worker.client().list_devices(context(), None).await,
+            Err(WorkerError::Closed)
+        );
         resume.send(()).unwrap();
         pending.receive().await.unwrap();
-        let output = logs.await.unwrap().expect("admitted live-lease logs must drain after stop");
+        let output = logs
+            .await
+            .unwrap()
+            .expect("admitted live-lease logs must drain after stop");
         assert_eq!(output, repeated_logs.await.unwrap().unwrap());
         let ticks = before.await.unwrap().unwrap();
         assert_eq!(ticks, after.await.unwrap().unwrap());
         // All ticks plus the explicit abc feed remain; the 5 s bound prevents
         // ring overwrite. Do not assume the timer could not precede the feed.
-        assert_eq!(output.data_base64.len(), (3 + 4 * ticks as usize).div_ceil(3) * 4);
+        assert_eq!(
+            output.data_base64.len(),
+            (3 + 4 * ticks as usize).div_ceil(3) * 4
+        );
         let report = worker.shutdown().await.unwrap();
         assert_eq!(report.read_attempts["bench-uart-01"], 1); // only the explicit blocking fixture job
         assert_eq!(report.exchange_attempts["bench-uart-01"], 0);
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 }
