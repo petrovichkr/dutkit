@@ -1,0 +1,393 @@
+#!/usr/bin/env python3
+"""Bounded Debian 13 TCG/systemd acceptance, entirely inside an owned container."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import tarfile
+import tempfile
+import time
+import uuid
+
+from image_source import (GUEST_DIRECTORY, GUEST_URL, GUEST_MIRROR_URL,
+                          GUEST_SHA512, OfficialHTTPS, copy_checked)
+
+BASE = "debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
+SOURCE_FILES = ("Dockerfile", "harness.py", "guest.py", "image_source.py", "lab.toml")
+
+
+def validate_base(value):
+    if value != BASE:
+        raise ValueError("only the reviewed digest-pinned Debian base is allowed")
+    return value
+
+
+def valid_name(name):
+    return re.fullmatch(r"dutkit-vm-[0-9a-f]{32}", name) is not None
+
+
+def container_command(name, image):
+    if not valid_name(name):
+        raise ValueError("invalid task container name")
+    return ["docker", "create", "--pull=never", "--name", name,
+            "--label", "org.dutkit.test=vm", "--label", "org.dutkit.test.uuid=" + name[10:],
+            "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--cgroupns=private", "--ipc=private",
+            "--user=10001:10001", "--memory=3g", "--memory-swap=3g", "--cpus=2", "--pids-limit=256",
+            "--ulimit", "fsize=1073741824:1073741824", image,
+            "python3", "-B", "/opt/vm/harness.py", "--inside"]
+
+
+def owned_container(record, name):
+    labels = record.get("Config", {}).get("Labels", {}) or {}
+    return (valid_name(name) and record.get("Name") == "/" + name
+            and labels.get("org.dutkit.test") == "vm"
+            and labels.get("org.dutkit.test.uuid") == name[10:])
+
+
+def isolated_container(record):
+    host = record.get("HostConfig", {})
+    return (record.get("Config", {}).get("User") == "10001:10001"
+            and not record.get("Mounts") and not host.get("Binds")
+            and not host.get("Devices") and not host.get("DeviceRequests")
+            and not host.get("Privileged") and not host.get("CapAdd")
+            and host.get("NetworkMode") == "none" and not host.get("PortBindings")
+            and not host.get("PublishAllPorts") and host.get("PidMode") in ("", None)
+            and host.get("IpcMode") == "private" and host.get("CgroupnsMode") == "private"
+            and "ALL" in (host.get("CapDrop") or [])
+            and any(option.startswith("no-new-privileges") for option in (host.get("SecurityOpt") or []))
+            and not any("unconfined" in option for option in (host.get("SecurityOpt") or []))
+            and host.get("Memory") == 3 * 1024 ** 3
+            and host.get("MemorySwap") == host.get("Memory")
+            and host.get("NanoCpus") == 2_000_000_000 and host.get("PidsLimit") == 256)
+
+
+def qemu_command():
+    return ["qemu-system-x86_64", "-accel", "tcg", "-cpu", "max", "-m", "768", "-smp", "2",
+            "-display", "none", "-serial", "file:/fixture/serial.log", "-monitor",
+            "unix:/fixture/monitor.sock,server=on,wait=off",
+            "-nodefaults", "-device", "VGA", "-no-reboot", "-debugcon", "file:/fixture/firmware.log",
+            "-global", "isa-debugcon.iobase=0x402", "-drive",
+            "file=/fixture/overlay.qcow2,if=none,id=os,format=qcow2",
+            "-device", "virtio-blk-pci,drive=os", "-drive",
+            "file=/fixture/seed.iso,if=none,id=seed,format=raw,readonly=on",
+            "-device", "virtio-blk-pci,drive=seed", "-netdev",
+            "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:2222-:22",
+            "-device", "virtio-net-pci,netdev=net0",
+            "-object", "rng-builtin,id=rng0", "-device", "virtio-rng-pci,rng=rng0"]
+
+
+def ssh_command():
+    return ["ssh", "-F", "/dev/null", "-p", "2222", "-i", "/fixture/client",
+            "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/fixture/known_hosts",
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "IdentitiesOnly=yes",
+            "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "LogLevel=ERROR",
+            "root@127.0.0.1"]
+
+
+class ToolFailure(RuntimeError):
+    def __init__(self, executable, result):
+        super().__init__("subprocess failed (output suppressed)")
+        self.details = {"executable": executable, "exit_code": result.returncode,
+                        "known_errors": [text for text in (
+                            "No user exists", "Permission denied", "Could not open",
+                            "Host key verification failed", "Connection refused")
+                            if text.encode() in result.stderr]}
+
+
+def run(args, timeout=30, **kwargs):
+    result = subprocess.run(args, timeout=timeout, capture_output=True, **kwargs)
+    if result.returncode:
+        # Commands may involve synthetic credentials: never include output/argv.
+        raise ToolFailure(Path(args[0]).name, result)
+    return result
+
+
+def tail_bytes(path, limit):
+    with path.open("rb") as stream:
+        stream.seek(max(0, path.stat().st_size - limit))
+        return stream.read(limit)
+
+
+def boot_markers(serial, firmware):
+    # Export booleans only, never raw firmware/serial or arbitrary matched text.
+    return {name: name.encode() in serial + firmware for name in (
+        "SeaBIOS", "Booting from Hard Disk", "Booting from DVD/CD", "GRUB",
+        "no suitable video mode", "Booting in blind mode", "Linux version",
+        "systemd[1]", "cloud-init", "sshd", "Out of memory", "Kernel panic", "No bootable")}
+
+
+def parse_monitor(data):
+    fields = (("status", rb"VM status: (running|paused|shutdown|internal-error)\b"),
+              ("instruction_pointer", rb"\b(?:RIP|EIP)=([0-9a-fA-F]{1,16})\b"),
+              ("code_segment", rb"\bCS\s*=([0-9a-fA-F]{1,4})\b"))
+    return {name: match[1].decode("ascii") for name, pattern in fields
+            if (match := re.search(pattern, data))}
+
+
+def monitor_diagnostics():
+    # This socket exists only in the private, networkless container. Never expose
+    # a general monitor API or export general registers (which may hold data).
+    data = b""
+    with socket.socket(socket.AF_UNIX) as monitor:
+        monitor.settimeout(1)
+        monitor.connect("/fixture/monitor.sock")
+        def response():
+            output = b""
+            deadline = time.monotonic() + 2
+            while len(output) < 32768 and time.monotonic() < deadline:
+                monitor.settimeout(min(1, max(0.001, deadline - time.monotonic())))
+                chunk = monitor.recv(min(4096, 32768 - len(output)))
+                if not chunk:
+                    break
+                output += chunk
+                if b"(qemu)" in output:
+                    break
+            return output
+        response()
+        for command in (b"info status\n", b"info registers\n"):
+            monitor.sendall(command)
+            data += response()
+    return parse_monitor(data)
+
+
+def wait_for_guest(vm, report):
+    started = time.monotonic()
+    deadline = started + 180
+    while time.monotonic() < deadline:
+        if vm.poll() is not None:
+            raise RuntimeError("QEMU exited during boot")
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        probe_ok = False
+        try:
+            result = subprocess.run(ssh_command() + ["test -f /var/lib/cloud/instance/boot-finished"],
+                                    capture_output=True, timeout=min(8, remaining))
+            report["last_ssh_exit_code"] = result.returncode
+            report["last_ssh_errors"] = [text for text in (
+                "Host key verification failed", "Permission denied", "Connection refused",
+                "Connection timed out", "Connection closed") if text.encode() in result.stderr]
+            probe_ok = result.returncode == 0
+        except subprocess.TimeoutExpired:
+            # A slow TCG boot can stall one handshake. Only this read-only probe
+            # is repeated, never QEMU start or any guest mutation.
+            report["last_ssh_exit_code"] = None
+            report["last_ssh_errors"] = ["read-only-probe-timeout"]
+        if probe_ok:
+            report["boot_seconds"] = round(time.monotonic() - started, 2)
+            return
+        time.sleep(min(1, max(0, deadline - time.monotonic())))
+    raise RuntimeError("guest readiness exceeded 180 seconds")
+
+
+def require_container():
+    if os.getuid() != 10001 or not Path("/.dockerenv").is_file():
+        raise RuntimeError("internal runner requires the unprivileged fixture container")
+
+
+def inside():
+    require_container()
+    os.umask(0o077)
+    os.chdir("/fixture")
+    report = {"ok": False, "phase": "seed", "scope": "Debian13-TCG-manual-systemd-mock"}
+    vm = None
+    try:
+        for key in ("client", "host"):
+            run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-vm-fixture",
+                 "-f", "/fixture/" + key])
+        public = Path("client.pub").read_text().strip()
+        host_public = Path("host.pub").read_text().strip()
+        fixture_id = uuid.uuid4().hex
+        Path("known_hosts").write_text("[127.0.0.1]:2222 " + host_public + "\n")
+        # JSON strings are valid YAML scalars; cloud-init is test infrastructure,
+        # not DutKit's (strict TOML-only) product configuration.
+        seed = ("#cloud-config\nssh_deletekeys: true\nssh_genkeytypes: []\n"
+                "disable_root: false\nssh_pwauth: false\nusers:\n  - name: root\n"
+                "    ssh_authorized_keys:\n      - " + json.dumps(public) + "\n"
+                "ssh_keys:\n  ed25519_private: " + json.dumps(Path("host").read_text())
+                + "\n  ed25519_public: " + json.dumps(host_public) + "\n"
+                "package_update: false\npackage_upgrade: false\n"
+                "write_files:\n  - path: /etc/dutkit-vm-fixture\n    permissions: '0600'\n"
+                "    content: " + fixture_id + "\n"
+                "  - path: /etc/ssh/sshd_config.d/00-fixture.conf\n"
+                "    permissions: '0600'\n    content: |\n"
+                "      PermitRootLogin prohibit-password\n      PasswordAuthentication no\n"
+                "      KbdInteractiveAuthentication no\n      AllowUsers root\n")
+        Path("user-data").write_text(seed)
+        Path("meta-data").write_text("instance-id: dutkit-disposable\nlocal-hostname: dutkit-vm\n")
+        run(["genisoimage", "-quiet", "-output", "/fixture/seed.iso", "-volid", "cidata",
+             "-joliet", "-rock", "/fixture/user-data", "/fixture/meta-data"])
+        run(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b",
+             "/opt/vm/base.qcow2", "/fixture/overlay.qcow2"])
+        report["phase"] = "boot-readiness"
+        report["qemu_command"] = qemu_command()
+        vm = subprocess.Popen(qemu_command(), stdout=subprocess.DEVNULL,
+                              stderr=Path("qemu.log").open("wb"))
+        wait_for_guest(vm, report)
+        report["phase"] = "guest-product-acceptance"
+        run(ssh_command() + ["install -d -m 0700 /fixture"])
+        # SCP reuses the exact pinned SSH options, no agent or ambient SSH config.
+        options = ssh_command()[1:-1]
+        options[options.index("-p")] = "-P"
+        run(["scp", *options, "/fixture/dutkit", "/fixture/dutkitd", "/opt/vm/guest.py",
+             "/opt/vm/lab.toml", "root@127.0.0.1:/fixture/"], timeout=60)
+        result = run(ssh_command() + ["python3 -B /fixture/guest.py " + fixture_id], timeout=240)
+        report["guest"] = json.loads(result.stdout)
+        if not report["guest"].get("ok"):
+            raise RuntimeError("guest product assertions failed")
+        report["ok"] = True
+        report["phase"] = "complete"
+    except Exception as error:
+        report["error"] = type(error).__name__ + ": VM acceptance failed (private values suppressed)"
+        if isinstance(error, ToolFailure):
+            report["failed_command"] = error.details
+        # Only bounded metadata; never export serial/keys, tokens or guest disks.
+        report["serial_bytes"] = Path("serial.log").stat().st_size if Path("serial.log").exists() else 0
+        serial = tail_bytes(Path("serial.log"), 262144) if Path("serial.log").exists() else b""
+        firmware = tail_bytes(Path("firmware.log"), 65536) if Path("firmware.log").exists() else b""
+        report["boot_milestones"] = boot_markers(serial, firmware)
+        report["qemu_exit_code"] = vm.poll() if vm is not None else None
+        if report["phase"] == "boot-readiness" and vm is not None and vm.poll() is None:
+            try:
+                report["boot_cpu"] = monitor_diagnostics()
+            except OSError:
+                report["boot_cpu"] = {"unavailable": True}
+        qemu_errors = tail_bytes(Path("qemu.log"), 4096) if Path("qemu.log").exists() else b""
+        report["qemu_error_categories"] = [text for text in (
+            "Permission denied", "Could not access KVM", "failed to initialize",
+            "Failed to create chardev", "cannot set up guest memory", "could not load PC BIOS")
+            if text.encode() in qemu_errors]
+    finally:
+        if vm is not None and vm.poll() is None:
+            vm.terminate()
+            try:
+                vm.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                vm.kill()
+                vm.wait(timeout=5)
+        report["qemu_stopped"] = vm is None or vm.poll() is not None
+        report["packages"] = run(["dpkg-query", "-W", "-f=${Package}=${Version}\n",
+                                  "qemu-system-x86", "qemu-utils", "openssh-client",
+                                  "genisoimage", "python3"]).stdout.decode().splitlines()
+        Path("report.json").write_text(json.dumps(report, indent=2) + "\n")
+    return 0 if report["ok"] else 1
+
+
+def archive_files(destination, entries):
+    with tarfile.open(destination, "w") as archive:
+        for name, path, mode in entries:
+            data = path.read_bytes()
+            item = tarfile.TarInfo(name)
+            item.uid = item.gid = 10001
+            item.mode = mode
+            item.size = len(data)
+            archive.addfile(item, io.BytesIO(data))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dutkit", type=Path, required=True)
+    parser.add_argument("--dutkitd", type=Path, required=True)
+    parser.add_argument("--base-image", type=validate_base, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    temporary_parent = "/tmp/opencode" if Path("/tmp/opencode").is_dir() else None
+    owned = Path(tempfile.mkdtemp(prefix="dutkit-vm-", dir=temporary_parent))
+    name = "dutkit-vm-" + uuid.uuid4().hex
+    image = name + ":tools"
+    report = {"ok": False, "phase": "freeze-inputs", "private_artifacts": str(owned),
+              "guest_url": GUEST_URL, "guest_sha512": GUEST_SHA512, "base_image": args.base_image,
+              "allowed_guest_mirror_url": GUEST_MIRROR_URL,
+              "not_verified": ["product-installer", "generated-unit-execution", "release-trust",
+                               "physical-hardware", "udev-device-behavior", "ARM", "full-stage-E"]}
+    created = False
+    try:
+        report["binary_sha256"] = {}
+        for binary in ("dutkit", "dutkitd"):
+            source = getattr(args, binary).resolve(strict=True)
+            if not source.is_file():
+                raise ValueError("binary is not a regular file")
+            shutil.copyfile(source, owned / binary)
+            report["binary_sha256"][binary] = hashlib.sha256((owned / binary).read_bytes()).hexdigest()
+        source = Path(__file__).resolve().parent
+        context = owned / "context.tar"
+        archive_files(context, [(file, source / file, 0o644) for file in SOURCE_FILES])
+        report["source_sha256"] = {file: hashlib.sha256((source / file).read_bytes()).hexdigest()
+                                   for file in SOURCE_FILES}
+        report["phase"] = "build-tools-and-download-official-image"
+        report["docker_server_version"] = json.loads(run(
+            ["docker", "version", "--format", "{{json .Server.Version}}"]
+        ).stdout)
+        # Explicit base must already exist: never silently pull a different image.
+        run(["docker", "image", "inspect", args.base_image])
+        with context.open("rb") as stream:
+            built = subprocess.run(["docker", "build", "--force-rm", "--pull=false", "--build-arg",
+                                    "BASE_IMAGE=" + args.base_image, "--label", "org.dutkit.test=vm",
+                                    "--label", "org.dutkit.test.uuid=" + name[10:], "-t", image, "-"],
+                                   stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+        (owned / "build.log").write_bytes(built.stdout)
+        if built.returncode:
+            raise RuntimeError("tools image build failed; see private build.log")
+        report["tools_image"] = json.loads(run(["docker", "image", "inspect", image]).stdout)[0]["Id"]
+        command = container_command(name, report["tools_image"])
+        report["create_command"] = command
+        run(command)
+        created = True
+        record = json.loads(run(["docker", "inspect", name]).stdout)[0]
+        if not owned_container(record, name) or not isolated_container(record):
+            raise RuntimeError("actual container isolation does not match the reviewed policy")
+        report["container_isolation_verified"] = True
+        payload = owned / "payload.tar"
+        archive_files(payload, [("fixture/" + binary, owned / binary, 0o700)
+                                for binary in ("dutkit", "dutkitd")])
+        with payload.open("rb") as stream:
+            run(["docker", "cp", "--archive", "-", name + ":/"], stdin=stream)
+        report["phase"] = "VM-execution"
+        attached = subprocess.run(["docker", "start", "--attach", name], capture_output=True, timeout=900)
+        # Export exactly one allowlisted nonsecret report, never a fixture directory.
+        run(["docker", "cp", name + ":/fixture/report.json", str(owned / "guest-report.json")])
+        report["vm"] = json.loads((owned / "guest-report.json").read_text())
+        state = json.loads(run(["docker", "inspect", name]).stdout)[0]
+        report["container_state"] = {key: state["State"][key] for key in ("ExitCode", "OOMKilled")}
+        if attached.returncode or state["State"]["ExitCode"] or state["State"]["OOMKilled"] or not report["vm"]["ok"]:
+            raise RuntimeError("VM acceptance failed")
+        if report["vm"]["guest"]["binary_sha256"] != report["binary_sha256"]:
+            raise RuntimeError("guest binary hashes do not match frozen inputs")
+        if report["vm"]["guest"].get("generated_transport", {}).get("byte_exact_generated_files") is True:
+            report["not_verified"].remove("generated-unit-execution")
+            report["not_verified"].append("distributed-generated-unit-deployment")
+        report["ok"] = True
+        report["phase"] = "complete"
+    except Exception as error:
+        report["error"] = type(error).__name__ + ": bounded VM acceptance failed"
+        if isinstance(error, ToolFailure):
+            report["failed_command"] = error.details
+    finally:
+        if created:
+            try:
+                record = json.loads(run(["docker", "inspect", name]).stdout)[0]
+                if not owned_container(record, name):
+                    raise RuntimeError("refusing cleanup without exact owned labels")
+                run(["docker", "rm", "--force", name])
+                report["container_removed"] = True
+            except Exception:
+                report["ok"] = False
+                report["cleanup_error"] = "owned-container cleanup failed; manual label review required"
+        (owned / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        print(json.dumps({"ok": report["ok"], "report": str(owned / "report.json"),
+                          "phase": report["phase"]}), flush=True)
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    if os.sys.argv[1:] == ["--inside"]:
+        raise SystemExit(inside())
+    else:
+        raise SystemExit(main())

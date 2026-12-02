@@ -1,0 +1,14 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+LABEL org.dutkit.test="vm"
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    qemu-system-x86 qemu-utils openssh-client genisoimage python3 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+RUN install -d -m 0755 /opt/vm && install -d -m 0700 -o 10001 -g 10001 /fixture
+COPY image_source.py /opt/vm/
+RUN python3 -B /opt/vm/image_source.py
+RUN groupadd --gid 10001 vmtester && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin vmtester \
+    && chown 10001:10001 /opt/vm/base.qcow2 && chmod 0400 /opt/vm/base.qcow2
+COPY harness.py guest.py lab.toml /opt/vm/
+USER 10001:10001
+WORKDIR /fixture

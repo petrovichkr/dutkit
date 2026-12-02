@@ -24,6 +24,24 @@ class Guards(unittest.TestCase):
                          ("lan", 18765, 28765))
         self.assertNotEqual(route["gateway"], route["compute"])
 
+    def test_manual_gateway_explicitly_allows_only_the_expected_forwarded_authority(self):
+        import guest
+        unit = guest.manual_gateway_unit()
+        self.assertIn("--allow-host 127.0.0.1:28765\n", unit)
+        self.assertEqual(unit.count("--allow-host"), 1)
+        self.assertNotIn("*", unit)
+
+    def test_machine_exec_denial_accepts_channel_rejection_not_authentication_failure(self):
+        import guest
+        from types import SimpleNamespace
+        for reason in (b"administratively prohibited", b"connect failed"):
+            guest.validate_machine_exec_denial(SimpleNamespace(
+                returncode=255, stdout=b"", stderr=b"channel 0: open failed: " + reason))
+        for result in (SimpleNamespace(returncode=0, stdout=b"", stderr=b""),
+                       SimpleNamespace(returncode=255, stdout=b"", stderr=b"Permission denied (publickey)")):
+            with self.assertRaises(AssertionError):
+                guest.validate_machine_exec_denial(result)
+
     def test_generated_file_selection_preserves_every_byte_and_rejects_ambiguity(self):
         import guest
         contents = "# actual CLI template\nExecStart=/usr/bin/ssh fixed\n"
@@ -41,6 +59,26 @@ class Guards(unittest.TestCase):
             guest.stop_generated_transport()
         execute.assert_called_once_with(
             ["systemctl", "stop", "dutkit-vmlan-compute-transport.service"], expected=None)
+
+    def test_transport_failure_report_contains_only_fixed_error_categories(self):
+        import guest
+        self.assertEqual(guest.transport_error_categories(
+            b"PRIVATE-KEY-TEXT Permission denied account is locked"),
+            ["Permission denied", "account is locked"])
+
+    def test_forwarded_readiness_only_probes_health_and_suppresses_unknown_error_text(self):
+        import guest
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        report = {}
+        with patch.object(guest.time, "monotonic", side_effect=[0, 0, 16]), \
+                patch.object(guest.time, "sleep"), patch.object(guest, "call", return_value=SimpleNamespace(
+                    returncode=5, stdout=b'{"error":{"code":"PRIVATE"}}')) as execute:
+            with self.assertRaisesRegex(RuntimeError, "readiness deadline"):
+                guest.wait_forwarded(report)
+        self.assertEqual(execute.call_count, 1)
+        self.assertEqual(execute.call_args.args[0][-1], "health")
+        self.assertIsNone(report["last_forwarded_error"])
 
     def test_only_exact_pinned_base(self):
         self.assertEqual(harness.validate_base(harness.BASE), harness.BASE)
