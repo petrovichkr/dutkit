@@ -7,6 +7,26 @@ from unittest.mock import patch
 
 
 class MatrixSafety(unittest.TestCase):
+    def test_composite_diagnostics_are_read_only_and_do_not_claim_host_or_hardware_health(self):
+        values = {
+            "connect": {"ok": True, "data": {"mcp_compatible": True, "tool_count": 11,
+                "profile_written": False, "hardware_verified": False, "health": {"backend": "mock"}}},
+            "status": {"ok": True, "data": {"backend": "mock", "hardware_verified": False,
+                "atomic_snapshot": False, "transport_service_verified": False, "devices": [
+                    {"device_id": "bench-uart-01", "leased": False},
+                    {"device_id": "bench-probe-01", "leased": False},
+                    {"device_id": "bench-usb-01", "leased": False}]}},
+        }
+        invoked = []
+        def cli(name):
+            invoked.append(name)
+            return values[name]
+        run.accept_diagnostics(cli)
+        self.assertEqual(invoked, ["connect", "status"])
+        values["connect"]["data"]["profile_written"] = True
+        with self.assertRaises(RuntimeError):
+            run.accept_diagnostics(cli)
+
     def test_exact_named_role_placements(self):
         self.assertEqual(matrix.PLACEMENTS["NAT-01"], {"gateway": "gateway", "workstation": "gateway", "compute": "compute", "bastion": "bastion"})
         self.assertEqual(matrix.PLACEMENTS["NAT-02"]["workstation"], "compute")
