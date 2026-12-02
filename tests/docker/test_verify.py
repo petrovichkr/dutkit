@@ -18,6 +18,15 @@ spec.loader.exec_module(verify)
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_vm_source_allowlist_never_imports_guest_images_keys_or_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            (root / "tests/vm").mkdir(parents=True)
+            for name in ["run.py", "test_run.py", "Dockerfile", "disk.qcow2", "seed.iso", "guest.key", "credentials.json", "report.json"]:
+                (root / "tests/vm" / name).write_text("source or private fixture\n")
+            self.assertEqual(verify.source_names(root, []), ["tests/vm/Dockerfile", "tests/vm/run.py", "tests/vm/test_run.py"])
+
     def test_toml_example_replaces_deleted_tracked_yaml_in_working_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
