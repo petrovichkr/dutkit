@@ -16,6 +16,7 @@ pub use types::{
 };
 
 use crate::auth::{Authenticator, Credential};
+use crate::auth_file::FileCredentialProvider;
 use dispatch::State;
 use dutkit_core::{
     clock::Clock,
@@ -292,6 +293,11 @@ pub struct MockWorker {
     finished: Option<oneshot::Receiver<WorkerReport>>,
 }
 
+struct WorkerAuthentication {
+    auth: Authenticator,
+    credentials: Option<Arc<FileCredentialProvider>>,
+}
+
 impl MockWorker {
     /// Start a dedicated OS thread. SQLite open/recovery and all adapter access
     /// happen there, never on a Tokio executor. No listening socket is opened.
@@ -305,6 +311,8 @@ impl MockWorker {
         Self::start_inner(path, catalog, clock, devices, capacity, None).await
     }
 
+    /// Trusted in-memory authority only (tests/local embedding). File-backed
+    /// production composition must use `start_file_authenticated` for reloads.
     pub async fn start_authenticated<C: Clock + Send + 'static>(
         path: PathBuf,
         catalog: DeviceCatalog,
@@ -313,7 +321,43 @@ impl MockWorker {
         capacity: usize,
         auth: Authenticator,
     ) -> Result<Self, WorkerError> {
-        Self::start_inner(path, catalog, clock, devices, capacity, Some(auth)).await
+        Self::start_inner(
+            path,
+            catalog,
+            clock,
+            devices,
+            capacity,
+            Some(WorkerAuthentication {
+                auth,
+                credentials: None,
+            }),
+        )
+        .await
+    }
+
+    /// Trusted production binding: authority and reload source are derived from
+    /// the SAME provider, never supplied independently by handlers or clients.
+    pub async fn start_file_authenticated<C: Clock + Send + 'static>(
+        path: PathBuf,
+        catalog: DeviceCatalog,
+        clock: C,
+        devices: Vec<MockDevice>,
+        capacity: usize,
+        credentials: Arc<FileCredentialProvider>,
+    ) -> Result<Self, WorkerError> {
+        let auth = credentials.authenticator();
+        Self::start_inner(
+            path,
+            catalog,
+            clock,
+            devices,
+            capacity,
+            Some(WorkerAuthentication {
+                auth,
+                credentials: Some(credentials),
+            }),
+        )
+        .await
     }
 
     async fn start_inner<C: Clock + Send + 'static>(
@@ -322,7 +366,7 @@ impl MockWorker {
         clock: C,
         devices: Vec<MockDevice>,
         capacity: usize,
-        auth: Option<Authenticator>,
+        authentication: Option<WorkerAuthentication>,
     ) -> Result<Self, WorkerError> {
         if !(1..=64).contains(&capacity) {
             return Err(WorkerError::Core(JournalError::Domain(
@@ -330,6 +374,10 @@ impl MockWorker {
             )));
         }
         let entries = dispatch::validate_devices(&catalog, devices)?;
+        let (auth, credentials) = match authentication {
+            Some(binding) => (Some(binding.auth), binding.credentials),
+            None => (None, None),
+        };
         let (sender, receiver) = mpsc::channel(capacity);
         let stopping = Arc::new(AtomicBool::new(false));
         let endpoint = Endpoint {
@@ -343,7 +391,8 @@ impl MockWorker {
             .name("dutkit-mock-worker".into())
             .spawn(move || {
                 match State::open(path, catalog, clock, entries, capacity) {
-                    Ok(state) => {
+                    Ok(mut state) => {
+                        state.file_credentials = credentials;
                         if ready.send(Ok(())).is_ok() {
                             // The completion sender must outlive ALL state, including
                             // on unwind. Otherwise a lost-worker reply can race SQLite
@@ -489,9 +538,12 @@ fn run<C: Clock>(
             Command::DebugService(device, service, reply) => {
                 let _ = reply.send(state.set_debug_service(&device, service));
             }
-            Command::Authenticated(command) => match auth.as_ref() {
-                Some(auth) => command.run(&mut state, auth),
-                None => command.reject(WorkerError::Core(JournalError::Unavailable)),
+            Command::Authenticated(command) => match state.refresh_file_credentials() {
+                Err(error) => command.reject(error),
+                Ok(()) => match auth.as_ref() {
+                    Some(auth) => command.run(&mut state, auth),
+                    None => command.reject(WorkerError::Core(JournalError::Unavailable)),
+                },
             },
             Command::List(ctx, kind, reply) => {
                 let _ = reply.send(state.core.list_devices(&ctx, kind).map_err(Into::into));

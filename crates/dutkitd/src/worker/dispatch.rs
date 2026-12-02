@@ -128,6 +128,7 @@ pub(super) fn validate_devices(
 
 pub(super) struct State<C: Clock> {
     pub core: GatewayCore<C>,
+    pub(super) file_credentials: Option<std::sync::Arc<crate::auth_file::FileCredentialProvider>>,
     pub(super) entries: BTreeMap<String, Entry>,
     pub(super) pending_exchanges: std::collections::VecDeque<super::exchange::PendingExchange>,
     pub(super) pending_capacity: usize,
@@ -146,6 +147,7 @@ impl<C: Clock> State<C> {
         let core = GatewayCore::open(&path, catalog, clock)?;
         let mut state = Self {
             core,
+            file_credentials: None,
             entries,
             pending_exchanges: std::collections::VecDeque::with_capacity(capacity),
             pending_capacity: capacity,
@@ -159,6 +161,17 @@ impl<C: Clock> State<C> {
     pub(super) fn refresh(&mut self) -> Result<(), WorkerError> {
         for (id, entry) in &self.entries {
             self.core.observe(id, entry.observation()?)?;
+        }
+        Ok(())
+    }
+
+    /// Blocking protected-file refresh on the sole OS worker thread. Call ONLY
+    /// outside auth.dispatch: reconciliation/suspension may need its write lock.
+    pub(super) fn refresh_file_credentials(&self) -> Result<(), WorkerError> {
+        if let Some(provider) = &self.file_credentials {
+            provider
+                .reload()
+                .map_err(|_| WorkerError::Core(JournalError::Unavailable))?;
         }
         Ok(())
     }

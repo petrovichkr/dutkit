@@ -148,6 +148,63 @@ async fn private_startup_parses_only_the_fixed_opt_in_without_creating_db_on_rej
     }
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn file_bound_worker_retains_provider_and_refreshes_commands_without_a_timer_or_http() {
+    use dutkitd::auth_file::{BearerRole, CredentialFile, FileCredentialProvider};
+    use std::{fs, os::unix::fs::PermissionsExt, sync::Arc};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("credentials.json");
+    let mut file = CredentialFile::default();
+    let bearer = file
+        .issue(id("personal"), id("alice"), BearerRole::Tester)
+        .unwrap();
+    fs::write(&path, file.to_json().unwrap()).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    let provider = Arc::new(FileCredentialProvider::load(&path).unwrap());
+    let credential = provider.resolver().resolve(bearer.expose_secret()).unwrap();
+    let catalog = DeviceCatalog::from_config(
+        &Config::parse(include_str!("../../../config/lab.example.toml")).unwrap(),
+    );
+    let worker = MockWorker::start_file_authenticated(
+        dir.path().join("db"),
+        catalog,
+        MonotonicClock::default(),
+        vec![MockDevice::new(id("bench-uart-01"), "uart".into(), vec![])],
+        8,
+        provider,
+    )
+    .await
+    .unwrap();
+    let client = worker.authenticated_client(credential).unwrap();
+    let lease = client
+        .acquire(
+            id("acquire"),
+            AcquireRequest {
+                device_id: id("bench-uart-01"),
+                ttl_seconds: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+    file.revoke(&id("personal")).unwrap();
+    let replacement = dir.path().join("replacement.json");
+    fs::write(&replacement, file.to_json().unwrap()).unwrap();
+    fs::set_permissions(&replacement, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::rename(replacement, &path).unwrap();
+    // Admission still has the old snapshot. Only the worker turn can notice.
+    assert!(
+        client
+            .renew(id("renew"), lease.lease_id, Default::default())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        worker.shutdown().await.unwrap().read_attempts["bench-uart-01"],
+        0
+    );
+}
+
 #[tokio::test]
 async fn source_rejects_non_uart_missing_capability_and_fixture_combinations_before_database() {
     for (device, bytes, read_logs) in [

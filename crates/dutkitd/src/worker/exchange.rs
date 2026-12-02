@@ -130,13 +130,16 @@ impl<C: Clock> State<C> {
         let Some(pending) = self.pending_exchanges.pop_front() else {
             return;
         };
-        let result = auth
-            .ok_or(())
-            .and_then(|auth| {
-                auth.dispatch(&pending.ticket, |ctx| {
-                    self.execute_exchange(ctx, &pending.job)
+        let result = self
+            .refresh_file_credentials()
+            .map_err(|_| ())
+            .and_then(|_| {
+                auth.ok_or(()).and_then(|auth| {
+                    auth.dispatch(&pending.ticket, |ctx| {
+                        self.execute_exchange(ctx, &pending.job)
+                    })
+                    .map_err(|_| ())
                 })
-                .map_err(|_| ())
             })
             .and_then(|result| result.map_err(|_| ()));
         if result.is_err() {

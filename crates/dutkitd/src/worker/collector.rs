@@ -69,14 +69,17 @@ impl<C: Clock> State<C> {
             .take()
             .expect("selected collector");
         let result = match &collector.authority {
-            Authority::Authenticated(ticket) => match auth {
-                Some(auth) => auth
+            Authority::Authenticated(ticket) => match self
+                .refresh_file_credentials()
+                .and_then(|_| auth.ok_or(WorkerError::Core(JournalError::Unavailable)))
+            {
+                Ok(auth) => auth
                     .dispatch(ticket, |ctx| {
                         self.append_tick(&device, &collector.lease, ctx)
                     })
                     .map_err(|_| WorkerError::Core(JournalError::Unavailable))
                     .and_then(|r| r),
-                None => Err(WorkerError::Core(JournalError::Unavailable)),
+                Err(error) => Err(error),
             },
             Authority::TrustedLocal(context) => {
                 self.append_tick(&device, &collector.lease, context)
@@ -135,7 +138,7 @@ impl<C: Clock> State<C> {
     }
 }
 
-#[cfg(test)]
-mod tests;
 #[cfg(all(test, target_os = "linux"))]
 mod file_tests;
+#[cfg(test)]
+mod tests;

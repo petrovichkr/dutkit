@@ -180,13 +180,13 @@ impl PreparedGateway {
             clock: clock.clone(),
             _anchor: loaded.runtime.clone(),
         };
-        let worker = MockWorker::start_authenticated(
+        let worker = MockWorker::start_file_authenticated(
             loaded.runtime.database_path(),
             loaded.catalog,
             guarded_clock,
             loaded.devices,
             64,
-            loaded.credentials.authenticator(),
+            loaded.credentials.clone(),
         )
         .await
         .map_err(|_| StartupError::Worker)?;
