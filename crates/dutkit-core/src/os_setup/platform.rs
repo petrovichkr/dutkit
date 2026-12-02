@@ -10,9 +10,13 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod removal;
+pub(super) use removal::{RemovalSnapshot, uninstall_apply, uninstall_plan};
+
 const MANIFEST: &str = "manifest.json";
 const PENDING: &str = "pending.json";
 const TEMP: &str = ".manifest.tmp";
+const RETIRED: &str = "retired.json";
 const ROOTS: &[&str] = &[
     "/etc/systemd/system.control",
     "/run/systemd/system.control",
@@ -100,6 +104,7 @@ pub(super) struct Snapshot {
     unit: Option<Stamp>,
     state: Option<Stamp>,
     manifest: Option<Stamp>,
+    retired: Option<Stamp>,
     service: ServiceObservation,
 }
 
@@ -355,12 +360,12 @@ impl<'a> Anchors<'a> {
                 return Err(OsSetupError::NeedsRecovery);
             }
         }
-        if let Some(state) = &self.state {
-            let current = open_at(&self.varlib, "dutkit-os-setup", FLAGS)?
-                .ok_or(OsSetupError::NeedsRecovery)?;
-            if Stamp::of(&current, None)? != Stamp::of(state, None)? {
-                return Err(OsSetupError::NeedsRecovery);
-            }
+        let current = open_at(&self.varlib, "dutkit-os-setup", FLAGS)?;
+        match (&self.state, current) {
+            (None, None) => {}
+            (Some(pinned), Some(current))
+                if Stamp::of(&current, None)? == Stamp::of(pinned, None)? => {}
+            _ => return Err(OsSetupError::NeedsRecovery),
         }
         Ok(())
     }
@@ -426,7 +431,7 @@ fn reopen_regular(pinned: &File, before: &Stamp) -> Result<File> {
     Ok(file)
 }
 
-fn os_and_account(anchors: &Anchors<'_>, profile: &ComputeProfile) -> Result<Vec<Stamp>> {
+fn debian_release(anchors: &Anchors<'_>) -> Result<Stamp> {
     let (os, os_stamp) = anchors.trusted_file("/usr/lib/os-release", 16_384)?;
     let text = std::str::from_utf8(&os).map_err(|_| OsSetupError::Preconditions)?;
     let field = |key: &str| -> Option<&str> {
@@ -442,6 +447,11 @@ fn os_and_account(anchors: &Anchors<'_>, profile: &ComputeProfile) -> Result<Vec
     {
         return Err(OsSetupError::Preconditions);
     }
+    Ok(os_stamp)
+}
+
+fn os_and_account(anchors: &Anchors<'_>, profile: &ComputeProfile) -> Result<Vec<Stamp>> {
+    let os_stamp = debian_release(anchors)?;
     let (nss, nss_stamp) = anchors.trusted_file("/etc/nsswitch.conf", 65_536)?;
     let (passwd, passwd_stamp) = anchors.trusted_file("/etc/passwd", 1_048_576)?;
     validate_account(&nss, &passwd, &profile.user, profile.uid)?;
@@ -548,19 +558,21 @@ fn observe(
         unit: installation.unit,
         state: installation.state,
         manifest: installation.manifest,
+        retired: installation.retired,
         service,
     })
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 struct Installation {
     unit: Option<Stamp>,
     state: Option<Stamp>,
     manifest: Option<Stamp>,
+    retired: Option<Stamp>,
 }
 
-fn observe_installation(anchors: &Anchors<'_>, profile: &ComputeProfile) -> Result<Installation> {
-    let unit = if open_at(&anchors.units, profile.unit.as_str(), OFlags::PATH)?.is_some() {
+fn unit_stamp(anchors: &Anchors<'_>, profile: &ComputeProfile) -> Result<Option<Stamp>> {
+    if open_at(&anchors.units, profile.unit.as_str(), OFlags::PATH)?.is_some() {
         let (_, stamp) = read_file(
             &anchors.units,
             profile.unit.as_str(),
@@ -568,50 +580,82 @@ fn observe_installation(anchors: &Anchors<'_>, profile: &ComputeProfile) -> Resu
             Some(0o644),
             65_536,
         )?;
-        Some(stamp)
+        Ok(Some(stamp))
     } else {
-        None
-    };
-    let (state, manifest) = if let Some(state) = &anchors.state {
-        let mut names = Vec::new();
-        for entry in io(std::fs::read_dir(format!(
-            "/proc/self/fd/{}",
-            state.as_raw_fd()
-        )))? {
-            names.push(io(entry)?.file_name());
-            if names.len() > 4 {
-                return Err(OsSetupError::Conflict);
-            }
+        Ok(None)
+    }
+}
+
+fn state_names(state: &File) -> Result<Vec<std::ffi::OsString>> {
+    let mut names = Vec::new();
+    for entry in io(std::fs::read_dir(format!(
+        "/proc/self/fd/{}",
+        state.as_raw_fd()
+    )))? {
+        names.push(io(entry)?.file_name());
+        if names.len() > 4 {
+            return Err(OsSetupError::Conflict);
         }
+    }
+    Ok(names)
+}
+
+fn read_manifest(
+    state: &File,
+    name: &str,
+    owner: u32,
+    profile: &ComputeProfile,
+) -> Result<(Manifest, Stamp)> {
+    let (bytes, stamp) = read_file(state, name, owner, Some(0o600), 16_384)?;
+    let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|_| OsSetupError::Conflict)?;
+    if manifest.schema != 1
+        || encode(&manifest)? != bytes
+        || manifest.profile_sha256 != hash(&encode(profile)?)
+        || manifest.unit.sha256.as_ref() != Some(&hash(profile.contents.as_bytes()))
+    {
+        return Err(OsSetupError::Conflict);
+    }
+    Ok((manifest, stamp))
+}
+
+fn observe_installation(anchors: &Anchors<'_>, profile: &ComputeProfile) -> Result<Installation> {
+    let unit = unit_stamp(anchors, profile)?;
+    let (state, manifest, retired) = if let Some(state) = &anchors.state {
+        let names = state_names(state)?;
         if names.iter().any(|name| name == PENDING || name == TEMP) {
             return Err(OsSetupError::NeedsRecovery);
         }
-        if names.len() != 1 || names[0] != MANIFEST {
+        if names.len() != 1 {
             return Err(OsSetupError::NeedsRecovery);
         }
-        let (bytes, stamp) = read_file(state, MANIFEST, anchors.paths.admin, Some(0o600), 16_384)?;
-        let manifest: Manifest =
-            serde_json::from_slice(&bytes).map_err(|_| OsSetupError::Conflict)?;
-        if manifest.schema != 1
-            || encode(&manifest)? != bytes
-            || manifest.profile_sha256 != hash(&encode(profile)?)
-            || Some(&manifest.unit) != unit.as_ref()
-            || unit.as_ref().and_then(|s| s.sha256.as_ref())
-                != Some(&hash(profile.contents.as_bytes()))
-        {
-            return Err(OsSetupError::Conflict);
+        let state_stamp = Some(Stamp::of(state, None)?);
+        match names[0].to_str() {
+            Some(MANIFEST) => {
+                let (manifest, stamp) =
+                    read_manifest(state, MANIFEST, anchors.paths.admin, profile)?;
+                if Some(&manifest.unit) != unit.as_ref() {
+                    return Err(OsSetupError::Conflict);
+                }
+                (state_stamp, Some(stamp), None)
+            }
+            Some(RETIRED) if unit.is_none() => {
+                let (_, stamp) = read_manifest(state, RETIRED, anchors.paths.admin, profile)?;
+                (state_stamp, None, Some(stamp))
+            }
+            Some(RETIRED) => return Err(OsSetupError::Conflict),
+            _ => return Err(OsSetupError::NeedsRecovery),
         }
-        (Some(Stamp::of(state, None)?), Some(stamp))
     } else {
         if unit.is_some() {
             return Err(OsSetupError::Conflict);
         }
-        (None, None)
+        (None, None, None)
     };
     Ok(Installation {
         unit,
         state,
         manifest,
+        retired,
     })
 }
 
@@ -633,51 +677,6 @@ fn observe_service(
         _ => return Err(OsSetupError::Conflict),
     }
     Ok(service)
-}
-
-pub(super) fn uninstall_plan(
-    profile: &ComputeProfile,
-    driver: &mut impl LocalServiceDriver,
-    paths: &Paths,
-) -> Result<UninstallReview> {
-    let anchors = Anchors::open(paths)?;
-    let installation = observe_installation(&anchors, profile)?;
-    let lookup_roots = anchors.shadows(&profile.unit)?;
-    executable_stamp(&anchors, "/usr/bin/systemctl")?;
-    let service = observe_service(driver, profile, installation.unit.is_some())?;
-    anchors.still_attached()?;
-    if observe_installation(&anchors, profile)? != installation
-        || anchors.shadows(&profile.unit)? != lookup_roots
-    {
-        return Err(OsSetupError::StalePlan);
-    }
-    let owned = installation.unit.is_some();
-    let mut actions = Vec::new();
-    if matches!(
-        service,
-        ServiceObservation::Loaded {
-            active: ActiveState::Active,
-            ..
-        }
-    ) {
-        actions.push(UninstallAction::StopUnit);
-    }
-    if owned {
-        actions.extend([
-            UninstallAction::RemoveUnit,
-            UninstallAction::DaemonReload,
-            UninstallAction::RemoveManifest,
-        ]);
-    }
-    Ok(UninstallReview {
-        scope: "local_compute_lan_os_uninstall",
-        application_available: false,
-        owned,
-        unit: format!("{UNIT_ROOT}/{}", profile.unit.as_str()),
-        manifest: format!("{STATE_ROOT}/{MANIFEST}"),
-        service,
-        actions,
-    })
 }
 
 fn recheck_prerequisites(anchors: &Anchors<'_>, plan: &OsPlan) -> Result<()> {
@@ -865,6 +864,14 @@ pub(super) fn apply(
             0o600,
         )?;
         recheck_prerequisites(&anchors, plan)?;
+        if let Some(expected) = &plan.snapshot.retired {
+            let (_, actual) = read_manifest(state, RETIRED, paths.admin, &plan.profile)?;
+            if &actual != expected {
+                return Err(OsSetupError::NeedsRecovery);
+            }
+            io(fs::unlinkat(state, RETIRED, AtFlags::empty()))?;
+            io(state.sync_all())?;
+        }
         let expected_unit = if plan.actions.contains(&OsAction::InstallUnit) {
             publish(
                 &anchors.units,

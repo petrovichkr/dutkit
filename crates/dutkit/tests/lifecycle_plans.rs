@@ -23,6 +23,8 @@ async fn uninstall_helper_requires_explicit_plan_before_local_observation() {
         topology: "/not-read".into(),
         host: "compute".into(),
         plan: false,
+        apply: false,
+        recover: false,
     };
     assert_eq!(lifecycle_cli::os_setup_cli::uninstall(&args, true).await, 2);
 }

@@ -1,6 +1,6 @@
 //! Fixed typed Linux process driver. No user-provided executable or argv.
 use dutkit_core::os_setup::{
-    ActiveState, LocalServiceDriver, OsSetupError, RequiredPackage, ServiceEffect,
+    ActiveState, LocalServiceDriver, OsSetupError, RemovalService, RequiredPackage, ServiceEffect,
     ServiceObservation, UNIT_ROOT, UnitName,
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -112,6 +112,10 @@ const SHOW: &[&str] = &[
     "--",
 ];
 fn parse_observation(bytes: &[u8], unit: &str) -> Result<ServiceObservation> {
+    classify_observation(properties(bytes)?, unit)
+}
+
+fn properties(bytes: &[u8]) -> Result<BTreeMap<&str, &str>> {
     let text = std::str::from_utf8(bytes).map_err(|_| OsSetupError::Preconditions)?;
     let mut properties = BTreeMap::new();
     for line in text.lines() {
@@ -120,6 +124,13 @@ fn parse_observation(bytes: &[u8], unit: &str) -> Result<ServiceObservation> {
             return Err(OsSetupError::Preconditions);
         }
     }
+    Ok(properties)
+}
+
+fn classify_observation(
+    properties: BTreeMap<&str, &str>,
+    unit: &str,
+) -> Result<ServiceObservation> {
     let get = |key| {
         properties
             .get(key)
@@ -173,6 +184,42 @@ fn parse_observation(bytes: &[u8], unit: &str) -> Result<ServiceObservation> {
     }
 }
 
+fn cgroup_empty(unit: &UnitName) -> Result<bool> {
+    use rustix::fs::{self, Mode};
+    use std::fs::File;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let parent = fs::open("/sys/fs/cgroup/system.slice", flags, Mode::empty())
+        .map_err(|_| OsSetupError::Preconditions)?;
+    let group = match fs::openat(parent, unit.as_str(), flags, Mode::empty()) {
+        Ok(group) => group,
+        Err(rustix::io::Errno::NOENT) => return Ok(true),
+        Err(_) => return Err(OsSetupError::Preconditions),
+    };
+    let events = fs::openat(
+        group,
+        "cgroup.events",
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|_| OsSetupError::Preconditions)?;
+    let mut text = String::new();
+    File::from(events)
+        .take(1025)
+        .read_to_string(&mut text)
+        .map_err(|_| OsSetupError::Preconditions)?;
+    if text.len() > 1024 {
+        return Err(OsSetupError::Preconditions);
+    }
+    let mut populated = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("populated "));
+    match (populated.next(), populated.next()) {
+        (Some("0"), None) => Ok(true),
+        (Some("1"), None) => Ok(false),
+        _ => Err(OsSetupError::Preconditions),
+    }
+}
+
 impl LocalServiceDriver for ProcessDriver {
     fn systemd_available(&mut self) -> Result<()> {
         let output = capture(
@@ -208,12 +255,87 @@ impl LocalServiceDriver for ProcessDriver {
         }
         Ok(observation)
     }
+    fn observe_removal(&mut self, unit: &UnitName) -> Result<RemovalService> {
+        let mut argv = SHOW.to_vec();
+        argv.insert(
+            SHOW.len() - 1,
+            "--property=Job,ControlGroup,RequiredBy,BoundBy,ConsistsOf,PropagatesStopTo,UpheldBy",
+        );
+        argv.push(unit.as_str());
+        let output = capture(command("/usr/bin/systemctl", &argv), Duration::from_secs(2))?;
+        let mut fields = properties(&output.stdout)?;
+        for relation in [
+            "RequiredBy",
+            "BoundBy",
+            "ConsistsOf",
+            "PropagatesStopTo",
+            "UpheldBy",
+        ] {
+            if fields.remove(relation) != Some("") {
+                return Err(OsSetupError::Conflict);
+            }
+        }
+        if !matches!(fields.remove("Job"), Some("" | "0")) {
+            return Err(OsSetupError::Conflict);
+        }
+        let group = fields
+            .remove("ControlGroup")
+            .ok_or(OsSetupError::Preconditions)?;
+        let expected_group = format!("/system.slice/{}", unit.as_str());
+        if !group.is_empty() && group != expected_group {
+            return Err(OsSetupError::Conflict);
+        }
+        let pid = fields
+            .get("MainPID")
+            .and_then(|value| value.parse::<u32>().ok())
+            .ok_or(OsSetupError::Preconditions)?;
+        let needs_reload = fields.get("NeedDaemonReload") == Some(&"yes");
+        if needs_reload {
+            fields.insert("NeedDaemonReload", "no");
+        }
+        let state = classify_observation(fields, unit.as_str())?;
+        if !(output.success || output.code == Some(4) && state == ServiceObservation::Missing) {
+            return Err(OsSetupError::Preconditions);
+        }
+        match state {
+            ServiceObservation::Loaded {
+                active: ActiveState::Active,
+                main_uid: Some(uid),
+            } if !needs_reload && group == expected_group => {
+                Ok(RemovalService::Active { pid, uid })
+            }
+            ServiceObservation::Loaded {
+                active: ActiveState::Inactive,
+                ..
+            }
+            | ServiceObservation::Missing
+                if cgroup_empty(unit)? =>
+            {
+                if needs_reload {
+                    Ok(RemovalService::NeedsReload)
+                } else if state == ServiceObservation::Missing {
+                    Ok(RemovalService::Missing)
+                } else {
+                    Ok(RemovalService::Inactive)
+                }
+            }
+            _ => Err(OsSetupError::Conflict),
+        }
+    }
     fn effect(&mut self, effect: ServiceEffect, unit: &UnitName) -> Result<()> {
         let mut argv = vec!["--no-pager", "--no-ask-password"];
         match effect {
             ServiceEffect::DaemonReload => argv.push("daemon-reload"),
             ServiceEffect::Start => {
                 argv.extend(["start", "--", unit.as_str()]);
+            }
+            ServiceEffect::Stop => {
+                argv.extend([
+                    "--job-mode=ignore-dependencies",
+                    "stop",
+                    "--",
+                    unit.as_str(),
+                ]);
             }
         }
         let output = capture(command("/usr/bin/systemctl", &argv), Duration::from_secs(5))

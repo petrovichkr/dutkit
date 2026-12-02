@@ -1,5 +1,29 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Product compute uninstall apply and recovery: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-x7xed5wl/report.json`: `--require-os-uninstall`,
+phase `complete`, readiness **24.93 с**, container cleanup **PASS**. SHA-256:
+`dutkit` `1b1e6d6bc1a245e7e343133be50a8398fa068f4b085ab21747414c9af9809165`,
+`dutkitd` `9451e5d34362dcf53afa6e2779e6afe6924713aee600a8b749903a46d8464359`.
+
+- `setup --apply` создал управляемый unit. `uninstall --apply` с точным TTY
+  digest удалил активную и остановленную установку. Unit исчез из systemd,
+  forwarded listener исчез; защищённая отметка сохранилась, повтор был no-op.
+- Проверены отказ без root, TTY или подтверждения, drop-in и побайтово
+  идентичная замена inode после показа плана, чужой unit и зависимость
+  `PartOf=`. Оба inode, PID gateway и
+  контрольной службы, её файл и контрольные метаданные вне цели сохранились.
+- В госте `SIGKILL` остановил **продуктовый CLI** на пяти границах: после intent
+  stop, сразу после unlink, после подтверждённого reload, после отметки
+  завершения и после intent reload. Обычные setup/uninstall отказались
+  продолжать. После отдельного TTY-подтверждения четыре сценария завершились
+  вперёд без повторной отправки неопределённой команды. В сценарии с intent
+  stop fixture сначала подтвердил блокировку и затем вручную остановил unit;
+  в сценарии с intent reload product recovery сохранил `NEEDS_RECOVERY` и
+  журнал, который fixture отвёл в частный каталог только для продолжения
+  остальных тестов. Это испытание выхода процесса, без имитации потери питания.
+
 ## Product compute uninstall plan: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-tdmle635/report.json`: `--require-os-setup`,

@@ -1,6 +1,6 @@
 //! Trusted-local, fixed-path Debian 13 compute transport installation.
 //!
-//! Not a transport API, provisioning engine, upgrade or recovery executor.
+//! Not a transport API, provisioning engine or upgrade executor.
 //! Inputs are constructed from a validated topology, never deserialized plans.
 use crate::topology::{ReviewablePlan, Role, RouteMode, Topology};
 use serde::{Deserialize, Serialize};
@@ -163,12 +163,13 @@ pub enum ServiceObservation {
     },
 }
 
-/// Only permitted service mutations. No shell, enable, stop, restart or retry.
+/// Only permitted service mutations. No shell, enable, restart or retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceEffect {
     DaemonReload,
     Start,
+    Stop,
 }
 
 /// Trusted local CLI seam, deliberately separate from runtime/authentication.
@@ -181,6 +182,20 @@ pub trait LocalServiceDriver {
     /// state, no transient/alias/mask, and only active/running or inactive/dead.
     fn observe(&mut self, unit: &UnitName) -> Result<ServiceObservation>;
     fn effect(&mut self, effect: ServiceEffect, unit: &UnitName) -> Result<()>;
+    /// Strict removal-specific snapshot: no conflicting jobs or stop
+    /// propagation; inactive/missing means no processes in the unit cgroup.
+    fn observe_removal(&mut self, _unit: &UnitName) -> Result<RemovalService> {
+        Err(OsSetupError::Unsupported)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RemovalService {
+    Missing,
+    Inactive,
+    Active { pid: u32, uid: u32 },
+    NeedsReload,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -271,8 +286,7 @@ pub enum UninstallAction {
     RemoveManifest,
 }
 
-/// Read-only observation of a single installation. This is not an approval or
-/// an executable plan; the actions describe what removal would involve.
+/// Public metadata, separate from the authorization-bearing in-memory plan.
 #[derive(Serialize)]
 pub struct UninstallReview {
     scope: &'static str,
@@ -280,22 +294,81 @@ pub struct UninstallReview {
     owned: bool,
     unit: String,
     manifest: String,
-    service: ServiceObservation,
+    service: serde_json::Value,
     actions: Vec<UninstallAction>,
+    recovery: bool,
+    journal_checkpoint: Option<serde_json::Value>,
+    recovery_blocked: bool,
+    finalize_journal: bool,
+    plan_digest: String,
+}
+
+pub struct UninstallPlan {
+    review: UninstallReview,
+    #[cfg(target_os = "linux")]
+    profile: ComputeProfile,
+    #[cfg(target_os = "linux")]
+    snapshot: platform::RemovalSnapshot,
+}
+
+impl UninstallPlan {
+    pub fn review(&self) -> &UninstallReview {
+        &self.review
+    }
+
+    pub fn digest(&self) -> &str {
+        &self.review.plan_digest
+    }
+
+    pub fn can_apply(&self) -> bool {
+        self.review.application_available
+    }
+}
+
+impl OsApproval {
+    pub fn for_uninstall(plan: &UninstallPlan) -> Self {
+        Self {
+            digest: plan.digest().to_owned(),
+        }
+    }
 }
 
 pub fn uninstall_plan(
-    profile: &ComputeProfile,
+    profile: ComputeProfile,
+    recovery: bool,
     driver: &mut impl LocalServiceDriver,
-) -> Result<UninstallReview> {
+) -> Result<UninstallPlan> {
     require_local_root()?;
     #[cfg(target_os = "linux")]
     {
-        platform::uninstall_plan(profile, driver, &platform::Paths::fixed())
+        platform::uninstall_plan(profile, recovery, driver, &platform::Paths::fixed())
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (profile, driver);
+        let _ = (profile, recovery, driver);
+        Err(OsSetupError::Unsupported)
+    }
+}
+
+pub fn uninstall_apply(
+    plan: &UninstallPlan,
+    approval: Option<OsApproval>,
+    driver: &mut impl LocalServiceDriver,
+) -> Result<()> {
+    if approval.is_none_or(|approval| approval.digest != plan.digest()) {
+        return Err(OsSetupError::Declined);
+    }
+    if !plan.can_apply() {
+        return Err(OsSetupError::NeedsRecovery);
+    }
+    require_local_root()?;
+    #[cfg(target_os = "linux")]
+    {
+        platform::uninstall_apply(plan, driver, &platform::Paths::fixed())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = driver;
         Err(OsSetupError::Unsupported)
     }
 }

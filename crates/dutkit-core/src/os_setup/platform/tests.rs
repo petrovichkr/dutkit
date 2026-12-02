@@ -107,7 +107,8 @@ fn uninstall_reviews_owned_unit_without_setup_prerequisites_or_effects() {
     let manifest = fixture.path(&format!("{STATE_ROOT}/{MANIFEST}"));
     let before = [&unit, &manifest].map(|path| std::fs::read(path).unwrap());
 
-    let review = uninstall_plan(&fixture.profile, &mut driver, &fixture.paths).unwrap();
+    let plan = uninstall_plan(fixture.profile.clone(), false, &mut driver, &fixture.paths).unwrap();
+    let review = plan.review();
     assert!(review.owned);
     assert_eq!(
         review.actions,
@@ -121,7 +122,8 @@ fn uninstall_reviews_owned_unit_without_setup_prerequisites_or_effects() {
         active: ActiveState::Active,
         main_uid: Some(fixture.profile.uid),
     };
-    let review = uninstall_plan(&fixture.profile, &mut driver, &fixture.paths).unwrap();
+    let plan = uninstall_plan(fixture.profile.clone(), false, &mut driver, &fixture.paths).unwrap();
+    let review = plan.review();
     assert_eq!(review.actions.first(), Some(&UninstallAction::StopUnit));
     assert!(driver.packages.is_empty() && driver.effects.is_empty());
     assert_eq!(
@@ -135,7 +137,7 @@ fn uninstall_reviews_owned_unit_without_setup_prerequisites_or_effects() {
         0o600,
     );
     assert!(matches!(
-        uninstall_plan(&fixture.profile, &mut driver, &fixture.paths),
+        uninstall_plan(fixture.profile.clone(), false, &mut driver, &fixture.paths),
         Err(OsSetupError::NeedsRecovery)
     ));
 }
@@ -144,12 +146,14 @@ fn uninstall_reviews_owned_unit_without_setup_prerequisites_or_effects() {
 fn uninstall_does_not_claim_missing_or_byte_identical_foreign_unit() {
     let fixture = Fixture::new();
     let mut driver = Fake::default();
-    let absent = uninstall_plan(&fixture.profile, &mut driver, &fixture.paths).unwrap();
+    let absent =
+        uninstall_plan(fixture.profile.clone(), false, &mut driver, &fixture.paths).unwrap();
+    let absent = absent.review();
     assert!(!absent.owned && absent.actions.is_empty());
     let path = format!("{UNIT_ROOT}/{}", fixture.profile.unit.as_str());
     fixture.write(&path, fixture.profile.contents.as_bytes(), 0o644);
     assert!(matches!(
-        uninstall_plan(&fixture.profile, &mut driver, &fixture.paths),
+        uninstall_plan(fixture.profile.clone(), false, &mut driver, &fixture.paths),
         Err(OsSetupError::Conflict)
     ));
     assert_eq!(
@@ -157,6 +161,99 @@ fn uninstall_does_not_claim_missing_or_byte_identical_foreign_unit() {
         fixture.profile.contents.as_bytes()
     );
     assert!(!fixture.path(STATE_ROOT).exists() && driver.effects.is_empty());
+}
+
+#[test]
+fn uninstall_blocks_stale_review_and_retires_only_owned_unit() {
+    let fixture = Fixture::new();
+    let mut driver = Fake::default();
+    let setup = fixture.plan(false, &mut driver).unwrap();
+    fixture.apply(&setup, &mut driver).unwrap();
+    let unit_path = fixture.path(&format!("{UNIT_ROOT}/{}", fixture.profile.unit.as_str()));
+    driver.removing = Some(unit_path.clone());
+    driver.effects.clear();
+    let review =
+        uninstall_plan(fixture.profile.clone(), false, &mut driver, &fixture.paths).unwrap();
+    driver.observation = ServiceObservation::Loaded {
+        active: ActiveState::Active,
+        main_uid: Some(fixture.profile.uid),
+    };
+    assert_eq!(
+        uninstall_apply(&review, &mut driver, &fixture.paths),
+        Err(OsSetupError::StalePlan)
+    );
+    assert!(driver.effects.is_empty() && unit_path.exists());
+    let active =
+        uninstall_plan(fixture.profile.clone(), false, &mut driver, &fixture.paths).unwrap();
+    assert_ne!(review.digest(), active.digest());
+    uninstall_apply(&active, &mut driver, &fixture.paths).unwrap();
+    assert_eq!(
+        driver.effects,
+        [ServiceEffect::Stop, ServiceEffect::DaemonReload]
+    );
+    assert!(!unit_path.exists());
+    assert!(fixture.path(&format!("{STATE_ROOT}/{RETIRED}")).is_file());
+    assert!(!fixture.path(&format!("{STATE_ROOT}/{MANIFEST}")).exists());
+    assert!(!fixture.path(&format!("{STATE_ROOT}/{PENDING}")).exists());
+    let noop = uninstall_plan(fixture.profile.clone(), false, &mut driver, &fixture.paths).unwrap();
+    assert!(noop.review().actions.is_empty());
+    uninstall_apply(&noop, &mut driver, &fixture.paths).unwrap();
+    assert_eq!(driver.effects.len(), 2);
+}
+
+#[test]
+fn uninstall_unknown_stop_or_reload_never_reissues_the_effect() {
+    for effect in [ServiceEffect::Stop, ServiceEffect::DaemonReload] {
+        let fixture = Fixture::new();
+        let mut driver = Fake::default();
+        let setup = fixture.plan(true, &mut driver).unwrap();
+        fixture.apply(&setup, &mut driver).unwrap();
+        driver.removing =
+            Some(fixture.path(&format!("{UNIT_ROOT}/{}", fixture.profile.unit.as_str())));
+        driver.effects.clear();
+        driver.fail = Some(effect);
+        let plan =
+            uninstall_plan(fixture.profile.clone(), false, &mut driver, &fixture.paths).unwrap();
+        assert_eq!(
+            uninstall_apply(&plan, &mut driver, &fixture.paths),
+            Err(OsSetupError::NeedsRecovery)
+        );
+        assert!(matches!(
+            fixture.plan(false, &mut driver),
+            Err(OsSetupError::NeedsRecovery)
+        ));
+        assert!(matches!(
+            uninstall_plan(fixture.profile.clone(), false, &mut driver, &fixture.paths),
+            Err(OsSetupError::NeedsRecovery)
+        ));
+        let blocked =
+            uninstall_plan(fixture.profile.clone(), true, &mut driver, &fixture.paths).unwrap();
+        assert!(!blocked.can_apply());
+        if effect == ServiceEffect::Stop {
+            driver.observation = ServiceObservation::Loaded {
+                active: ActiveState::Inactive,
+                main_uid: None,
+            };
+            driver.fail = None;
+            let recovery =
+                uninstall_plan(fixture.profile.clone(), true, &mut driver, &fixture.paths).unwrap();
+            assert!(recovery.can_apply());
+            uninstall_apply(&recovery, &mut driver, &fixture.paths).unwrap();
+            assert_eq!(
+                driver.effects,
+                [ServiceEffect::Stop, ServiceEffect::DaemonReload]
+            );
+        } else {
+            driver.observation = ServiceObservation::Missing;
+            let still_blocked =
+                uninstall_plan(fixture.profile.clone(), true, &mut driver, &fixture.paths).unwrap();
+            assert!(!still_blocked.can_apply());
+            assert_eq!(
+                driver.effects,
+                [ServiceEffect::Stop, ServiceEffect::DaemonReload]
+            );
+        }
+    }
 }
 
 struct Fake {
@@ -170,6 +267,7 @@ struct Fake {
     replace_pending_on_reload: Option<PathBuf>,
     recreate_generator_on_reload: Option<PathBuf>,
     generator_shadow: bool,
+    removing: Option<PathBuf>,
 }
 impl Default for Fake {
     fn default() -> Self {
@@ -184,6 +282,7 @@ impl Default for Fake {
             replace_pending_on_reload: None,
             recreate_generator_on_reload: None,
             generator_shadow: false,
+            removing: None,
         }
     }
 }
@@ -207,12 +306,32 @@ impl LocalServiceDriver for Fake {
         }
         Ok(self.observation.clone())
     }
+    fn observe_removal(&mut self, _: &UnitName) -> Result<RemovalService> {
+        Ok(match self.observation {
+            ServiceObservation::Missing => RemovalService::Missing,
+            ServiceObservation::Loaded {
+                active: ActiveState::Inactive,
+                ..
+            } => RemovalService::Inactive,
+            ServiceObservation::Loaded {
+                active: ActiveState::Active,
+                main_uid,
+            } => RemovalService::Active {
+                pid: 42,
+                uid: main_uid.unwrap(),
+            },
+        })
+    }
     fn effect(&mut self, effect: ServiceEffect, unit: &UnitName) -> Result<()> {
         self.effects.push(effect);
         if self.fail == Some(effect) {
             return Err(OsSetupError::NeedsRecovery);
         }
         if effect == ServiceEffect::DaemonReload {
+            if self.removing.as_ref().is_some_and(|path| !path.exists()) {
+                self.observation = ServiceObservation::Missing;
+                return Ok(());
+            }
             if let Some(path) = &self.change_on_reload {
                 std::fs::write(path, b"passwd: sss files\n").unwrap();
             }

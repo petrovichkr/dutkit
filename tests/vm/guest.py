@@ -489,7 +489,7 @@ def displayed_setup_digest(terminal):
     return digests[0]
 
 
-def setup_pty(args, approve, timeout=20):
+def setup_pty(args, approve, timeout=20, before_answer=None, interruption=None):
     import errno
     import pty
     import selectors
@@ -512,7 +512,7 @@ def setup_pty(args, approve, timeout=20):
         slave = None
         selector.register(master, selectors.EVENT_READ, "terminal")
         selector.register(process.stdout, selectors.EVENT_READ, "stdout")
-        deadline = time.monotonic() + min(timeout, 20)
+        deadline = time.monotonic() + (35 if interruption else min(timeout, 20))
         while selector.get_map():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -533,9 +533,14 @@ def setup_pty(args, approve, timeout=20):
                 if key.data == "terminal" and not answered:
                     digest = displayed_setup_digest(bytes(streams["terminal"]))
                     if digest is not None:
+                        if before_answer is not None:
+                            before_answer()
+                        worker = arm_uninstall_interruption(process.pid) if interruption else None
                         os.write(master, (digest if approve else "DECLINE").encode() + b"\n")
                         answered = True
                         sent = approve
+                        if worker is not None:
+                            interrupt_uninstall(process.pid, worker, *interruption)
         code = process.wait(timeout=max(0.001, deadline - time.monotonic()))
         return SimpleNamespace(returncode=code, stdout=bytes(streams["stdout"]), approval_sent=sent)
     finally:
@@ -552,6 +557,105 @@ def setup_pty(args, approve, timeout=20):
         os.close(master)
         if slave is not None:
             os.close(slave)
+
+
+def uninstall_tracer():
+    import ctypes
+    import errno
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.ptrace.argtypes = [ctypes.c_ulong, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_void_p]
+    libc.ptrace.restype = ctypes.c_long
+    def trace(request, worker, address=0, data=0):
+        result = libc.ptrace(request, worker, address, data)
+        if result < 0:
+            failure = ctypes.get_errno()
+            raise OSError(failure or errno.EIO, "guest uninstall trace failed")
+        return result
+
+    return trace
+
+
+def arm_uninstall_interruption(process):
+    require_guest(sys.argv[1] if len(sys.argv) == 2 else "")
+    assert os.uname().machine == "x86_64"
+    # Tokio's blocking worker printed the prompt and is about to read fd 0.
+    # Attach only to that child thread, never to the manager or the service.
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline:
+        readers = []
+        for task in Path(f"/proc/{process}/task").iterdir():
+            try:
+                status = (task / "syscall").read_text().split()
+            except FileNotFoundError:
+                continue
+            if status[:2] == ["0", "0x0"]:
+                readers.append(int(task.name))
+        if len(readers) == 1:
+            worker = readers[0]
+            break
+        time.sleep(0.005)
+    else:
+        raise RuntimeError("no unique approval reader in guest uninstall child")
+    trace = uninstall_tracer()
+    trace(0x4206, worker, data=0x100001)  # SEIZE, EXITKILL | TRACESYSGOOD
+    trace(0x4207, worker)  # INTERRUPT
+    assert os.WIFSTOPPED(os.waitpid(worker, 0x40000000)[1])  # __WALL
+    trace(24, worker)  # SYSCALL
+    return worker
+
+
+def interrupt_uninstall(process, worker, journal, checkpoint, syscall):
+    import ctypes
+    import signal
+    import struct
+
+    def deadline(_signal, _frame):
+        raise TimeoutError("guest uninstall checkpoint not reached")
+
+    old_handler = signal.signal(signal.SIGALRM, deadline)
+    signal.setitimer(signal.ITIMER_REAL, 28)
+    current = None
+    reached = False
+    trace = uninstall_tracer()
+    info = ctypes.create_string_buffer(128)
+    try:
+        for _ in range(50_000):
+            _, status = os.waitpid(worker, 0x40000000)
+            if not os.WIFSTOPPED(status):
+                raise RuntimeError(f"uninstall trace ended before {checkpoint}: {status}")
+            stopped_by = os.WSTOPSIG(status)
+            if stopped_by == signal.SIGCHLD:
+                trace(24, worker, data=stopped_by)
+                continue
+            assert stopped_by == (signal.SIGTRAP | 0x80)
+            length = trace(0x420e, worker, len(info), ctypes.addressof(info))
+            if length >= 32 and info.raw[0] == 1:  # SYSCALL_INFO_ENTRY
+                current = struct.unpack_from("=Q", info, 24)[0]
+            elif length >= 33 and info.raw[0] == 2 and current == syscall:  # EXIT
+                success = struct.unpack_from("=q", info, 24)[0] == 0
+                if success and journal.exists():
+                    records = journal.read_bytes().splitlines()
+                    if records[-1:] == [json.dumps(checkpoint).encode()]:
+                        os.kill(process, signal.SIGKILL)
+                        assert os.WIFSIGNALED(os.waitpid(worker, 0x40000000)[1])
+                        reached = True
+                        return
+            trace(24, worker)
+        raise RuntimeError(f"uninstall trace exceeded syscall limit before {checkpoint}")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old_handler)
+        if not reached:
+            # A stopped tracee must be released/reaped before Popen waits for
+            # the thread group leader, including on an assertion failure.
+            try:
+                os.kill(process, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            try:
+                os.waitpid(worker, 0x40000000)
+            except ChildProcessError:
+                pass
 
 
 def install_fixture_packages(report):
@@ -715,10 +819,18 @@ def product_os_setup(report, topology, unit_bytes, unit_path):
     call(local_setup_arguments(root_topology, "plan"), expected=4)
     refused = setup_pty(local_setup_arguments(root_topology, "apply"), approve=True)
     assert refused.returncode == 4 and not refused.approval_sent
+    uninstall_help = call(["/fixture/dutkit", "uninstall", "--help"], expected=None)
+    review_supported = uninstall_help.returncode == 0
+    removal_supported = review_supported and b"--recover" in uninstall_help.stdout
     uninstall = ["/fixture/dutkit", "--output", "json", "uninstall", "--plan",
                  "--topology", str(root_topology), "--host", "compute"]
-    foreign_review = json.loads(call(uninstall, expected=4).stdout)
-    assert foreign_review["ok"] is False and foreign_review["error"]["code"] == "CONFLICT"
+    if review_supported:
+        foreign_review = json.loads(call(uninstall, expected=4).stdout)
+        assert foreign_review["ok"] is False and foreign_review["error"]["code"] == "CONFLICT"
+    removal = [arg if arg != "--plan" else "--apply" for arg in uninstall]
+    if removal_supported:
+        foreign_apply = setup_pty(removal, approve=True)
+        assert foreign_apply.returncode == 4 and not foreign_apply.approval_sent
     assert component_logs_fingerprints((unit_path,)) == foreign and not ownership.exists()
     # This file was created by this test solely as the foreign-identical case.
     # Never ask product setup to adopt or delete it.
@@ -751,7 +863,7 @@ def product_os_setup(report, topology, unit_bytes, unit_path):
         assert envelope["ok"] is True
         plan = envelope["data"]
         assert plan["scope"] == "local_compute_lan_os_uninstall"
-        assert plan["owned"] is True and plan["application_available"] is False
+        assert plan["owned"] is True and plan["application_available"] is removal_supported
         assert plan["unit"] == str(unit_path) and plan["manifest"] == str(ownership / "manifest.json")
         assert plan["service"]["active"] == ("active" if active else "inactive")
         actions = ["remove_unit", "daemon_reload", "remove_manifest"]
@@ -765,7 +877,8 @@ def product_os_setup(report, topology, unit_bytes, unit_path):
     apply()
     inactive()
     report["phase"] = "product-os-uninstall-review-inactive"
-    review_uninstall(active=False)
+    if review_supported:
+        review_uninstall(active=False)
     before = os_setup_files_state(unit_path, ownership)
     assert ownership.is_dir()
     report["phase"] = "product-os-setup-repeat-inactive-noop"
@@ -777,7 +890,8 @@ def product_os_setup(report, topology, unit_bytes, unit_path):
     wait_forwarded(report)
     assert forwarded_cli("connect")["mcp_compatible"] is True
     report["phase"] = "product-os-uninstall-review-active"
-    review_uninstall(active=True)
+    if review_supported:
+        review_uninstall(active=True)
     assert forwarded_cli("connect")["mcp_compatible"] is True
     before = os_setup_files_state(unit_path, ownership)
     active_pid = call(["systemctl", "show", "-p", "MainPID", "--value", TRANSPORT_UNIT]).stdout
@@ -806,12 +920,163 @@ def product_os_setup(report, topology, unit_bytes, unit_path):
                           "non_target_sources_packages_keys_runtime_metadata_unchanged": True,
                           "approval_from_displayed_tty_digest_only": True, "mutation_replayed": False}
     report["checks"].append("actual-product-compute-os-setup-exact-TTY-digest-noop-stop-preservation")
+    if not review_supported:
+        return
     report["uninstall_plan"] = {
         "verified": True, "owned_active": True, "owned_inactive": True,
         "foreign_identical_rejected": True, "unit_manifest_unchanged": True,
-        "service_and_listeners_unchanged": True, "application_available": False,
+        "service_and_listeners_unchanged": True, "application_available": removal_supported,
     }
     report["checks"].append("actual-product-compute-uninstall-plan-read-only")
+    if not removal_supported:
+        return
+
+    def remove(active):
+        before = os_setup_files_state(unit_path, ownership)
+        assert json.loads(call(removal, expected=2, user=True).stdout)["error"]["code"] == "LOCAL_ROOT_REQUIRED"
+        assert json.loads(call(removal, expected=2).stdout)["error"]["code"] == "INTERACTIVE_REQUIRED"
+        declined = setup_pty(removal, approve=False)
+        assert declined.returncode == 7
+        assert os_setup_files_state(unit_path, ownership) == before
+        if active:
+            assert forwarded_cli("connect")["mcp_compatible"] is True
+        result = setup_pty(removal, approve=True)
+        if result.returncode != 0:
+            raise RuntimeError(f"uninstall failed: {result.returncode} {result.stdout[:512]!r}")
+        applied = json.loads(result.stdout)["data"]
+        assert applied["applied"] is True
+        assert ("stop_unit" in applied["actions"]) == active
+        assert not unit_path.exists()
+        assert {entry.name for entry in ownership.iterdir()} == {"retired.json"}
+        assert call(["systemctl", "show", "-p", "LoadState", "--value",
+                     TRANSPORT_UNIT], expected=None).stdout == b"not-found\n"
+        assert call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout == b""
+        assert call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout == gateway_pid
+        retired = component_logs_fingerprints((ownership / "retired.json",))
+        repeat = setup_pty(removal, approve=True)
+        assert repeat.returncode == 0 and json.loads(repeat.stdout)["data"]["actions"] == []
+        assert component_logs_fingerprints((ownership / "retired.json",)) == retired
+        assert outside_target() == non_target
+
+    report["phase"] = "product-os-uninstall-active"
+    dropin = unit_path.with_name(unit_path.name + ".d")
+    stale = setup_pty(removal, approve=True, before_answer=dropin.mkdir)
+    assert stale.returncode == 4 and json.loads(stale.stdout)["error"]["code"] == "STALE_PLAN"
+    assert dropin.is_dir()
+    dropin.rmdir()
+    sentinel = unit_path.with_name("dutkit-uninstall-fixture-sentinel.service")
+    sentinel.write_text(f"[Unit]\nPartOf={TRANSPORT_UNIT}\n[Service]\nExecStart=/usr/bin/sleep infinity\n")
+    sentinel.chmod(0o644)
+    call(["systemctl", "daemon-reload"])
+    call(["systemctl", "start", sentinel.name])
+    sentinel_status = ["systemctl", "show", "-p", "MainPID", "--value", sentinel.name]
+    sentinel_pid = call(sentinel_status).stdout
+    files = component_logs_fingerprints((sentinel, unit_path, ownership / "manifest.json"))
+    conflict = setup_pty(removal, approve=True)
+    assert conflict.returncode == 4 and not conflict.approval_sent
+    assert json.loads(conflict.stdout)["error"]["code"] == "CONFLICT"
+    assert component_logs_fingerprints((sentinel, unit_path, ownership / "manifest.json")) == files
+    assert call(sentinel_status).stdout == sentinel_pid
+    sentinel.write_text("[Service]\nExecStart=/usr/bin/sleep infinity\n")
+    call(["systemctl", "daemon-reload"])
+    files = component_logs_fingerprints((sentinel,))
+    remove(active=True)
+    assert component_logs_fingerprints((sentinel,)) == files
+    assert call(sentinel_status).stdout == sentinel_pid
+    forwarded_cli("connect", expected=5)
+    apply()
+    report["phase"] = "product-os-uninstall-inactive"
+    remove(active=False)
+    report["checks"].append("actual-product-compute-uninstall-active-inactive-and-noop")
+
+    pending = ownership / "pending.json"
+    checkpoints = []
+    for checkpoint, syscall, active, expected_actions in [
+        ("stop_sent", 74, True, ["remove_unit", "daemon_reload", "remove_manifest"]),
+        ("unlink_intent", 263, False, ["daemon_reload", "remove_manifest"]),
+        ("reloaded", 74, False, ["remove_manifest"]),
+        ("retired", 74, False, []),
+        ("reload_sent", 74, False, None),
+    ]:
+        report["phase"] = f"product-os-uninstall-interruption-{checkpoint}"
+        apply(start=active)
+        if active:
+            wait_forwarded(report)
+        interrupted = setup_pty(removal, approve=True, interruption=(pending, checkpoint, syscall))
+        assert interrupted.returncode == -9 and interrupted.approval_sent
+        assert pending.read_bytes().splitlines()[-1] == json.dumps(checkpoint).encode()
+        report["uninstall_last_interrupted_checkpoint"] = checkpoint
+        unchanged = os_setup_files_state(unit_path, ownership)
+        assert json.loads(call(uninstall, expected=4).stdout)["error"]["code"] == "NEEDS_RECOVERY"
+        assert json.loads(call(local_setup_arguments(root_topology, "plan"),
+                               expected=4).stdout)["error"]["code"] == "NEEDS_RECOVERY"
+        blocked = setup_pty(removal, approve=True)
+        assert blocked.returncode == 4 and not blocked.approval_sent
+        blocked = setup_pty(local_setup_arguments(root_topology, "apply"), approve=True)
+        assert blocked.returncode == 4 and not blocked.approval_sent
+        assert os_setup_files_state(unit_path, ownership) == unchanged
+        if checkpoint == "stop_sent":
+            assert forwarded_cli("connect")["mcp_compatible"] is True
+            blocked = json.loads(call(uninstall + ["--recover"]).stdout)["data"]
+            assert blocked["recovery_blocked"] is True
+            # Fixture supplies a known stopped state; product must never replay stop.
+            stop_generated_transport()
+        planned = json.loads(call(uninstall + ["--recover"]).stdout)["data"]
+        assert planned["journal_checkpoint"] == checkpoint
+        result = setup_pty(removal + ["--recover"], approve=True)
+        if expected_actions is None:
+            assert planned["recovery_blocked"] is True
+            assert result.returncode == 4 and not result.approval_sent
+            assert json.loads(result.stdout)["error"]["code"] == "NEEDS_RECOVERY"
+            assert os_setup_files_state(unit_path, ownership) == unchanged
+            # Preserve the ambiguous journal in the disposable fixture, then
+            # reset this fixture for the transport scenarios that follow.
+            ownership.rename(private / "blocked-reload-evidence")
+            call(["systemctl", "daemon-reload"])
+        else:
+            assert planned["recovery_blocked"] is False and planned["actions"] == expected_actions
+            assert result.returncode == 0 and result.approval_sent
+            assert json.loads(result.stdout)["data"]["actions"] == expected_actions
+            assert not pending.exists() and not unit_path.exists()
+            assert {entry.name for entry in ownership.iterdir()} == {"retired.json"}
+        assert call(sentinel_status).stdout == sentinel_pid
+        assert outside_target() == non_target
+        checkpoints.append(checkpoint)
+    report["phase"] = "product-os-uninstall-inode-replacement"
+    apply()
+    original = private / "original-managed-unit"
+    replacement = private / "identical-foreign-replacement"
+    replacement.write_bytes(unit_bytes)
+    replacement.chmod(0o644)
+    replacement_inode = replacement.stat().st_ino
+
+    def replace_owned_inode():
+        unit_path.rename(original)
+        replacement.rename(unit_path)
+
+    stale = setup_pty(removal, approve=True, before_answer=replace_owned_inode)
+    assert stale.returncode == 4 and json.loads(stale.stdout)["error"]["code"] == "STALE_PLAN"
+    assert original.read_bytes() == unit_bytes and unit_path.read_bytes() == unit_bytes
+    assert unit_path.stat().st_ino == replacement_inode != original.stat().st_ino
+    assert not pending.exists() and (ownership / "manifest.json").is_file()
+    assert json.loads(call(uninstall, expected=4).stdout)["error"]["code"] == "CONFLICT"
+    assert call(sentinel_status).stdout == sentinel_pid
+    assert outside_target() == non_target
+    # Both files and the stale manifest belong to this isolated fixture.
+    unit_path.rename(replacement)
+    ownership.rename(private / "inode-conflict-evidence")
+    call(["systemctl", "daemon-reload"])
+    report["product_os_uninstall"] = {
+        "verified": True, "active_and_inactive": True, "foreign_and_stale_rejected": True,
+        "repeat_noop": True, "foreign_service_pid_unchanged": True, "interrupted": checkpoints,
+        "uncertain_reload_blocked": True, "automatic_replay": False, "replacement_inode_preserved": True,
+    }
+    report["checks"].append("actual-uninstall-process-exit-recovery-and-no-uncertain-replay")
+    call(["systemctl", "stop", sentinel.name])
+    sentinel.unlink()
+    call(["systemctl", "daemon-reload"])
+    apply(start=True)
+    wait_forwarded(report)
 
 
 def main():

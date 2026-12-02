@@ -38,14 +38,21 @@ pub struct SetupArgs {
 }
 
 #[derive(Debug, Args)]
+#[command(group(ArgGroup::new("uninstall_mode").required(true).multiple(false).args(["plan", "apply"])))]
 pub struct UninstallArgs {
     #[arg(long)]
     pub topology: PathBuf,
     #[arg(long)]
     pub host: String,
     /// Inspect local ownership and proposed removal; never execute removal.
-    #[arg(long, required = true)]
+    #[arg(long)]
     pub plan: bool,
+    /// Remove one owned unit after exact local TTY approval.
+    #[arg(long)]
+    pub apply: bool,
+    /// Review or explicitly finish an interrupted uninstall.
+    #[arg(long)]
+    pub recover: bool,
 }
 
 #[derive(Debug, Args)]

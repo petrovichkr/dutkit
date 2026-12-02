@@ -1,10 +1,10 @@
 use std::process::Command;
 
 #[test]
-fn uninstall_cli_requires_plan_and_offers_no_apply_flags() {
+fn uninstall_cli_requires_one_mode_and_rejects_bypass_flags() {
     for flags in [
         vec![],
-        vec!["--apply"],
+        vec!["--recover"],
         vec!["--plan", "--apply"],
         vec!["--plan", "--yes"],
     ] {

@@ -354,8 +354,10 @@ class Guards(unittest.TestCase):
             harness.container_command("foreign", "sha256:test")
 
     def test_product_setup_requirement_never_silently_accepts_manual_fallback(self):
-        args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", require_os_setup=True)
+        args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test",
+                                         require_os_setup=True, require_os_uninstall=True)
         self.assertIn("--env=DUTKIT_VM_REQUIRE_OS_SETUP=1", args)
+        self.assertIn("--env=DUTKIT_VM_REQUIRE_OS_UNINSTALL=1", args)
         for flag in ("--network=none", "--cap-drop=ALL", "--user=10001:10001", "--memory=3g"):
             self.assertIn(flag, args)
 

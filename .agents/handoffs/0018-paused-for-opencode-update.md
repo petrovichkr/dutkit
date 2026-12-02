@@ -7,6 +7,17 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Owner approved narrow compute LAN uninstall and forward recovery
+  ([ADR 0012](../../doc/adr/0012-compute-lan-os-uninstall.md)). Product
+  uninstall passed `--require-os-uninstall` in disposable Debian 13,
+  `/tmp/opencode/dutkit-vm-x7xed5wl/report.json`. A byte-identical inode
+  replacement after the prompt was rejected and preserved. Five actual CLI kills
+  covered stop intent, unlink, reload acknowledgement, retirement and
+  ambiguous reload intent. A pending journal blocks normal setup/uninstall;
+  ambiguous reload stays blocked for manual reconciliation. The working host
+  was not modified. Native gate: 504 Rust executions on the final rerun;
+  existing private-file recovery test earlier failed once and passed alone
+  and on rerun. Python suites: 152, release mock smoke also passed.
 - Local `uninstall --plan` for the one compute-only LAN unit passed disposable
   Debian 13 VM acceptance, `/tmp/opencode/dutkit-vm-tdmle635/report.json`: owned
   active and inactive unit recognized, identical foreign unit rejected, files
@@ -31,7 +42,7 @@ Published baseline at the pause: a74e929
 - Before the OS-setup changes, isolated Docker commit `4757391` passed 460 Rust
   executions and all seven transport scenarios passed with OpenCode 2.4.3 and
   Codex 0.172.0. See the Docker and topology evidence docs for exact hashes.
-- Further OS apply profiles, product uninstall/recovery executor, binary
+- Further OS apply profiles, interrupted OS setup recovery, binary
   upgrade/migration policy and hardware remain separate scope decisions.
 
 ## Resume instructions

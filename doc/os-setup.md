@@ -113,7 +113,8 @@ Timeout, прерывание, nonzero effect или ошибка после int
 продолжать действовать. Нет автоматического повторного start/reload, удаления
 чужого состояния или попытки «починить» journal. Нужен ручной административный
 разбор journal, unit/manifest metadata и фактического состояния systemd. Product
-OS recovery/uninstall executor в этот срез не входит.
+recovery незавершённого `setup` остаётся ручным; отдельный recovery ниже
+относится к журналу удаления.
 
 ## Проверки и граница доказательств
 
@@ -124,16 +125,30 @@ exit перед fake dispatch. Это не power-loss proof. CLI process tests �
 offline shape, invalid modes, non-TTY/root rejection и bounded owned subprocess
 fixtures; они не вызывают host systemctl/dpkg/journal. Настоящие root/TTY/service
 эффекты и forwarding acceptance требуют отдельного VM протокола.
-## План удаления
+## Удаление и завершение после прерывания
 
-`dutkit --output json uninstall --plan --topology <private.toml> --host compute`
-от имени local root проверяет тот же compute-only LAN профиль, установленный
-unit и его manifest. Разрешение unit и состояние службы проверяются локально.
-Отсутствующая установка даёт `owned: false` и пустой список `actions`; чужой
-или изменённый unit отвергается. Незавершённый `setup` требует ручного разбора.
-Ключи и пакеты для просмотра удаления не требуются.
+Допустим тот же compute-only LAN профиль, которому принадлежит установленный
+unit ([ADR 0012](adr/0012-compute-lan-os-uninstall.md)). Нужен локальный root;
+применение требует точного digest в обоих TTY, как для `setup`.
 
-Для собственного unit вывод содержит только предполагаемые действия: остановка
-при активной службе, удаление unit, reload и удаление manifest. Изменений файлов
-и служб нет; `application_available: false`, `--apply` отсутствует. План не
-является разрешением на удаление. Наблюдения относятся к текущей машине.
+```text
+dutkit uninstall --topology <protected.toml> --host <compute> --plan
+dutkit uninstall --topology <protected.toml> --host <compute> --apply
+dutkit uninstall --topology <protected.toml> --host <compute> --recover --plan
+dutkit uninstall --topology <protected.toml> --host <compute> --recover --apply
+```
+
+`--plan` не меняет файлы и службы. У отсутствующей установки `owned: false` и
+пустой `actions`; чужой или изменённый unit отклоняется. У собственного unit
+план описывает остановку при необходимости, удаление файла, reload и перенос
+манифеста в `retired.json`. При несовпадении снимка после подтверждения apply
+отклоняется. Ключи и пакеты SSH для удаления не требуются.
+
+Журнал удаления блокирует обычные команды изменения. `--recover --plan`
+показывает `journal_checkpoint`, текущее наблюдение и оставшиеся действия;
+`recovery_blocked: true` означает, что продолжение требует ручного разбора.
+Повторная отправка неопределённых `stop`/`daemon-reload` запрещена. Если после
+неопределённого stop наблюдается отсутствие процессов и задания у уже
+остановленного unit, recovery может продолжить без нового stop. Reload без
+зафиксированного подтверждения не возобновляется автоматически даже при
+`not-found`. Recovery не восстанавливает и не запускает туннель.

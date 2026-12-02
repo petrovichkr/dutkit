@@ -36,15 +36,20 @@ fn read_topology(path: &Path) -> Result<Topology, Value> {
     Topology::parse(text).map_err(|_| error_value(OsSetupError::UnsupportedProfile))
 }
 
-fn execute(args: &SetupArgs) -> Result<Value, Value> {
-    os_setup::require_local_root().map_err(error_value)?;
-    if args.apply && (!std::io::stdin().is_terminal() || !std::io::stderr().is_terminal()) {
+fn require_terminal(apply: bool) -> Result<(), Value> {
+    if apply && (!std::io::stdin().is_terminal() || !std::io::stderr().is_terminal()) {
         return Err(json!({"ok": false, "error": {
             "code": "INTERACTIVE_REQUIRED",
             "message": "OS apply requires stdin and stderr TTYs and the exact displayed digest",
             "retryable": false,
         }}));
     }
+    Ok(())
+}
+
+fn execute(args: &SetupArgs) -> Result<Value, Value> {
+    os_setup::require_local_root().map_err(error_value)?;
+    require_terminal(args.apply)?;
     let topology = read_topology(&args.topology)?;
     // Pure eligibility always precedes creation of any local observer.
     let profile = ComputeProfile::from_topology(&topology, &args.host).map_err(error_value)?;
@@ -59,23 +64,7 @@ fn execute(args: &SetupArgs) -> Result<Value, Value> {
         data["os_setup"] = plan.review();
         let mut value = json!({"ok": true, "data": data});
         if args.apply {
-            let declined = || error_value(OsSetupError::Declined);
-            {
-                let mut tty = std::io::stderr().lock();
-                let review = serde_json::to_string(&plan.review()).map_err(|_| declined())?;
-                writeln!(tty, "{review}").map_err(|_| declined())?;
-                writeln!(tty, "Type the exact 64-character plan_digest to approve, or anything else to reject:")
-                    .and_then(|()| tty.flush()).map_err(|_| declined())?;
-            }
-            let mut answer = Vec::new();
-            std::io::stdin()
-                .lock()
-                .take(66)
-                .read_until(b'\n', &mut answer)
-                .map_err(|_| declined())?;
-            if !exact_approval(&answer, plan.digest()) {
-                return Err(declined());
-            }
+            confirm(&plan.review(), plan.digest())?;
             // Same immutable plan, not a reconstruction. All FDs and the kernel
             // lock remain on this blocking worker through dispatch and commit.
             os_setup::apply(&plan, Some(OsApproval::for_plan(&plan)), &mut driver)
@@ -95,6 +84,32 @@ fn exact_approval(answer: &[u8], digest: &str) -> bool {
     answer.len() == 65 && answer[64] == b'\n' && &answer[..64] == digest.as_bytes()
 }
 
+#[cfg(target_os = "linux")]
+fn confirm(review: &impl serde::Serialize, digest: &str) -> Result<(), Value> {
+    let declined = || error_value(OsSetupError::Declined);
+    {
+        let mut tty = std::io::stderr().lock();
+        let review = serde_json::to_string(review).map_err(|_| declined())?;
+        writeln!(tty, "{review}").map_err(|_| declined())?;
+        writeln!(
+            tty,
+            "Type the exact 64-character plan_digest to approve, or anything else to reject:"
+        )
+        .and_then(|()| tty.flush())
+        .map_err(|_| declined())?;
+    }
+    let mut answer = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(66)
+        .read_until(b'\n', &mut answer)
+        .map_err(|_| declined())?;
+    if !exact_approval(&answer, digest) {
+        return Err(declined());
+    }
+    Ok(())
+}
+
 pub async fn run(args: &SetupArgs, output_json: bool) -> u8 {
     let args = SetupArgs {
         topology: args.topology.clone(),
@@ -110,26 +125,40 @@ pub async fn run(args: &SetupArgs, output_json: bool) -> u8 {
 
 pub async fn uninstall(args: &UninstallArgs, output_json: bool) -> u8 {
     let plan = args.plan;
+    let apply = args.apply;
+    let recover = args.recover;
     let path = args.topology.clone();
     let host = args.host.clone();
     let result = tokio::task::spawn_blocking(move || {
-        if !plan {
+        if plan == apply {
             return Err(json!({"ok": false, "error": {
-                "code": "INVALID_ARGUMENT", "message": "uninstall requires --plan", "retryable": false
+                "code": "INVALID_ARGUMENT", "message": "uninstall requires --plan or --apply", "retryable": false
             }}));
         }
         os_setup::require_local_root().map_err(error_value)?;
+        require_terminal(apply)?;
         let topology = read_topology(&path)?;
         let profile = ComputeProfile::from_topology(&topology, &host).map_err(error_value)?;
         #[cfg(target_os = "linux")]
         {
-            let review = os_setup::uninstall_plan(&profile, &mut process_driver::ProcessDriver)
+            let mut driver = process_driver::ProcessDriver;
+            let plan = os_setup::uninstall_plan(profile, recover, &mut driver)
                 .map_err(error_value)?;
-            Ok(json!({"ok": true, "data": review}))
+            let mut value = json!({"ok": true, "data": plan.review()});
+            if apply {
+                if !plan.can_apply() {
+                    return Err(error_value(OsSetupError::NeedsRecovery));
+                }
+                confirm(plan.review(), plan.digest())?;
+                os_setup::uninstall_apply(&plan, Some(OsApproval::for_uninstall(&plan)), &mut driver)
+                    .map_err(error_value)?;
+                value["data"]["applied"] = json!(true);
+            }
+            Ok(value)
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = profile;
+            let _ = (profile, recover);
             Err(error_value(OsSetupError::Unsupported))
         }
     })

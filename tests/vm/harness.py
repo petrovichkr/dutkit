@@ -57,7 +57,7 @@ def valid_name(name):
     return re.fullmatch(r"dutkit-vm-[0-9a-f]{32}", name) is not None
 
 
-def container_command(name, image, require_os_setup=False):
+def container_command(name, image, require_os_setup=False, require_os_uninstall=False):
     if not valid_name(name):
         raise ValueError("invalid task container name")
     return ["docker", "create", "--pull=never", "--name", name,
@@ -66,7 +66,8 @@ def container_command(name, image, require_os_setup=False):
             "--cgroupns=private", "--ipc=private",
             "--user=10001:10001", "--memory=3g", "--memory-swap=3g", "--cpus=2", "--pids-limit=256",
             "--ulimit", "fsize=1073741824:1073741824",
-            *(["--env=DUTKIT_VM_REQUIRE_OS_SETUP=1"] if require_os_setup else []), image,
+             *(["--env=DUTKIT_VM_REQUIRE_OS_SETUP=1"] if require_os_setup else []),
+             *(["--env=DUTKIT_VM_REQUIRE_OS_UNINSTALL=1"] if require_os_uninstall else []), image,
             "python3", "-B", "/opt/vm/harness.py", "--inside"]
 
 
@@ -281,8 +282,12 @@ def inside():
             raise RuntimeError("guest product assertions failed")
         if os.environ.get("DUTKIT_VM_REQUIRE_OS_SETUP") == "1" and not report["guest"].get("os_setup", {}).get("verified"):
             raise RuntimeError("required product OS setup was not exercised")
+        if os.environ.get("DUTKIT_VM_REQUIRE_OS_UNINSTALL") == "1" and not report["guest"].get("product_os_uninstall", {}).get("verified"):
+            raise RuntimeError("required product OS uninstall was not exercised")
         if report["guest"].get("os_setup", {}).get("verified") is True:
             report["scope"] = "Debian13-TCG-product-compute-LAN-setup"
+        if report["guest"].get("product_os_uninstall", {}).get("verified") is True:
+            report["scope"] = "Debian13-TCG-product-compute-LAN-setup-and-uninstall"
         installed = report["guest"].get("fixture_packages")
         if installed is not None and installed["sha256"] != {item["file"]: item["sha256"] for item in index}:
             raise RuntimeError("guest fixture package hashes differ from tools image")
@@ -342,6 +347,8 @@ def main():
     parser.add_argument("--base-image", type=validate_base, required=True)
     parser.add_argument("--require-os-setup", action="store_true",
                         help="fail rather than accept manual fallback when the new product profile is absent")
+    parser.add_argument("--require-os-uninstall", action="store_true",
+                        help="fail unless the product uninstall and interruption cases ran")
     args = parser.parse_args()
     os.umask(0o077)
     temporary_parent = "/tmp/opencode" if Path("/tmp/opencode").is_dir() else None
@@ -352,6 +359,7 @@ def main():
               "guest_url": GUEST_URL, "guest_sha512": GUEST_SHA512, "base_image": args.base_image,
               "allowed_guest_mirror_url": GUEST_MIRROR_URL,
               "require_os_setup": args.require_os_setup,
+              "require_os_uninstall": args.require_os_uninstall,
               "not_verified": ["full-os-installer", "compute-os-setup", "generated-unit-execution", "release-trust",
                                "physical-hardware", "udev-device-behavior", "ARM", "full-stage-E"]}
     created = False
@@ -383,7 +391,8 @@ def main():
         if built.returncode:
             raise RuntimeError("tools image build failed; see private build.log")
         report["tools_image"] = json.loads(run(["docker", "image", "inspect", image]).stdout)[0]["Id"]
-        command = container_command(name, report["tools_image"], require_os_setup=args.require_os_setup)
+        command = container_command(name, report["tools_image"], require_os_setup=args.require_os_setup,
+                                    require_os_uninstall=args.require_os_uninstall)
         report["create_command"] = command
         run(command)
         created = True

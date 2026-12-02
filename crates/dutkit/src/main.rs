@@ -60,7 +60,7 @@ enum Command {
     Init(lifecycle_cli::InitArgs),
     /// Review the selected host's Debian 13 plan; never install or execute it.
     Setup(lifecycle_cli::SetupArgs),
-    /// Review removal of one product-owned compute LAN transport unit.
+    /// Review or remove one product-owned compute LAN transport unit.
     Uninstall(lifecycle_cli::UninstallArgs),
     /// Validate a local topology plan; OS, packages and services remain unchecked.
     Doctor(lifecycle_cli::DoctorArgs),
