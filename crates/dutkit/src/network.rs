@@ -208,7 +208,9 @@ impl Request {
                 request.logs_query = Some((lease.clone(), cursor.clone(), *limit));
                 request
             }
-            Command::Health => Self::new(Method::GET, "health".into(), Shape::Health),
+            Command::Health | Command::Connect | Command::Status => {
+                Self::new(Method::GET, "health".into(), Shape::Health)
+            }
             Command::Devices {
                 command: DevicesCommand::List { kind },
             } => {
@@ -405,7 +407,15 @@ pub async fn run(cli: &Cli) -> u8 {
         builder = builder.json(&body);
     }
     let result = tokio::select! {
-        result = exchange(builder, &request.shape) => result.and_then(|result| {
+        result = async {
+            let result = exchange(builder, &request.shape).await?;
+            if result.1.is_some() { return Ok(result); }
+            match cli.command {
+                Command::Connect => connection_check(&base, &client, &token, result.0).await,
+                Command::Status => gateway_status(&base, &client, &token, result.0).await,
+                _ => Ok(result),
+            }
+        } => result.and_then(|result| {
             // Even a structurally valid hostile server must not reflect the
             // credential into either output stream.
             if result.0.to_string().contains(&token) { Err(ClientError::Invalid) } else { Ok(result) }
@@ -445,6 +455,115 @@ pub async fn run(cli: &Cli) -> u8 {
             }
         }
     }
+}
+
+async fn gateway_status(
+    base: &Url,
+    client: &reqwest::Client,
+    token: &str,
+    health: Value,
+) -> Result<(Value, Option<ErrorCode>), ClientError> {
+    let devices = exchange(
+        client
+            .get(
+                base.join("api/v1/devices")
+                    .map_err(|_| ClientError::Invalid)?,
+            )
+            .bearer_auth(token)
+            .header(reqwest::header::ACCEPT, "application/json"),
+        &Shape::Devices,
+    )
+    .await?;
+    if devices.1.is_some() {
+        return Ok(devices);
+    }
+    // Two authorized observations, not an atomic snapshot or host-service probe.
+    Ok((
+        json!({"ok":true,"request_id":health["request_id"],"data":{
+            "backend":health["data"]["backend"],"health":health["data"],
+            "devices":devices.0["data"],"inventory_request_id":devices.0["request_id"],
+            "atomic_snapshot":false,"transport_service_verified":false,"hardware_verified":false
+        }}),
+        None,
+    ))
+}
+
+async fn connection_check(
+    base: &Url,
+    client: &reqwest::Client,
+    token: &str,
+    health: Value,
+) -> Result<(Value, Option<ErrorCode>), ClientError> {
+    use rmcp::{
+        ClientLifecycleMode, ClientServiceExt,
+        model::ClientConfig,
+        transport::{
+            StreamableHttpClientTransport, common::client_side_sse::NeverRetry,
+            streamable_http_client::StreamableHttpClientTransportConfig,
+        },
+    };
+    let mut config = StreamableHttpClientTransportConfig::with_uri(
+        base.join("mcp")
+            .map_err(|_| ClientError::Invalid)?
+            .to_string(),
+    )
+    .auth_header(token.to_owned())
+    .reinit_on_expired_session(false)
+    .max_concurrent_requests(1)
+    .max_json_response_size(MAX_RESPONSE_BYTES)
+    .max_sse_event_size(MAX_RESPONSE_BYTES)
+    .max_error_response_size(0);
+    config.retry_config = std::sync::Arc::new(NeverRetry::default());
+    config.channel_buffer_capacity = 2;
+    let transport = StreamableHttpClientTransport::with_client(client.clone(), config);
+    let service = ClientConfig::default()
+        .serve_with_lifecycle(transport, ClientLifecycleMode::Initialize)
+        .await
+        .map_err(|_| ClientError::Transport)?;
+    let checked = async {
+        let mut tools = Vec::new();
+        let mut cursor = None;
+        // Bound both catalog size and pagination, including a repeating cursor.
+        for _ in 0..8 {
+            let page = service
+                .list_tools(cursor.map(|cursor| {
+                    let mut params = rmcp::model::PaginatedRequestParams::default();
+                    params.cursor = Some(cursor);
+                    params
+                }))
+                .await
+                .map_err(|_| ClientError::Transport)?;
+            for tool in page.tools {
+                let name = tool.name.to_string();
+                if tools.len() >= 64 || Id::try_from(name.clone()).is_err() || tools.contains(&name)
+                {
+                    return Err(ClientError::Invalid);
+                }
+                tools.push(name);
+            }
+            cursor = page.next_cursor;
+            if cursor.is_none() {
+                if !tools.iter().any(|name| name == "lab_health")
+                    || !tools.iter().any(|name| name == "lab_list_devices")
+                {
+                    return Err(ClientError::Invalid);
+                }
+                return Ok(tools.len());
+            }
+        }
+        Err(ClientError::Invalid)
+    }
+    .await;
+    // Closing a diagnostic session never frees leases or performs tool calls.
+    let _ = service.cancel().await;
+    let count = checked?;
+    Ok((
+        json!({"ok":true,"request_id":health["request_id"],"data":{
+            "health":health["data"],"mcp_compatible":true,"tool_count":count,
+            "profile_written":false,"hardware_verified":false
+        }}),
+        None,
+    ))
 }
 enum ClientError {
     Transport,

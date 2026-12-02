@@ -58,6 +58,10 @@ enum Command {
     Doctor(lifecycle_cli::DoctorArgs),
     /// Query authenticated daemon health.
     Health,
+    /// Check the approved endpoint's HTTP health and MCP compatibility; never write a client profile.
+    Connect,
+    /// Summarize authorized gateway/adapters; never infer host service or physical health.
+    Status,
     Devices {
         #[command(subcommand)]
         command: network::DevicesCommand,

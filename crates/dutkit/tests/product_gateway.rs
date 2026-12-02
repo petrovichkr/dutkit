@@ -45,13 +45,25 @@ async fn cli_connect_and_status_check_actual_gateway_without_leases_io_or_profil
     assert_eq!(status["devices"].as_array().unwrap().len(), 3);
     assert_eq!(status["transport_service_verified"], false);
     assert_eq!(status["hardware_verified"], false);
-    assert!(status["devices"].as_array().unwrap().iter().all(|d| d["leased"] == false));
+    assert!(
+        status["devices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["leased"] == false)
+    );
     let revoked = fs::read(&fixture.paths.credentials).unwrap();
     let mut credentials = CredentialFile::parse(&revoked).unwrap();
     credentials.revoke(&id("alice-key")).unwrap();
     private_file(&fixture.paths.credentials, &credentials.to_json().unwrap());
-    gateway.cli(&fixture, 0, &["connect"]).await.error(3, "UNAUTHORIZED");
-    gateway.cli(&fixture, 0, &["status"]).await.error(3, "UNAUTHORIZED");
+    gateway
+        .cli(&fixture, 0, &["connect"])
+        .await
+        .error(3, "UNAUTHORIZED");
+    gateway
+        .cli(&fixture, 0, &["status"])
+        .await
+        .error(3, "UNAUTHORIZED");
     let report = gateway.shutdown().await;
     assert!(report.read_attempts.values().all(|count| *count == 0));
     assert!(report.exchange_attempts.values().all(|count| *count == 0));
