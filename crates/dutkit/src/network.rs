@@ -407,7 +407,7 @@ pub async fn run(cli: &Cli) -> u8 {
         builder = builder.json(&body);
     }
     let result = tokio::select! {
-        result = async {
+        result = tokio::time::timeout(Duration::from_secs(cli.timeout), async {
             let result = exchange(builder, &request.shape).await?;
             if result.1.is_some() { return Ok(result); }
             match cli.command {
@@ -415,7 +415,7 @@ pub async fn run(cli: &Cli) -> u8 {
                 Command::Status => gateway_status(&base, &client, &token, result.0).await,
                 _ => Ok(result),
             }
-        } => result.and_then(|result| {
+        }) => result.map_err(|_| ClientError::Transport).and_then(|result| result).and_then(|result| {
             // Even a structurally valid hostile server must not reflect the
             // credential into either output stream.
             if result.0.to_string().contains(&token) { Err(ClientError::Invalid) } else { Ok(result) }
