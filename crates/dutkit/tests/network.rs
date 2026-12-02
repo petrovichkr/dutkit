@@ -458,6 +458,33 @@ fn malformed_responses_redirects_and_lost_mutation_responses_are_not_replayed() 
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn canonical_mutation_deadline_is_structured_unknown_without_replay() {
+    for (args, method) in [
+        (["lease", "acquire", "board"], "POST"),
+        (["lease", "release", "lease-1"], "DELETE"),
+    ] {
+        let (out, request) = run(
+            &args,
+            503,
+            json!({"ok":false,"request_id":"deadline-1","error":{
+                "code":"OUTCOME_UNKNOWN","message":"untrusted-secret","retryable":false
+            }})
+            .to_string(),
+            "",
+        );
+        assert!(request.starts_with(&format!("{method} ")));
+        assert_eq!(out.status.code(), Some(8));
+        let body: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(body["request_id"], "deadline-1");
+        assert_eq!(body["ok"], false);
+        assert_eq!(body["error"]["code"], "OUTCOME_UNKNOWN");
+        assert_eq!(body["error"]["retryable"], false);
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("untrusted-secret"));
+        assert!(!String::from_utf8_lossy(&out.stderr).contains("untrusted-secret"));
+    }
+}
 #[test]
 fn local_validation_is_strict_and_secret_safe() {
     for args in [
