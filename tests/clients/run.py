@@ -266,7 +266,19 @@ def run_client(client, workspace, endpoint, token, smoke, tool="lab_health", arg
                 "tool_envelope": find_envelope(llm.results)}
 
 
-def cross_lease(workspace, endpoint, alice_token, bob_token):
+def uart_evidence(data, lease_id, timed):
+    raw = base64.b64decode(data.get("data_base64", ""), validate=True)
+    if data.get("untrusted") is not True or data.get("lease_id") != lease_id or len(raw) > 4096:
+        raise RuntimeError("UART evidence violates its bounded private scope")
+    if timed:
+        if not raw or len(raw) % 4 or raw != bytes([0, 255, 84, 10]) * (len(raw) // 4):
+            raise RuntimeError("UART evidence differs from the fixed timed source")
+    elif raw != bytes([0, 255, 194, 163, 10]):
+        raise RuntimeError("UART evidence differs from the fixed one-shot fixture")
+    return len(raw)
+
+
+def cross_lease(workspace, endpoint, alice_token, bob_token, timed=False):
     root = workspace / "cross-lease"
     acquired = run_client("opencode", root, endpoint, alice_token, False, tool="lab_acquire",
                           arguments={"device_id": "bench-uart-01", "ttl_seconds": 60})
@@ -302,10 +314,14 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
         raise RuntimeError("actual CLI did not expose the explicitly configured mock debug status")
     uart = json.loads(command(alice + ["uart", "logs", "bench-uart-01", "--lease", lease_id],
                              cli_root, env, cli_root, "uart", timeout=15, token=alice_token))
-    expected_bytes = bytes([0, 255, 194, 163, 10])
-    if (uart["data"].get("untrusted") is not True
-            or base64.b64decode(uart["data"].get("data_base64", ""), validate=True) != expected_bytes):
-        raise RuntimeError("actual CLI did not receive bounded binary untrusted UART fixture")
+    # Allow bounded read-only observation while the genuine 100ms timer starts;
+    # no acquisition or mutation is repeated. Rust idle-counter tests independently
+    # prove that reads do not trigger collection.
+    if timed and not uart["data"].get("data_base64"):
+        time.sleep(0.25)
+        uart = json.loads(command(alice + ["uart", "logs", "bench-uart-01", "--lease", lease_id],
+            cli_root, env, cli_root, "uart-after-timer", timeout=15, token=alice_token))
+    last_bytes = uart_evidence(uart["data"], lease_id, timed)
     client_operations = []
     exchange_jobs = []
     for client in ("opencode", "codex"):
@@ -320,9 +336,10 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
         logs = run_client(client, root / (client + "-uart"), endpoint, alice_token, False,
                           tool="uart_read_logs", arguments={"device_id": "bench-uart-01", "lease_id": lease_id}, profile=profiles[client])
         data = logs["tool_envelope"]["data"]
-        if (data.get("untrusted") is not True or data.get("lease_id") != lease_id
-                or base64.b64decode(data.get("data_base64", ""), validate=True) != expected_bytes):
-            raise RuntimeError("actual MCP client UART bytes or lease scope differs from the real CLI")
+        received = uart_evidence(data, lease_id, timed)
+        if timed and received <= last_bytes:
+            raise RuntimeError("background timed history did not advance between native clients")
+        last_bytes = received
         exchanged = run_client(client, root / (client + "-exchange"), endpoint, alice_token, False,
                                tool="uart_test_exchange", arguments={"device_id": "bench-uart-01",
                                    "lease_id": lease_id, "test_profile_id": "mock-loopback-v1",
@@ -362,6 +379,12 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
     bob_lease = envelope["data"].get("lease_id")
     if not isinstance(bob_lease, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", bob_lease):
         raise RuntimeError("real CLI acquire returned invalid lease_id")
+    if timed:
+        stale = json.loads(command(bob + ["uart", "logs", "bench-uart-01", "--lease", bob_lease,
+            "--cursor", uart["data"]["next_cursor"]], cli_root, env, cli_root, "successor-stale-cursor",
+            timeout=15, token=bob_token, expected_code=2))
+        if stale.get("error", {}).get("code") != "INVALID_ARGUMENT":
+            raise RuntimeError("successor inherited the earlier timed history scope")
     released = command(bob + ["lease", "release", bob_lease], cli_root, env, cli_root,
                        "bob-release", timeout=15, token=bob_token)
     if not successful_envelope(released):
@@ -372,7 +395,9 @@ def cross_lease(workspace, endpoint, alice_token, bob_token):
               "different_interfaces": ["bench-uart-01", "bench-probe-01"],
                "cli_version": cli_version,
                "client_operations": client_operations, "exchange_job": job["data"],
-               "native_profiles_from_actual_connect": True,
+                "native_profiles_from_actual_connect": True,
+                "uart_source": "mock-uart-ticks-v1" if timed else "one-shot-fixture",
+                "successor_cursor_isolated": True if timed else None,
               "cli_busy_exit": 4, "after_release_acquire": "PASS", "final_release": "PASS"}
     write_private(root / "report.json", json.dumps(report, indent=2) + "\n")
     return report
@@ -403,6 +428,9 @@ def inside(args):
                 for name in ("bench-uart-01", "bench-probe-01", "bench-usb-01")]}
             if args.cross_lease:
                 fixtures["devices"][0]["bytes"] = [0, 255, 194, 163, 10]
+                if args.timed_source:
+                    fixtures["devices"][0]["bytes"] = []
+                    fixtures["devices"][0]["log_source"] = "mock-uart-ticks-v1"
                 fixtures["devices"][0]["test_profiles"] = ["mock-loopback-v1"]
                 fixtures["devices"][1]["debug_service"] = {"running": True}
             write_private(workspace / "fixtures.json", json.dumps(fixtures))
@@ -426,7 +454,7 @@ def inside(args):
                   "source_commit": commit, "source_note": "working tree may contain uncommitted changes",
                   "binary_sha256": binary_hashes, "opencode_mcp_profile": "legacy"}
         if args.cross_lease:
-            report["cross_lease"] = cross_lease(workspace, endpoint, token, bob_token)
+            report["cross_lease"] = cross_lease(workspace, endpoint, token, bob_token, args.timed_source)
         write_private(workspace / "report.json", json.dumps(report, indent=2) + "\n")
         print(json.dumps(report))
     finally:
@@ -440,9 +468,12 @@ def main():
     parser.add_argument("--client", choices=["all", "opencode", "codex"], default="all")
     parser.add_argument("--dutkit", type=Path, help="already built CLI binary, required with --cross-lease")
     parser.add_argument("--cross-lease", action="store_true", help="after health, actual OpenCode acquire then real CLI BUSY")
+    parser.add_argument("--timed-source", action="store_true", help="with --cross-lease, verify continuous fixed mock ticks through both real clients")
     parser.add_argument("--probe-inference", action="store_true", help="test local LLM wiring only, NOT MCP acceptance")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.timed_source and (not args.cross_lease or args.probe_inference):
+        parser.error("--timed-source requires --cross-lease and product binaries")
     os.umask(0o077)
     if args.inside:
         if os.environ.get("DUTKIT_CLIENT_NAMESPACE") != "1":
@@ -477,6 +508,8 @@ def main():
         cmd += ["--probe-inference"]
     if args.cross_lease:
         cmd += ["--cross-lease"]
+    if args.timed_source:
+        cmd += ["--timed-source"]
     print(f"Private artifacts: {workspace}", file=sys.stderr)
     # Outer bound includes daemon startup, two clients, catalog and shutdown.
     process = subprocess.Popen(cmd, start_new_session=True)
