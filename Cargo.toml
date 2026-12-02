@@ -24,6 +24,7 @@ rmcp = { version = "=3.12.0", default-features = false }
 axum = "=0.8.8"
 reqwest = { version = "=0.13.5", default-features = false, features = ["json"] }
 sha2 = "=0.11.3"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["std"] }
 getrandom = "=0.4.3"
 
 [workspace.lints.rust]

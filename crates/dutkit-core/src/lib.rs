@@ -6,6 +6,7 @@ pub mod gateway;
 pub mod lifecycle;
 pub mod policy;
 pub mod protected_file;
+pub mod release;
 pub mod resources;
 pub mod storage;
 pub mod topology;
