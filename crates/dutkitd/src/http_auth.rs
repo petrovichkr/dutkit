@@ -173,14 +173,13 @@ async fn authenticate(State(state): State<HttpAuth>, mut request: Request, next:
     let mutating = request.method() != Method::GET && request.method() != Method::HEAD;
     match tokio::time::timeout(HANDLER_DEADLINE, next.run(request)).await {
         Ok(response) => response,
-        Err(_) => error(
-            StatusCode::GATEWAY_TIMEOUT,
-            request_id,
+        Err(_) => crate::api::error_response(
             if mutating {
                 ErrorCode::OutcomeUnknown
             } else {
                 ErrorCode::Timeout
             },
+            request_id,
         ),
     }
 }
