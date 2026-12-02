@@ -273,6 +273,7 @@ impl Request {
             | Command::Upgrade(_)
             | Command::Init(_)
             | Command::Setup(_)
+            | Command::Uninstall(_)
             | Command::Doctor(_)
             | Command::Managed { .. } => {
                 unreachable!("local command handled before networking")

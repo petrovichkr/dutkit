@@ -1,6 +1,24 @@
 use std::process::Command;
 
 #[test]
+fn uninstall_cli_requires_plan_and_offers_no_apply_flags() {
+    for flags in [
+        vec![],
+        vec!["--apply"],
+        vec!["--plan", "--apply"],
+        vec!["--plan", "--yes"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dutkit"))
+            .args(["uninstall", "--topology", "/not-read", "--host", "compute"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+    }
+}
+
+#[test]
 fn offline_setup_rejects_start_and_mutually_exclusive_modes() {
     for flags in [
         vec!["--plan", "--start"],

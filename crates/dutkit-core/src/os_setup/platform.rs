@@ -448,27 +448,31 @@ fn os_and_account(anchors: &Anchors<'_>, profile: &ComputeProfile) -> Result<Vec
     // Fixed executables only, verified metadata without executing or reading them.
     let mut result = vec![os_stamp, nss_stamp, passwd_stamp];
     for path in ["/usr/bin/systemctl", "/usr/bin/dpkg-query", "/usr/bin/ssh"] {
-        let parent = anchors
-            .directory("/usr/bin")?
-            .ok_or(OsSetupError::Preconditions)?;
-        let name = Path::new(path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or(OsSetupError::Preconditions)?;
-        let file = open_at(&parent, name, OFlags::PATH)?.ok_or(OsSetupError::Preconditions)?;
-        let m = io(file.metadata())?;
-        if !m.is_file()
-            || m.uid() != anchors.paths.admin
-            || m.mode() & 0o022 != 0
-            || m.mode() & 0o111 != 0o111
-        {
-            return Err(OsSetupError::Preconditions);
-        }
-        result.push(Stamp::of(&file, None)?);
+        result.push(executable_stamp(anchors, path)?);
     }
     result.extend(anchors.key(&profile.key, profile.uid, true)?);
     result.extend(anchors.key(&profile.known_hosts, profile.uid, false)?);
     Ok(result)
+}
+
+fn executable_stamp(anchors: &Anchors<'_>, path: &str) -> Result<Stamp> {
+    let parent = anchors
+        .directory("/usr/bin")?
+        .ok_or(OsSetupError::Preconditions)?;
+    let name = Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(OsSetupError::Preconditions)?;
+    let file = open_at(&parent, name, OFlags::PATH)?.ok_or(OsSetupError::Preconditions)?;
+    let m = io(file.metadata())?;
+    if !m.is_file()
+        || m.uid() != anchors.paths.admin
+        || m.mode() & 0o022 != 0
+        || m.mode() & 0o111 != 0o111
+    {
+        return Err(OsSetupError::Preconditions);
+    }
+    Stamp::of(&file, None)
 }
 
 fn validate_account(nss: &[u8], passwd: &[u8], user: &str, uid: u32) -> Result<()> {
@@ -536,6 +540,26 @@ fn observe(
     ] {
         driver.package_installed(package)?;
     }
+    let installation = observe_installation(anchors, profile)?;
+    let service = observe_service(driver, profile, installation.unit.is_some())?;
+    Ok(Snapshot {
+        prerequisites,
+        lookup_roots,
+        unit: installation.unit,
+        state: installation.state,
+        manifest: installation.manifest,
+        service,
+    })
+}
+
+#[derive(PartialEq, Eq)]
+struct Installation {
+    unit: Option<Stamp>,
+    state: Option<Stamp>,
+    manifest: Option<Stamp>,
+}
+
+fn observe_installation(anchors: &Anchors<'_>, profile: &ComputeProfile) -> Result<Installation> {
     let unit = if open_at(&anchors.units, profile.unit.as_str(), OFlags::PATH)?.is_some() {
         let (_, stamp) = read_file(
             &anchors.units,
@@ -584,10 +608,22 @@ fn observe(
         }
         (None, None)
     };
+    Ok(Installation {
+        unit,
+        state,
+        manifest,
+    })
+}
+
+fn observe_service(
+    driver: &mut impl LocalServiceDriver,
+    profile: &ComputeProfile,
+    installed: bool,
+) -> Result<ServiceObservation> {
     let service = driver.observe(&profile.unit)?;
-    match (&unit, &service) {
-        (None, ServiceObservation::Missing) => {}
-        (Some(_), ServiceObservation::Loaded { active, main_uid }) => {
+    match (installed, &service) {
+        (false, ServiceObservation::Missing) => {}
+        (true, ServiceObservation::Loaded { active, main_uid }) => {
             if (*active == ActiveState::Active && *main_uid != Some(profile.uid))
                 || (*active == ActiveState::Inactive && main_uid.is_some())
             {
@@ -596,13 +632,51 @@ fn observe(
         }
         _ => return Err(OsSetupError::Conflict),
     }
-    Ok(Snapshot {
-        prerequisites,
-        lookup_roots,
-        unit,
-        state,
-        manifest,
+    Ok(service)
+}
+
+pub(super) fn uninstall_plan(
+    profile: &ComputeProfile,
+    driver: &mut impl LocalServiceDriver,
+    paths: &Paths,
+) -> Result<UninstallReview> {
+    let anchors = Anchors::open(paths)?;
+    let installation = observe_installation(&anchors, profile)?;
+    let lookup_roots = anchors.shadows(&profile.unit)?;
+    executable_stamp(&anchors, "/usr/bin/systemctl")?;
+    let service = observe_service(driver, profile, installation.unit.is_some())?;
+    anchors.still_attached()?;
+    if observe_installation(&anchors, profile)? != installation
+        || anchors.shadows(&profile.unit)? != lookup_roots
+    {
+        return Err(OsSetupError::StalePlan);
+    }
+    let owned = installation.unit.is_some();
+    let mut actions = Vec::new();
+    if matches!(
         service,
+        ServiceObservation::Loaded {
+            active: ActiveState::Active,
+            ..
+        }
+    ) {
+        actions.push(UninstallAction::StopUnit);
+    }
+    if owned {
+        actions.extend([
+            UninstallAction::RemoveUnit,
+            UninstallAction::DaemonReload,
+            UninstallAction::RemoveManifest,
+        ]);
+    }
+    Ok(UninstallReview {
+        scope: "local_compute_lan_os_uninstall",
+        application_available: false,
+        owned,
+        unit: format!("{UNIT_ROOT}/{}", profile.unit.as_str()),
+        manifest: format!("{STATE_ROOT}/{MANIFEST}"),
+        service,
+        actions,
     })
 }
 

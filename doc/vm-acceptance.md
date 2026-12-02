@@ -1,5 +1,15 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Product compute uninstall plan: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-tdmle635/report.json`: `--require-os-setup`,
+phase `complete`, cleanup **PASS**. `uninstall --plan` распознал собственный
+unit в активном и остановленном состояниях, предложил остановку только для
+активной службы и отклонил byte-identical чужой unit с `CONFLICT`. Проверены
+неизменность unit и manifest, состояния службы и PID, listener и работа MCP
+через активный туннель. SHA-256 `dutkit`:
+`e354b0ded5d60e0476884815d2bccf882e66db8eb61b553052abbe442e4a1b82`.
+
 ## Product compute OS setup: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-ur494nm4/report.json`: `--require-os-setup`,

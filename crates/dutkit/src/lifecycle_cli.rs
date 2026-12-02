@@ -38,6 +38,17 @@ pub struct SetupArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct UninstallArgs {
+    #[arg(long)]
+    pub topology: PathBuf,
+    #[arg(long)]
+    pub host: String,
+    /// Inspect local ownership and proposed removal; never execute removal.
+    #[arg(long, required = true)]
+    pub plan: bool,
+}
+
+#[derive(Debug, Args)]
 pub struct InitArgs {
     /// Exclusively create a private local draft; never overwrite existing files.
     #[arg(long)]

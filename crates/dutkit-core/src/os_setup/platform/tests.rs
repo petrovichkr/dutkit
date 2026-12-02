@@ -94,6 +94,71 @@ impl Fixture {
     }
 }
 
+#[test]
+fn uninstall_reviews_owned_unit_without_setup_prerequisites_or_effects() {
+    let fixture = Fixture::new();
+    let mut driver = Fake::default();
+    let setup = fixture.plan(false, &mut driver).unwrap();
+    fixture.apply(&setup, &mut driver).unwrap();
+    driver.effects.clear();
+    driver.packages.clear();
+    std::fs::remove_file(fixture.path("/home/dutkit/.ssh/machine")).unwrap();
+    let unit = fixture.path(&format!("{UNIT_ROOT}/{}", fixture.profile.unit.as_str()));
+    let manifest = fixture.path(&format!("{STATE_ROOT}/{MANIFEST}"));
+    let before = [&unit, &manifest].map(|path| std::fs::read(path).unwrap());
+
+    let review = uninstall_plan(&fixture.profile, &mut driver, &fixture.paths).unwrap();
+    assert!(review.owned);
+    assert_eq!(
+        review.actions,
+        [
+            UninstallAction::RemoveUnit,
+            UninstallAction::DaemonReload,
+            UninstallAction::RemoveManifest
+        ]
+    );
+    driver.observation = ServiceObservation::Loaded {
+        active: ActiveState::Active,
+        main_uid: Some(fixture.profile.uid),
+    };
+    let review = uninstall_plan(&fixture.profile, &mut driver, &fixture.paths).unwrap();
+    assert_eq!(review.actions.first(), Some(&UninstallAction::StopUnit));
+    assert!(driver.packages.is_empty() && driver.effects.is_empty());
+    assert_eq!(
+        [&unit, &manifest].map(|path| std::fs::read(path).unwrap()),
+        before
+    );
+
+    fixture.write(
+        &format!("{STATE_ROOT}/{PENDING}"),
+        b"keep intent intact",
+        0o600,
+    );
+    assert!(matches!(
+        uninstall_plan(&fixture.profile, &mut driver, &fixture.paths),
+        Err(OsSetupError::NeedsRecovery)
+    ));
+}
+
+#[test]
+fn uninstall_does_not_claim_missing_or_byte_identical_foreign_unit() {
+    let fixture = Fixture::new();
+    let mut driver = Fake::default();
+    let absent = uninstall_plan(&fixture.profile, &mut driver, &fixture.paths).unwrap();
+    assert!(!absent.owned && absent.actions.is_empty());
+    let path = format!("{UNIT_ROOT}/{}", fixture.profile.unit.as_str());
+    fixture.write(&path, fixture.profile.contents.as_bytes(), 0o644);
+    assert!(matches!(
+        uninstall_plan(&fixture.profile, &mut driver, &fixture.paths),
+        Err(OsSetupError::Conflict)
+    ));
+    assert_eq!(
+        std::fs::read(fixture.path(&path)).unwrap(),
+        fixture.profile.contents.as_bytes()
+    );
+    assert!(!fixture.path(STATE_ROOT).exists() && driver.effects.is_empty());
+}
+
 struct Fake {
     observation: ServiceObservation,
     effects: Vec<ServiceEffect>,

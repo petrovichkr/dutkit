@@ -7,6 +7,15 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Local `uninstall --plan` for the one compute-only LAN unit passed disposable
+  Debian 13 VM acceptance, `/tmp/opencode/dutkit-vm-tdmle635/report.json`: owned
+  active and inactive unit recognized, identical foreign unit rejected, files
+  and services unchanged, cleanup passed. Output is review only. The native
+  gate passed with 502 Rust test executions on rerun; an existing private-file
+  recovery test returned `NeedsRecovery` on the first run and passed in
+  isolation and on the full rerun.
+- Published setup baseline `58af308`: GitHub CI run `46914746836` passed on
+  native x86_64 and aarch64.
 - Product compute-only LAN setup implemented in `c987463`, plus the workspace
   lockfile refresh. `--require-os-setup` VM acceptance passed on Debian 13,
   `/tmp/opencode/dutkit-vm-ur494nm4/report.json`, cleanup passed. The VM exercised

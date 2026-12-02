@@ -124,3 +124,16 @@ exit перед fake dispatch. Это не power-loss proof. CLI process tests �
 offline shape, invalid modes, non-TTY/root rejection и bounded owned subprocess
 fixtures; они не вызывают host systemctl/dpkg/journal. Настоящие root/TTY/service
 эффекты и forwarding acceptance требуют отдельного VM протокола.
+## План удаления
+
+`dutkit --output json uninstall --plan --topology <private.toml> --host compute`
+от имени local root проверяет тот же compute-only LAN профиль, установленный
+unit и его manifest. Разрешение unit и состояние службы проверяются локально.
+Отсутствующая установка даёт `owned: false` и пустой список `actions`; чужой
+или изменённый unit отвергается. Незавершённый `setup` требует ручного разбора.
+Ключи и пакеты для просмотра удаления не требуются.
+
+Для собственного unit вывод содержит только предполагаемые действия: остановка
+при активной службе, удаление unit, reload и удаление manifest. Изменений файлов
+и служб нет; `application_available: false`, `--apply` отсутствует. План не
+является разрешением на удаление. Наблюдения относятся к текущей машине.

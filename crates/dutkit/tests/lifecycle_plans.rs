@@ -17,6 +17,16 @@ enum Command {
     Doctor(DoctorArgs),
 }
 
+#[tokio::test]
+async fn uninstall_helper_requires_explicit_plan_before_local_observation() {
+    let args = lifecycle_cli::UninstallArgs {
+        topology: "/not-read".into(),
+        host: "compute".into(),
+        plan: false,
+    };
+    assert_eq!(lifecycle_cli::os_setup_cli::uninstall(&args, true).await, 2);
+}
+
 #[test]
 fn doctor_checks_always_explain_the_required_role_and_next_action() {
     let checks = serde_json::to_value(lifecycle_cli::doctor_checks()).unwrap();

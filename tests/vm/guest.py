@@ -715,6 +715,10 @@ def product_os_setup(report, topology, unit_bytes, unit_path):
     call(local_setup_arguments(root_topology, "plan"), expected=4)
     refused = setup_pty(local_setup_arguments(root_topology, "apply"), approve=True)
     assert refused.returncode == 4 and not refused.approval_sent
+    uninstall = ["/fixture/dutkit", "--output", "json", "uninstall", "--plan",
+                 "--topology", str(root_topology), "--host", "compute"]
+    foreign_review = json.loads(call(uninstall, expected=4).stdout)
+    assert foreign_review["ok"] is False and foreign_review["error"]["code"] == "CONFLICT"
     assert component_logs_fingerprints((unit_path,)) == foreign and not ownership.exists()
     # This file was created by this test solely as the foreign-identical case.
     # Never ask product setup to adopt or delete it.
@@ -737,9 +741,31 @@ def product_os_setup(report, topology, unit_bytes, unit_path):
         assert call(["systemctl", "is-active", TRANSPORT_UNIT], expected=None).stdout == b"inactive\n"
         assert call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout == b""
 
+    def review_uninstall(active):
+        state = os_setup_files_state(unit_path, ownership)
+        properties = ["systemctl", "show", "-p", "MainPID", "-p", "ActiveState",
+                      "-p", "UnitFileState", TRANSPORT_UNIT]
+        before = call(properties).stdout
+        listeners = call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout
+        envelope = json.loads(call(uninstall).stdout)
+        assert envelope["ok"] is True
+        plan = envelope["data"]
+        assert plan["scope"] == "local_compute_lan_os_uninstall"
+        assert plan["owned"] is True and plan["application_available"] is False
+        assert plan["unit"] == str(unit_path) and plan["manifest"] == str(ownership / "manifest.json")
+        assert plan["service"]["active"] == ("active" if active else "inactive")
+        actions = ["remove_unit", "daemon_reload", "remove_manifest"]
+        assert plan["actions"] == (["stop_unit"] + actions if active else actions)
+        assert os_setup_files_state(unit_path, ownership) == state
+        assert call(properties).stdout == before
+        assert call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout == listeners
+        assert call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout == gateway_pid
+
     report["phase"] = "product-os-setup-install-without-start"
     apply()
     inactive()
+    report["phase"] = "product-os-uninstall-review-inactive"
+    review_uninstall(active=False)
     before = os_setup_files_state(unit_path, ownership)
     assert ownership.is_dir()
     report["phase"] = "product-os-setup-repeat-inactive-noop"
@@ -749,6 +775,9 @@ def product_os_setup(report, topology, unit_bytes, unit_path):
     report["phase"] = "product-os-setup-explicit-start"
     apply(start=True)
     wait_forwarded(report)
+    assert forwarded_cli("connect")["mcp_compatible"] is True
+    report["phase"] = "product-os-uninstall-review-active"
+    review_uninstall(active=True)
     assert forwarded_cli("connect")["mcp_compatible"] is True
     before = os_setup_files_state(unit_path, ownership)
     active_pid = call(["systemctl", "show", "-p", "MainPID", "--value", TRANSPORT_UNIT]).stdout
@@ -777,6 +806,12 @@ def product_os_setup(report, topology, unit_bytes, unit_path):
                           "non_target_sources_packages_keys_runtime_metadata_unchanged": True,
                           "approval_from_displayed_tty_digest_only": True, "mutation_replayed": False}
     report["checks"].append("actual-product-compute-os-setup-exact-TTY-digest-noop-stop-preservation")
+    report["uninstall_plan"] = {
+        "verified": True, "owned_active": True, "owned_inactive": True,
+        "foreign_identical_rejected": True, "unit_manifest_unchanged": True,
+        "service_and_listeners_unchanged": True, "application_available": False,
+    }
+    report["checks"].append("actual-product-compute-uninstall-plan-read-only")
 
 
 def main():

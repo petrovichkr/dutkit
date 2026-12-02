@@ -1,12 +1,15 @@
 //! Explicitly local OS setup. Never used by HTTP/MCP or runtime workers.
-use super::SetupArgs;
+use super::{SetupArgs, UninstallArgs};
 use dutkit_core::{
     os_setup::{self, ComputeProfile, OsApproval, OsSetupError},
     protected_file::read_private_file,
     topology::{ReviewablePlan, Topology},
 };
 use serde_json::{Value, json};
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::{
+    io::{BufRead, IsTerminal, Read, Write},
+    path::Path,
+};
 
 #[cfg(target_os = "linux")]
 #[path = "os_setup_cli/process_driver.rs"]
@@ -26,6 +29,13 @@ fn error_value(error: OsSetupError) -> Value {
     json!({"ok": false, "error": {"code": code, "message": error.to_string(), "retryable": false}})
 }
 
+fn read_topology(path: &Path) -> Result<Topology, Value> {
+    let bytes =
+        read_private_file(path, 1_048_576).map_err(|_| error_value(OsSetupError::Preconditions))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| error_value(OsSetupError::Preconditions))?;
+    Topology::parse(text).map_err(|_| error_value(OsSetupError::UnsupportedProfile))
+}
+
 fn execute(args: &SetupArgs) -> Result<Value, Value> {
     os_setup::require_local_root().map_err(error_value)?;
     if args.apply && (!std::io::stdin().is_terminal() || !std::io::stderr().is_terminal()) {
@@ -35,11 +45,7 @@ fn execute(args: &SetupArgs) -> Result<Value, Value> {
             "retryable": false,
         }}));
     }
-    let bytes = read_private_file(&args.topology, 1_048_576)
-        .map_err(|_| error_value(OsSetupError::Preconditions))?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| error_value(OsSetupError::Preconditions))?;
-    let topology =
-        Topology::parse(text).map_err(|_| error_value(OsSetupError::UnsupportedProfile))?;
+    let topology = read_topology(&args.topology)?;
     // Pure eligibility always precedes creation of any local observer.
     let profile = ComputeProfile::from_topology(&topology, &args.host).map_err(error_value)?;
     let offline = ReviewablePlan::for_host(&topology, &args.host)
@@ -99,6 +105,39 @@ pub async fn run(args: &SetupArgs, output_json: bool) -> u8 {
         start: args.start,
     };
     let result = tokio::task::spawn_blocking(move || execute(&args)).await;
+    emit(result, output_json)
+}
+
+pub async fn uninstall(args: &UninstallArgs, output_json: bool) -> u8 {
+    let plan = args.plan;
+    let path = args.topology.clone();
+    let host = args.host.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        if !plan {
+            return Err(json!({"ok": false, "error": {
+                "code": "INVALID_ARGUMENT", "message": "uninstall requires --plan", "retryable": false
+            }}));
+        }
+        os_setup::require_local_root().map_err(error_value)?;
+        let topology = read_topology(&path)?;
+        let profile = ComputeProfile::from_topology(&topology, &host).map_err(error_value)?;
+        #[cfg(target_os = "linux")]
+        {
+            let review = os_setup::uninstall_plan(&profile, &mut process_driver::ProcessDriver)
+                .map_err(error_value)?;
+            Ok(json!({"ok": true, "data": review}))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = profile;
+            Err(error_value(OsSetupError::Unsupported))
+        }
+    })
+    .await;
+    emit(result, output_json)
+}
+
+fn emit(result: Result<Result<Value, Value>, tokio::task::JoinError>, output_json: bool) -> u8 {
     let value = match result {
         Ok(Ok(value)) => value,
         Ok(Err(value)) => value,

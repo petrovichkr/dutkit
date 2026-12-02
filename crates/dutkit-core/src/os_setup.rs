@@ -262,6 +262,44 @@ pub fn plan(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UninstallAction {
+    StopUnit,
+    RemoveUnit,
+    DaemonReload,
+    RemoveManifest,
+}
+
+/// Read-only observation of a single installation. This is not an approval or
+/// an executable plan; the actions describe what removal would involve.
+#[derive(Serialize)]
+pub struct UninstallReview {
+    scope: &'static str,
+    application_available: bool,
+    owned: bool,
+    unit: String,
+    manifest: String,
+    service: ServiceObservation,
+    actions: Vec<UninstallAction>,
+}
+
+pub fn uninstall_plan(
+    profile: &ComputeProfile,
+    driver: &mut impl LocalServiceDriver,
+) -> Result<UninstallReview> {
+    require_local_root()?;
+    #[cfg(target_os = "linux")]
+    {
+        platform::uninstall_plan(profile, driver, &platform::Paths::fixed())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (profile, driver);
+        Err(OsSetupError::Unsupported)
+    }
+}
+
 pub fn apply(
     plan: &OsPlan,
     approval: Option<OsApproval>,
