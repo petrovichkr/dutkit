@@ -45,6 +45,8 @@ gateway-туннеля.
 подтверждён для всех трёх аккаунтов с тестовым `DISPLAY` внутри гостей.
 [Запрет TUN forwarding в NAT-03](vm-acceptance.md#запрет-tun-forwarding-в-nat-03-pass)
 подтверждён серверным отказом у всех трёх аккаунтов после открытия локального TUN.
+[Конфликт аренды и TTL через MCP](vm-acceptance.md#конфликт-аренды-и-ttl-через-mcp-в-nat-03-pass)
+подтверждены для двух независимых пользователей через сгенерированный туннель NAT-03.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил

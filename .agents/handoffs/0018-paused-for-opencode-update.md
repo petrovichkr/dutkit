@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 MCP lease contention and TTL passed (`/tmp/opencode/dutkit-vm-hdwm6280/report.json`).
+  Two principals used separate MCP sessions through the generated tunnel.
+  The second acquire got `BUSY`; after the first lease's 15-second TTL,
+  renewal got `LEASE_EXPIRED` and the second principal acquired and released
+  a different lease ID for the same group. Native Rust 506, Python 157;
+  four-guest cleanup passed.
 - NAT-03 TUN-forwarding policy passed (`/tmp/opencode/dutkit-vm-woa81ra7/report.json`).
   All three forwarding accounts had effective `PermitTunnel no`; clients
   opened guest-only TUN interfaces and got explicit server rejections

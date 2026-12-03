@@ -315,6 +315,9 @@ def inside_nat(case, nat_fault=None):
         source = bastion if case == "coloc03" else gateway
         if source is not None:
             tokens = ("alice.token", "observer.token") if case == "coloc03" else ("alice.token",)
+            if nat_fault == "mcp-lease-ttl":
+                gateway.phase("issue-second-tester", report)
+                tokens += ("bob.token",)
             for name in tokens:
                 token = source.directory / name
                 source.from_guest("/fixture/" + name, token)
@@ -372,6 +375,8 @@ def inside_nat(case, nat_fault=None):
             engineer["jump_key_revocation"] = engineer_login_key_revocation(guests, report, "workstation")
         elif nat_fault == "engineer-key-revocation":
             engineer["compute_key_revocation"] = engineer_login_key_revocation(guests, report, "engineer")
+        elif nat_fault == "mcp-lease-ttl":
+            compute_status["mcp_lease_ttl"] = compute.phase("mcp-lease-ttl", report)
         elif case == "nat03" and nat_fault is None:
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {

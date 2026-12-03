@@ -1,4 +1,6 @@
 """Generated NAT acceptance; network mutations require a nonce-guarded guest."""
+from contextlib import contextmanager
+import http.client
 import json
 import os
 from pathlib import Path
@@ -866,6 +868,100 @@ def compute_mcp_probe():
     return {"mcp_tool_count": result["tool_count"]}
 
 
+def issue_second_tester():
+    call(["/fixture/dutkitd", "credentials", "issue", "--store", "/fixture/credentials.json",
+          "--credential-id", "bob-key", "--principal", "bob", "--role", "tester",
+          "--token-file", "/fixture/bob.token"], user=True)
+    return {"second_tester_issued": True}
+
+
+@contextmanager
+def forwarded_mcp_session(token):
+    session = None
+    version = "2025-03-26"
+    request_id = 0
+
+    def request(method=None, params=None, *, status=200):
+        nonlocal session, request_id
+        headers = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {token}"}
+        if session is not None:
+            headers.update({"Mcp-Session-Id": session, "MCP-Protocol-Version": version})
+        body = None
+        if method is not None:
+            payload = {"jsonrpc": "2.0", "method": method}
+            if params is not None:
+                payload["params"] = params
+            if status == 200:
+                request_id += 1
+                payload["id"] = request_id
+            body = json.dumps(payload)
+            headers["Content-Type"] = "application/json"
+        connection = http.client.HTTPConnection("127.0.0.1", 28765, timeout=5)
+        try:
+            connection.request("POST" if method else "DELETE", "/mcp", body, headers)
+            response = connection.getresponse()
+            assert response.status == status
+            session = response.getheader("Mcp-Session-Id") or session
+            raw = response.read(65537)
+        finally:
+            connection.close()
+        assert len(raw) <= 65536
+        if status != 200:
+            assert not raw
+            return None
+        if not raw.lstrip().startswith(b"{"):
+            raw, = [line[5:].strip() for line in raw.splitlines() if line.startswith(b"data:") and line[5:].strip()]
+        reply = json.loads(raw)
+        assert reply["jsonrpc"] == "2.0" and reply["id"] == request_id
+        return reply["result"]
+
+    try:
+        initialized = request("initialize", {"protocolVersion": version, "capabilities": {},
+                                            "clientInfo": {"name": "dutkit-nat03-lease", "version": "1"}})
+        assert session and initialized["serverInfo"]["name"] == "dutkitd"
+        version = initialized["protocolVersion"]
+        request("notifications/initialized", status=202)
+        yield session, request
+    finally:
+        if session is not None:
+            request(status=202)
+
+
+def mcp_lease_tool(request, tool, arguments, error=None):
+    result = request("tools/call", {"name": tool, "arguments": arguments})
+    envelope = result["structuredContent"]
+    assert result.get("isError", False) is (error is not None)
+    assert envelope["ok"] is (error is None)
+    if error is not None:
+        assert envelope["error"]["code"] == error
+        return envelope["error"]["code"]
+    return envelope["data"]
+
+
+def mcp_lease_ttl():
+    alice = (FIXTURE / "alice.token").read_text().strip()
+    bob = (FIXTURE / "bob.token").read_text().strip()
+    assert alice and bob and alice != bob
+    device = "bench-uart-01"
+    ttl = 15
+    with forwarded_mcp_session(alice) as (first_id, first), forwarded_mcp_session(bob) as (second_id, second):
+        assert first_id != second_id
+        first_lease = mcp_lease_tool(first, "lab_acquire", {"device_id": device, "ttl_seconds": ttl})
+        assert device in first_lease["members"] and 0 < first_lease["expires_in_ms"] <= ttl * 1000
+        started = time.monotonic()
+        busy = mcp_lease_tool(second, "lab_acquire", {"device_id": device}, error="BUSY")
+        time.sleep(max(0, ttl + 0.05 - (time.monotonic() - started)))
+        expired = mcp_lease_tool(first, "lab_renew", {"lease_id": first_lease["lease_id"], "ttl_seconds": ttl},
+                                 error="LEASE_EXPIRED")
+        successor = mcp_lease_tool(second, "lab_acquire", {"device_id": device})
+        assert successor["lease_id"] != first_lease["lease_id"] and successor["group_id"] == first_lease["group_id"]
+        assert successor["members"] == first_lease["members"] and successor["expires_in_ms"] > 0
+        mcp_lease_tool(second, "lab_release", {"lease_id": successor["lease_id"]})
+    return {"verified": True, "transport": "mcp-tools-call", "independent_sessions": True, "ttl_seconds": ttl,
+            "second_acquire_before_expiry": busy, "first_renew_after_expiry": expired,
+            "successor_is_new_same_group": True, "successor_released": True}
+
+
 def check_revoked_gateway_reconnect():
     wait_unit_journal(NAT03_GATEWAY_UNIT, b"Permission denied (publickey)", b"status=255/")
     assert cli("health")["data"]["backend"] == "mock"
@@ -985,6 +1081,8 @@ def main():
                   "drop-engineer-ssh": lambda: drop_ssh_connection("src", "127.0.0.1", "dst", "127.0.0.1"),
                   "restore-engineer-key": lambda: set_ssh_key_authorized("engineer", True),
                   "compute-mcp-probe": compute_mcp_probe,
+                  "issue-second-tester": issue_second_tester,
+                  "mcp-lease-ttl": mcp_lease_ttl,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,
                   "compute-mcp-during-jump-outage": compute_mcp_during_jump_outage,
