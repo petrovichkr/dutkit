@@ -49,6 +49,9 @@ gateway-туннеля.
 подтверждены для двух независимых пользователей через сгенерированный туннель NAT-03.
 [Перезапуск gateway при активной аренде](vm-acceptance.md#аренда-через-mcp-после-перезапуска-gateway-в-nat-03-pass)
 отклонил прежнюю аренду до её TTL и позволил новый захват той же группы.
+[Аутентификация через туннель NAT-03](vm-acceptance.md#аутентификация-mcp-и-http-api-через-туннель-nat-03-pass)
+вернула `401` без токена и с неверным токеном; с действительным токеном
+прошли HTTP health и MCP `lab_health`.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил

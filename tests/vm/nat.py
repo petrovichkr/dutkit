@@ -383,6 +383,8 @@ def inside_nat(case, nat_fault=None):
             listeners = bastion.phase("bastion-mcp-on", report)
             after = compute.phase("mcp-verify-after-restart", report)
             compute_status["mcp_lease_restart"] = {"verified": True, **before, **restarted, **listeners, **after}
+        elif nat_fault == "tunnel-auth":
+            compute_status["tunnel_auth"] = compute.phase("tunnel-auth", report)
         elif case == "nat03" and nat_fault is None:
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {

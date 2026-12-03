@@ -463,6 +463,28 @@ python3 -B tests/vm/harness.py --nat-03 --mcp-lease-restart \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Аутентификация MCP и HTTP API через туннель NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-_nqpth_b/report.json`, поле
+`generated_nat_03.compute.tunnel_auth`: `phase=complete`. Все запросы
+отправлены с compute на `127.0.0.1:28765` через рабочий сгенерированный
+SSH-туннель к mock gateway.
+
+| Учётные данные | HTTP `GET /api/v1/health` | MCP `initialize` |
+|---|---|---|
+| Нет токена | `401 UNAUTHORIZED` | `401`, сессия не создана |
+| Неверный токен | `401 UNAUTHORIZED` | `401`, сессия не создана |
+| Действительный токен | `200`, backend `mock` | `200`, `lab_health` вернул `mock` |
+
+Токены и ID MCP-сессии не экспортировались. Все четыре QEMU остановлены,
+контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --tunnel-auth \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

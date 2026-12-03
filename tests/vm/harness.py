@@ -67,7 +67,7 @@ NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
                 "wrong-client-key", "forwarding-policy", "compute-key-revocation", "gateway-key-revocation",
                 "workstation-key-revocation", "engineer-key-revocation", "pty-policy",
                 "agent-forwarding-policy", "x11-forwarding-policy", "tun-forwarding-policy",
-                "mcp-lease-ttl", "mcp-lease-restart")
+                "mcp-lease-ttl", "mcp-lease-restart", "tunnel-auth")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -463,6 +463,8 @@ def main():
                        help="with --nat-03, verify MCP lease contention and expiry through the generated tunnel")
     fault.add_argument("--mcp-lease-restart", dest="nat_fault", action="store_const", const="mcp-lease-restart",
                        help="with --nat-03, verify MCP lease invalidation after a mock daemon restart")
+    fault.add_argument("--tunnel-auth", dest="nat_fault", action="store_const", const="tunnel-auth",
+                       help="with --nat-03, verify MCP and HTTP authentication through the generated tunnel")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
@@ -602,6 +604,8 @@ def main():
                 raise RuntimeError("required NAT-03 MCP lease and TTL check was not exercised")
             if args.nat_fault == "mcp-lease-restart" and not nat03["compute"]["mcp_lease_restart"]["verified"]:
                 raise RuntimeError("required NAT-03 MCP lease restart check was not exercised")
+            if args.nat_fault == "tunnel-auth" and not nat03["compute"]["tunnel_auth"]["verified"]:
+                raise RuntimeError("required NAT-03 tunnel authentication check was not exercised")
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("product-nat-apply")
             report["not_verified"].extend(

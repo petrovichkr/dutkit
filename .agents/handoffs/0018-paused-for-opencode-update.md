@@ -7,6 +7,11 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 tunnel authentication passed (`/tmp/opencode/dutkit-vm-_nqpth_b/report.json`).
+  HTTP health and MCP initialize both returned 401 for missing and invalid
+  tokens and 200 for a valid token through the generated tunnel; rejected
+  requests created no MCP sessions. Authenticated `lab_health` returned mock.
+  Native Rust 506, Python 157; four-guest cleanup passed.
 - NAT-03 MCP lease recovery after daemon restart passed
   (`/tmp/opencode/dutkit-vm-nef7a3x9/report.json`). Restarting the mock
   daemon with an active lease kept the SQLite inode and both SSH transport

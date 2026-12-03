@@ -928,7 +928,7 @@ def forwarded_mcp_session(token, *, close=True):
             request(status=202)
 
 
-def mcp_lease_tool(request, tool, arguments, error=None):
+def forwarded_mcp_tool(request, tool, arguments, error=None):
     result = request("tools/call", {"name": tool, "arguments": arguments})
     envelope = result["structuredContent"]
     assert result.get("isError", False) is (error is not None)
@@ -939,6 +939,36 @@ def mcp_lease_tool(request, tool, arguments, error=None):
     return envelope["data"]
 
 
+def tunnel_auth():
+    listener(28765)
+    token = (FIXTURE / "alice.token").read_text().strip()
+    invalid = "0" * 64
+    assert token and token != invalid
+    api = {}
+    for label, credential, expected in (("missing_token", None, 401), ("invalid_token", invalid, 401),
+                                        ("valid_token", token, 200)):
+        headers = {"Authorization": f"Bearer {credential}"} if credential is not None else {}
+        connection = http.client.HTTPConnection("127.0.0.1", 28765, timeout=5)
+        try:
+            connection.request("GET", "/api/v1/health", headers=headers)
+            response = connection.getresponse()
+            body = response.read(65537)
+            assert response.status == expected and len(body) <= 65536
+            api[label] = response.status
+        finally:
+            connection.close()
+        envelope = json.loads(body)
+        if expected == 401:
+            assert envelope["ok"] is False and envelope["error"]["code"] == "UNAUTHORIZED"
+        else:
+            assert envelope["ok"] is True and envelope["data"]["backend"] == "mock"
+    mcp = mcp_auth_status(28765)
+    with forwarded_mcp_session(token) as (_, request):
+        assert forwarded_mcp_tool(request, "lab_health", {})["backend"] == "mock"
+    return {"verified": True, "api_health_status": api, "mcp_initialize_status": {**mcp, "valid_token": 200},
+            "unauthenticated_mcp_session_created": False, "authenticated_mcp_health": "mock"}
+
+
 def mcp_lease_ttl():
     alice = (FIXTURE / "alice.token").read_text().strip()
     bob = (FIXTURE / "bob.token").read_text().strip()
@@ -947,17 +977,17 @@ def mcp_lease_ttl():
     ttl = 15
     with forwarded_mcp_session(alice) as (first_id, first), forwarded_mcp_session(bob) as (second_id, second):
         assert first_id != second_id
-        first_lease = mcp_lease_tool(first, "lab_acquire", {"device_id": device, "ttl_seconds": ttl})
+        first_lease = forwarded_mcp_tool(first, "lab_acquire", {"device_id": device, "ttl_seconds": ttl})
         assert device in first_lease["members"] and 0 < first_lease["expires_in_ms"] <= ttl * 1000
         started = time.monotonic()
-        busy = mcp_lease_tool(second, "lab_acquire", {"device_id": device}, error="BUSY")
+        busy = forwarded_mcp_tool(second, "lab_acquire", {"device_id": device}, error="BUSY")
         time.sleep(max(0, ttl + 0.05 - (time.monotonic() - started)))
-        expired = mcp_lease_tool(first, "lab_renew", {"lease_id": first_lease["lease_id"], "ttl_seconds": ttl},
-                                 error="LEASE_EXPIRED")
-        successor = mcp_lease_tool(second, "lab_acquire", {"device_id": device})
+        expired = forwarded_mcp_tool(first, "lab_renew", {"lease_id": first_lease["lease_id"], "ttl_seconds": ttl},
+                                     error="LEASE_EXPIRED")
+        successor = forwarded_mcp_tool(second, "lab_acquire", {"device_id": device})
         assert successor["lease_id"] != first_lease["lease_id"] and successor["group_id"] == first_lease["group_id"]
         assert successor["members"] == first_lease["members"] and successor["expires_in_ms"] > 0
-        mcp_lease_tool(second, "lab_release", {"lease_id": successor["lease_id"]})
+        forwarded_mcp_tool(second, "lab_release", {"lease_id": successor["lease_id"]})
     return {"verified": True, "transport": "mcp-tools-call", "independent_sessions": True, "ttl_seconds": ttl,
             "second_acquire_before_expiry": busy, "first_renew_after_expiry": expired,
             "successor_is_new_same_group": True, "successor_released": True}
@@ -977,7 +1007,7 @@ def mcp_acquire_before_restart():
     compute_pid = running_unit_pid(NAT03_COMPUTE_UNIT)
     with forwarded_mcp_session(token, close=False) as (_, request):
         started = time.monotonic()
-        lease = mcp_lease_tool(request, "lab_acquire", {"device_id": device, "ttl_seconds": ttl})
+        lease = forwarded_mcp_tool(request, "lab_acquire", {"device_id": device, "ttl_seconds": ttl})
         assert device in lease["members"] and 0 < lease["expires_in_ms"] <= ttl * 1000
     # Keep the live MCP session and lease for the daemon restart. IDs stay in this guest.
     state = {"lease": lease, "device": device, "earliest_expiry": started + ttl, "compute_pid": compute_pid}
@@ -1005,14 +1035,14 @@ def mcp_verify_after_restart():
     token = (FIXTURE / "alice.token").read_text().strip()
     assert running_unit_pid(NAT03_COMPUTE_UNIT) == state["compute_pid"]
     with forwarded_mcp_session(token) as (_, request):
-        rejected = mcp_lease_tool(request, "lab_renew", {"lease_id": original["lease_id"], "ttl_seconds": 120},
-                                  error="LEASE_EXPIRED")
+        rejected = forwarded_mcp_tool(request, "lab_renew", {"lease_id": original["lease_id"], "ttl_seconds": 120},
+                                       error="LEASE_EXPIRED")
         # The old lease must be rejected before it could have naturally expired.
         assert time.monotonic() < state["earliest_expiry"]
-        successor = mcp_lease_tool(request, "lab_acquire", {"device_id": state["device"]})
+        successor = forwarded_mcp_tool(request, "lab_acquire", {"device_id": state["device"]})
         assert successor["lease_id"] != original["lease_id"] and successor["group_id"] == original["group_id"]
         assert successor["members"] == original["members"] and successor["expires_in_ms"] > 0
-        mcp_lease_tool(request, "lab_release", {"lease_id": successor["lease_id"]})
+        forwarded_mcp_tool(request, "lab_release", {"lease_id": successor["lease_id"]})
     LEASE_RESTART_STATE.unlink()
     return {"old_lease_renewal": rejected, "rejected_before_original_ttl": True, "compute_ssh_pid_unchanged": True,
             "successor_is_new_same_group": True, "successor_released": True}
@@ -1142,6 +1172,7 @@ def main():
                   "mcp-acquire-before-restart": mcp_acquire_before_restart,
                   "mock-daemon-restart": restart_mock_daemon,
                   "mcp-verify-after-restart": mcp_verify_after_restart,
+                  "tunnel-auth": tunnel_auth,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,
                   "compute-mcp-during-jump-outage": compute_mcp_during_jump_outage,
