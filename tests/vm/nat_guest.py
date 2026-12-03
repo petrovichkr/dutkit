@@ -21,6 +21,7 @@ BASTION_IP = "192.0.2.10"
 REVERSE_MCP = 38765
 REVERSE_SSH = 28222
 UNAPPROVED_REVERSE = 38866
+TUN_TEST_UNIT = 62
 NAT03_COMPUTE_UNIT = "dutkit-nat03-compute-bastion.service"
 NAT03_GATEWAY_UNIT = "dutkit-nat03-gateway-bastion.service"
 # Private endpoint, router inside, router public, VM NICs (endpoint and router).
@@ -793,6 +794,27 @@ def forwarding_x11_denial(role):
             "session_channel_rejected": True, "display_connection_received": False}
 
 
+def forwarding_tun_denial(role):
+    prefix, target = forwarding_account(role)
+    interface = f"tun{TUN_TEST_UNIT}"
+    ip("tuntap", "add", "dev", interface, "mode", "tun", "user", "10001")
+    try:
+        result = call(["ssh", "-v", *prefix, "-N", "-T", "-o", "ExitOnForwardFailure=yes",
+                       "-w", f"{TUN_TEST_UNIT}:{TUN_TEST_UNIT}", target], expected=255, user=True)
+        assert result.stdout == b"" and f"Tunnel forwarding using interface {interface}".encode() in result.stderr
+        assert b"Remote: Server has rejected tunnel device forwarding" in result.stderr
+        assert b"Tunnel forwarding failed" in result.stderr
+    finally:
+        ip("tuntap", "del", "dev", interface, "mode", "tun")
+    return {"local_tun_opened": True, "server_rejected_tun": True, "ssh_exit": result.returncode}
+
+
+def verify_no_bastion_tun():
+    interfaces = json.loads(ip("-j", "link", "show").stdout)
+    assert f"tun{TUN_TEST_UNIT}" not in {interface["ifname"] for interface in interfaces}
+    return {"bastion_test_tun_absent": True}
+
+
 def verify_policy_listeners():
     no_listener(UNAPPROVED_REVERSE)
     listener(REVERSE_MCP)
@@ -937,6 +959,11 @@ def main():
                   "x11-gateway": lambda: forwarding_x11_denial("gateway"),
                   "x11-compute": lambda: forwarding_x11_denial("compute"),
                   "x11-workstation": lambda: forwarding_x11_denial("workstation"),
+                  "bastion-tun-policy": lambda: bastion_session_policy(b"permittunnel no", "permit_tunnel"),
+                  "tun-gateway": lambda: forwarding_tun_denial("gateway"),
+                  "tun-compute": lambda: forwarding_tun_denial("compute"),
+                  "tun-workstation": lambda: forwarding_tun_denial("workstation"),
+                  "bastion-no-test-tun": verify_no_bastion_tun,
                   "revoke-compute-key": lambda: set_ssh_key_authorized("compute", False),
                   "probe-revoked-compute-key": probe_revoked_compute_key,
                   "drop-compute-ssh": lambda: drop_bastion_connection("compute"),

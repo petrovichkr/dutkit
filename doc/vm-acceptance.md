@@ -399,6 +399,28 @@ python3 -B tests/vm/harness.py --nat-03 --x11-forwarding-policy \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Запрет TUN forwarding в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-woa81ra7/report.json`, поле
+`generated_nat_03.bastion.tun_forwarding_policy`: `phase=complete`.
+Для gateway, compute и workstation jump `sshd -T -C` подтвердил
+`PermitTunnel no`. Каждый клиент открыл собственный временный `tun62`
+без адресов и маршрутов, но получил от bastion
+`Server has rejected tunnel device forwarding` и завершился с кодом `255`.
+На bastion тестовый интерфейс не появился. Временные интерфейсы клиентов
+удалены в гостях.
+
+После отказов штатный инженер вошёл на compute через сгенерированный jump.
+CLI в этой сессии получил **11 MCP-инструментов и 1 объект inventory**.
+Оба разрешённых reverse listeners остались на loopback. Все четыре QEMU
+остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --tun-forwarding-policy \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation
