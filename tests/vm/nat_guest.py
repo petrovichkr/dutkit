@@ -19,31 +19,38 @@ REVERSE_SSH = 28222
 LINKS = {
     "gateway": ("10.71.1.2", "10.71.1.1", "192.0.2.11", "52:54:00:da:01:02", "52:54:00:da:01:01"),
     "compute": ("10.71.2.2", "10.71.2.1", "192.0.2.12", "52:54:00:da:02:02", "52:54:00:da:02:01"),
+    "workstation": ("10.71.3.2", "10.71.3.1", "192.0.2.13", "52:54:00:da:03:02", "52:54:00:da:03:01"),
 }
 ACCESS = (
     ("gateway-bastion", "gateway", "bastion", "gateway_forward"),
     ("compute-bastion", "compute", "bastion", "compute_forward"),
-    ("workstation-bastion", "gateway", "bastion", "workstation_forward"),
-    ("engineer-compute", "gateway", "compute", "fixture_engineer"),
 )
-WORKSTATION = {"nat01": "gateway", "nat02": "compute"}
+WORKSTATION = {"nat01": "gateway", "nat02": "compute", "nat03": "workstation"}
 PACKAGES = Path("/root/dutkit-vm-nat-packages")
 PACKAGE_FILE = re.compile(r"([a-z0-9][a-z0-9+.-]+)_[a-zA-Z0-9.+~:%-]{1,120}_(amd64|all)\.deb")
 
 
 def accesses(case):
-    return ACCESS if WORKSTATION[case] == "gateway" else ACCESS[:2]
+    workstation = WORKSTATION[case]
+    if workstation == "compute":
+        return ACCESS
+    return (*ACCESS, ("workstation-bastion", workstation, "bastion", "workstation_forward"),
+            ("engineer-compute", workstation, "compute", "fixture_engineer"))
+
+
+def private_links(case):
+    return {role: link for role, link in LINKS.items() if role != "workstation" or case == "nat03"}
 
 
 def roles(case, role):
-    return [role, "workstation"] if role == WORKSTATION[case] else [role]
+    return [role, "workstation"] if role != "workstation" and role == WORKSTATION[case] else [role]
 
 
 def topology(case="nat01"):
     hosts = [{"id": role, "roles": roles(case, role),
               "ssh_address": address, "ssh_port": 22, "user": "dutkit", "uid": 10001}
-             for role, address in (("gateway", LINKS["gateway"][0]), ("compute", LINKS["compute"][0]),
-                                   ("bastion", BASTION_IP))]
+             for role, address in [(role, link[0]) for role, link in private_links(case).items()]
+             + [("bastion", BASTION_IP)]]
     ssh_access = [{"id": name, "initiator": source, "target": target, "user": login,
                    "key_file": f"/home/dutkit/.ssh/{name}",
                    "known_hosts_file": "/home/dutkit/.ssh/known_hosts"}
@@ -138,12 +145,12 @@ def namespace(role, *args):
     return call(["ip", "netns", "exec", f"dk-{role}", *args])
 
 
-def configure_routers():
+def configure_routers(case):
     hashes = install_nft()
     ip("link", "add", "dk-public", "type", "bridge")
     ip("addr", "add", BASTION_IP + "/24", "dev", "dk-public")
     ip("link", "set", "dk-public", "up")
-    for role, (_, inside, public, _, mac) in LINKS.items():
+    for role, (_, inside, public, _, mac) in private_links(case).items():
         name, uplink = f"dk-{role}", f"pub-{role}"
         device = interface(mac)
         ip("netns", "add", name)
@@ -206,7 +213,7 @@ def install_accounts(case, role):
 
 
 def start_bastion(case):
-    router = configure_routers()
+    router = configure_routers(case)
     install_accounts(case, "bastion")
     reviewed = plan("bastion")
     paths = [file["path"] for file in reviewed["files"]]
@@ -282,8 +289,10 @@ def verify_bastion(case):
         listener(port)
     established = call(["ss", "-H", "-tn", "state", "established", "sport", "=", ":22"]).stdout.splitlines()
     report = {}
-    for role, (address, _, public, _, _) in LINKS.items():
-        assert any(public.encode() + b":" in line for line in established)
+    for role, (address, _, public, _, _) in private_links(case).items():
+        # Workstation uses an on-demand jump, unlike the two persistent units.
+        if role != "workstation":
+            assert any(public.encode() + b":" in line for line in established)
         before = counters(role)
         assert before["source-nat"] and before["allowed-ssh"]
         try:
@@ -293,7 +302,8 @@ def verify_bastion(case):
             pass
         after = counters(role)
         assert after["blocked-ingress"] > before["blocked-ingress"]
-        report[role] = {"translated_peer": public, "counters": after, "direct_ingress_denied": True}
+        address_field = "masquerade_address" if role == "workstation" else "translated_peer"
+        report[role] = {address_field: public, "counters": after, "direct_ingress_denied": True}
     return {"loopback_reverse_listeners": ports, "nat": report}
 
 
@@ -304,9 +314,13 @@ def exec_denial(arguments, machine_option):
     return result.returncode
 
 
-def engineer():
-    steps = [s for s in plan("gateway")["steps"] if s["kind"] == "ssh"]
-    machine, = [s for s in steps if not s["interactive"]]
+def engineer(case):
+    workstation = WORKSTATION[case]
+    reviewed = plan(workstation)
+    steps = [s for s in reviewed["steps"] if s["kind"] == "ssh"]
+    if workstation == "workstation":
+        assert reviewed["roles"] == ["workstation"] and not reviewed["files"] and len(steps) == 1
+        assert call(["hostname"]).stdout == b"dutkit-workstation\n"
     interactive, = [s for s in steps if s["interactive"]]
     jump = interactive["jump"]["arguments"]
     assert interactive["jump"]["target"] == "bastion" and jump[-3:-1] == ["-W", f"127.0.0.1:{REVERSE_SSH}"]
@@ -322,14 +336,13 @@ def engineer():
     mcp, devices = json.loads(connected), json.loads(inventory)
     assert mcp["ok"] and mcp["data"]["mcp_compatible"] and mcp["data"]["tool_count"] > 0
     assert devices["ok"] and len(devices["data"]) == 1
-    return {"generated_jump": True, "compute_engineer_uid": int(uid),
+    return {"generated_jump": True, "compute_engineer_uid": int(uid), "source_host": workstation,
             "mcp_tool_count": mcp["data"]["tool_count"], "inventory_count": len(devices["data"]),
-            "gateway_machine_exec_exit": exec_denial(machine["arguments"], "-N"),
             "jump_machine_exec_exit": exec_denial(jump, "-W")}
 
 
 def machine_denial(role):
-    step, = [s for s in plan(role)["steps"] if s["kind"] == "ssh"]
+    step, = [s for s in plan(role)["steps"] if s["kind"] == "ssh" and not s["interactive"]]
     return {f"{role}_machine_exec_exit": exec_denial(step["arguments"], "-N")}
 
 
@@ -361,12 +374,12 @@ def main():
     assert case in WORKSTATION
     assert Path("/etc/debian_version").read_text().split(".")[0] == "13"
     assert Path("/proc/1/comm").read_text().strip() == "systemd"
-    if phase in ("gateway", "compute", "bastion"):
+    if phase == "bastion" or phase in private_links(case):
         result = prepare(case, phase)
     else:
         result = {"bastion-start": lambda: start_bastion(case), "gateway-start": lambda: start_gateway(case),
                   "compute-start": lambda: start_compute(case), "bastion-verify": lambda: verify_bastion(case),
-                  "engineer": engineer, "compute-denial": lambda: machine_denial("compute"),
+                  "engineer": lambda: engineer(case), "compute-denial": lambda: machine_denial("compute"),
                   "gateway-denial": lambda: machine_denial("gateway"),
                   "local-workstation": local_workstation}[phase]()
     print(json.dumps(result))

@@ -13,6 +13,8 @@ CLI `bea29309…` и daemon `7f16cf74…`. Отчёт:
 запущены оба generated systemd unit и три generated bastion SSH policies.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный
 workstation+compute, generated MCP/API forwarding и отсутствие reverse SSH.
+[NAT-03 в четырёх VM](vm-acceptance.md#generated-nat-03-pass) подтвердил
+одновременную работу инженерского SSH и MCP/API через три независимых NAT.
 Docker-матрица ниже использует тестовые конфигурации.
 
 ## Актуальный rerun с diagnostics/native-profile release

@@ -8,17 +8,17 @@ import time
 
 import harness as h
 from lan import Guest, wait_for_hub
-from nat_guest import BASTION_IP, LINKS, PACKAGE_FILE, PACKAGES, WORKSTATION, accesses, roles, sha
+from nat_guest import BASTION_IP, LINKS, PACKAGE_FILE, PACKAGES, WORKSTATION, accesses, private_links, roles, sha
 
 HOSTS = {"bastion": 2224, "gateway": 2222, "compute": 2223}
-PORTS = {"gateway": 19120, "compute": 19130}
+PORTS = {"gateway": 19120, "compute": 19130, "workstation": 19140}
 
 
-def nat_network(role):
+def nat_network(role, case="nat01"):
     if role == "bastion":
         args = []
-        for peer, port in PORTS.items():
-            args.extend(["-netdev", f"socket,id=link_{peer},listen=127.0.0.1:{port}",
+        for peer in private_links(case):
+            args.extend(["-netdev", f"socket,id=link_{peer},listen=127.0.0.1:{PORTS[peer]}",
                          "-device", f"virtio-net-pci,netdev=link_{peer},mac={LINKS[peer][4]}"])
         return args
     return ["-netdev", f"socket,id=private,connect=127.0.0.1:{PORTS[role]}",
@@ -29,7 +29,7 @@ class NatGuest(Guest):
     script = "nat_guest.py"
 
     def __init__(self, role, port, case):
-        super().__init__(role, port, nat_network(role))
+        super().__init__(role, port, nat_network(role, case))
         self.case = case
 
     def phase(self, phase, report):
@@ -69,9 +69,9 @@ def provision_network_inputs(guests, case):
         key = guests[source].directory / (name + ".pub")
         guests[source].from_guest("/home/dutkit/.ssh/" + key.name, key)
         guests[target].to_guest((key,), "/root/" + key.name)
-    for role in LINKS:
+    for role in private_links(case):
         targets = [("bastion", BASTION_IP)]
-        if role == "gateway" and WORKSTATION[case] == "gateway":
+        if role == WORKSTATION[case] and role != "compute":
             targets.append(("compute", LINKS["compute"][0]))
         guest = guests[role]
         pin = guest.directory / "nat-known-hosts"
@@ -86,22 +86,28 @@ def inside_nat(case):
     os.umask(0o077)
     label = f"NAT-{case[-2:]}"
     report = {"ok": False, "phase": "seed", "scope": f"Debian13-TCG-generated-{label}"}
+    hosts = {**HOSTS, "workstation": 2225} if case == "nat03" else HOSTS
     vms = {}
     try:
-        guests = {role: NatGuest(role, port, case) for role, port in HOSTS.items()}
-        bastion, gateway, compute = guests.values()
+        guests = {role: NatGuest(role, port, case) for role, port in hosts.items()}
+        bastion, gateway, compute = (guests[role] for role in ("bastion", "gateway", "compute"))
         report["boot"], report["phase"] = {}, "boot"
         for guest in guests.values():
             with (guest.directory / "qemu.log").open("wb") as errors:
                 vms[guest.role] = (subprocess.Popen(guest.qemu, stdout=subprocess.DEVNULL, stderr=errors),
                                    time.monotonic())
             if guest.role == "bastion":
-                wait_for_hub(vms[guest.role][0], PORTS.values())
+                wait_for_hub(vms[guest.role][0], [PORTS[role] for role in private_links(case)])
         identities = {}
         for guest in guests.values():
+            report["phase"] = f"boot-{guest.role}"
             record = report["boot"].setdefault(guest.role, {})
             vm, started = vms[guest.role]
-            h.wait_for_guest(vm, record, guest.ssh, started)
+            try:
+                h.wait_for_guest(vm, record, guest.ssh, started)
+            except RuntimeError:
+                record["qemu_exit_code"] = vm.poll()
+                raise
             guest.provision_files()
             identities[guest.role] = guest.phase(guest.role, report)
         assert len({identity["boot_id"] for identity in identities.values()}) == len(guests)
@@ -118,15 +124,15 @@ def inside_nat(case):
         compute.to_guest((token,), "/fixture/alice.token")
         token.unlink()
         compute_status = compute.phase("compute-start", report)
-        routes = bastion.phase("bastion-verify", report)
         negatives = compute.phase("compute-denial", report)
+        negatives.update(gateway.phase("gateway-denial", report))
         if WORKSTATION[case] == "compute":
             engineer = compute.phase("local-workstation", report)
-            negatives.update(gateway.phase("gateway-denial", report))
         else:
-            engineer = gateway.phase("engineer", report)
+            engineer = guests[WORKSTATION[case]].phase("engineer", report)
+        routes = bastion.phase("bastion-verify", report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_nat_{case[-2:]}": {
-            "verified": True, "distinct_boots": True, "roles": {role: roles(case, role) for role in HOSTS},
+            "verified": True, "distinct_boots": True, "roles": {role: roles(case, role) for role in hosts},
             "generated_units_installed_by_fixture": True, "product_nat_apply": False,
             "bastion": {**bastion_status, **routes}, "gateway": gateway_status, "compute": compute_status,
             "engineer": {**engineer, **negatives}, "offline_package_sha256": packages,
@@ -146,7 +152,7 @@ def inside_nat(case):
             except subprocess.TimeoutExpired:
                 vm.kill()
                 vm.wait(timeout=5)
-        report["qemu_stopped"] = len(vms) == len(HOSTS) and all(vm.poll() is not None for vm, _ in vms.values())
+        report["qemu_stopped"] = len(vms) == len(hosts) and all(vm.poll() is not None for vm, _ in vms.values())
         if not report["qemu_stopped"]:
             report["ok"] = False
         Path("/fixture/report.json").write_text(json.dumps(report, indent=2) + "\n")

@@ -437,7 +437,8 @@ class Guards(unittest.TestCase):
             "-netdev", "socket,id=link_compute,listen=127.0.0.1:19130",
             "-device", "virtio-net-pci,netdev=link_compute,mac=52:54:00:da:02:01",
         ])
-        for role, port in nat.PORTS.items():
+        for role in ("gateway", "compute"):
+            port = nat.PORTS[role]
             self.assertIn(f"socket,id=private,connect=127.0.0.1:{port}", nat.nat_network(role))
         route, = tomllib.loads(nat_guest.topology())["routes"]
         self.assertEqual((route["mode"], route["gateway"], route["workstation"], route["compute"], route["bastion"]),
@@ -464,6 +465,27 @@ class Guards(unittest.TestCase):
         self.assertEqual(args[-2:], ["--inside-nat", "nat02"])
         with self.assertRaises(ValueError):
             harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", nat="foreign")
+
+    def test_nat_03_adds_a_separate_workstation_link_and_keys(self):
+        import nat
+        import nat_guest
+        import tomllib
+
+        topology = tomllib.loads(nat_guest.topology("nat03"))
+        self.assertEqual({host["id"]: host["roles"] for host in topology["hosts"]},
+                         {role: [role] for role in ("gateway", "compute", "bastion", "workstation")})
+        accesses = {entry["id"]: entry["initiator"] for entry in topology["ssh_access"]}
+        self.assertEqual(accesses["engineer-compute"], "workstation")
+        self.assertEqual(accesses["workstation-bastion"], "workstation")
+        link = "socket,id=link_workstation,listen=127.0.0.1:19140"
+        self.assertIn(link, nat.nat_network("bastion", "nat03"))
+        self.assertNotIn(link, nat.nat_network("bastion", "nat02"))
+        self.assertIn("socket,id=private,connect=127.0.0.1:19140", nat.nat_network("workstation", "nat03"))
+        args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", nat="nat03")
+        self.assertIn("--network=none", args)
+        self.assertIn("--memory=5g", args)
+        self.assertIn("--memory-swap=5g", args)
+        self.assertEqual(args[-2:], ["--inside-nat", "nat03"])
 
     def test_cleanup_requires_exact_task_label(self):
         name = "dutkit-vm-" + "a" * 32

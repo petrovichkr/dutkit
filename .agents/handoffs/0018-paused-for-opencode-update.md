@@ -7,6 +7,14 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Generated NAT-03 passed in four separate Debian 13 guests
+  (`/tmp/opencode/dutkit-vm-4u564tns/report.json`). Two exact generated units
+  and three bastion SSH policies; the independent workstation reached compute
+  via the generated jump and got 11 MCP tools and one inventory item in that
+  SSH session. Three independent NATs dropped direct ingress; all three
+  forwarding accounts denied exec. The fixture installed the files. Four
+  guests required a 5 GiB container limit; isolation and cleanup passed.
+  Native Rust 506, Python 156. Generated COLOC is the next matrix slice.
 - Generated NAT-02 passed in three Debian 13 guests
   (`/tmp/opencode/dutkit-vm-pf25omvc/report.json`): local workstation+compute
   reached the mock gateway through the two installed generated units, getting

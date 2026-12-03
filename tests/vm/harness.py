@@ -58,16 +58,23 @@ def valid_name(name):
     return re.fullmatch(r"dutkit-vm-[0-9a-f]{32}", name) is not None
 
 
+def memory_limit_gib(nat):
+    # Four QEMU guests need headroom for TCG, overlays and the runner.
+    return 5 if nat == "nat03" else 3
+
+
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None):
     if not valid_name(name):
         raise ValueError("invalid task container name")
-    if nat not in (None, "nat01", "nat02"):
+    if nat not in (None, "nat01", "nat02", "nat03"):
         raise ValueError("unsupported NAT fixture")
+    memory = memory_limit_gib(nat)
     return ["docker", "create", "--pull=never", "--name", name,
             "--label", "org.dutkit.test=vm", "--label", "org.dutkit.test.uuid=" + name[10:],
             "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "--cgroupns=private", "--ipc=private",
-            "--user=10001:10001", "--memory=3g", "--memory-swap=3g", "--cpus=2", "--pids-limit=256",
+            "--user=10001:10001", f"--memory={memory}g", f"--memory-swap={memory}g",
+            "--cpus=2", "--pids-limit=256",
             "--ulimit", "fsize=1073741824:1073741824",
              *(["--env=DUTKIT_VM_REQUIRE_OS_SETUP=1"] if require_os_setup else []),
              *(["--env=DUTKIT_VM_REQUIRE_OS_UNINSTALL=1"] if require_os_uninstall else []), image,
@@ -82,7 +89,7 @@ def owned_container(record, name):
             and labels.get("org.dutkit.test.uuid") == name[10:])
 
 
-def isolated_container(record):
+def isolated_container(record, nat=None):
     host = record.get("HostConfig", {})
     return (record.get("Config", {}).get("User") == "10001:10001"
             and not record.get("Mounts") and not host.get("Binds")
@@ -94,7 +101,7 @@ def isolated_container(record):
             and "ALL" in (host.get("CapDrop") or [])
             and any(option.startswith("no-new-privileges") for option in (host.get("SecurityOpt") or []))
             and not any("unconfined" in option for option in (host.get("SecurityOpt") or []))
-            and host.get("Memory") == 3 * 1024 ** 3
+            and host.get("Memory") == memory_limit_gib(nat) * 1024 ** 3
             and host.get("MemorySwap") == host.get("Memory")
             and host.get("NanoCpus") == 2_000_000_000 and host.get("PidsLimit") == 256)
 
@@ -404,10 +411,13 @@ def main():
                           help="run generated SSH units and policies behind two isolated guest NATs")
     topology.add_argument("--nat-02", action="store_true",
                           help="run generated NAT transport with workstation and compute co-located")
+    topology.add_argument("--nat-03", action="store_true",
+                          help="run generated NAT transport with all four roles on separate guests")
     args = parser.parse_args()
-    nat_case = "nat01" if args.nat_01 else "nat02" if args.nat_02 else None
+    nat_case = next((case for case, enabled in (("nat01", args.nat_01), ("nat02", args.nat_02),
+                                                ("nat03", args.nat_03)) if enabled), None)
     if (args.lan_01 or nat_case) and (args.upgrade_fixtures or args.require_os_setup or args.require_os_uninstall):
-        parser.error("three-guest topology acceptance uses a separate run")
+        parser.error("topology acceptance uses a separate run")
     if args.upgrade_fixtures is not None and (args.require_os_setup or args.require_os_uninstall):
         parser.error("release switch acceptance uses a separate guest run")
     os.umask(0o077)
@@ -423,6 +433,7 @@ def main():
               "require_three_guest_lan": args.lan_01,
               "require_generated_nat_01": args.nat_01,
               "require_generated_nat_02": args.nat_02,
+              "require_generated_nat_03": args.nat_03,
               "not_verified": ["full-os-installer", "compute-os-setup", "generated-unit-execution", "release-trust",
                                "physical-hardware", "udev-device-behavior", "ARM", "full-stage-E"]}
     created = False
@@ -460,7 +471,7 @@ def main():
         run(command)
         created = True
         record = json.loads(run(["docker", "inspect", name]).stdout)[0]
-        if not owned_container(record, name) or not isolated_container(record):
+        if not owned_container(record, name) or not isolated_container(record, nat_case):
             raise RuntimeError("actual container isolation does not match the reviewed policy")
         report["container_isolation_verified"] = True
         payload = owned / "payload.tar"
@@ -491,7 +502,9 @@ def main():
             if report["vm"]["guest"].get(f"generated_nat_{nat_case[-2:]}", {}).get("verified") is not True:
                 raise RuntimeError("required generated NAT acceptance was not exercised")
             report["not_verified"].remove("generated-unit-execution")
-            report["not_verified"].extend(("product-nat-apply", "generated-NAT-03-or-co-location"))
+            report["not_verified"].extend(("product-nat-apply", "generated-COLOC-scenarios"))
+            report["not_verified"].extend(f"generated-NAT-{number}" for number in ("01", "02", "03")
+                                          if nat_case != f"nat{number}")
         if report["vm"]["guest"].get("generated_transport", {}).get("byte_exact_generated_files") is True:
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("distributed-generated-unit-deployment")
@@ -526,7 +539,7 @@ if __name__ == "__main__":
     elif os.sys.argv[1:] == ["--inside-lan"]:
         from lan import inside_lan
         raise SystemExit(inside_lan())
-    elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (["nat01"], ["nat02"]):
+    elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (["nat01"], ["nat02"], ["nat03"]):
         from nat import inside_nat
         raise SystemExit(inside_nat(os.sys.argv[2]))
     else:

@@ -1,5 +1,39 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Generated NAT-03: PASS
+
+Gateway, compute, workstation и bastion работают в четырёх отдельных VM.
+У каждой private VM свой NAT в отдельном network namespace внутри bastion.
+Проверка вызывает CLI на compute из инженерской SSH-сессии с workstation:
+оба канала должны работать одновременно. Сгенерированные unit-файлы и
+SSH-политики устанавливает fixture.
+
+Отчёт `/tmp/opencode/dutkit-vm-4u564tns/report.json`: `phase=complete`. У всех
+четырёх Debian 13 VM разные boot ID. Все QEMU остановлены, контейнер без
+сети и опубликованных портов удалён. Для четырёх QEMU лимит контейнера —
+5 ГиБ без swap, для остальных сценариев — прежние 3 ГиБ.
+
+- Fixture побайтово установил два unit из `setup --plan` и три
+  `sshd`-фрагмента на bastion. Оба reverse listeners (`38765` для MCP/API
+  и `28222` для SSH) остались на loopback. `status` на compute вернул `mock`.
+- Отдельная workstation выполнила сгенерированный SSH jump на compute.
+  CLI внутри инженерской сессии (UID `10005`) получил **11 MCP-инструментов**
+  и **1 объект inventory** через compute → bastion → gateway.
+- Gateway, compute и workstation jump получили отказ в открытии exec-канала
+  после аутентификации (`255`, пустой stdout). Все три NAT зарегистрировали
+  по два исходящих SSH-соединения и заблокировали по одной попытке прямого
+  входящего SSH.
+
+SHA-256 установленных файлов в отчёте. Прогон проверяет сгенерированный
+транспорт после установки fixture; продуктовый NAT apply и сценарии сбоев
+§2.4 в этот прогон не входят.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation
