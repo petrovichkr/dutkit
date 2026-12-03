@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 MCP lease contention and TTL passed (`/tmp/opencode/dutkit-vm-2bsvr9fm/report.json`).
+  Two principals used separate MCP sessions over the product-installed tunnel.
+  The second acquire got `BUSY`; after the original lease's 15-second TTL,
+  renewal got `LEASE_EXPIRED` and the second principal acquired and released
+  a different lease ID for the same group. Native Rust 506, Python 157;
+  three-guest cleanup passed.
 - LAN-01 TUN-forwarding policy passed (`/tmp/opencode/dutkit-vm-_0i3u8hl/report.json`).
   Gateway enforced `PermitTunnel no`. The client opened a guest-only TUN,
   got an explicit server rejection and exited 255. No test TUN existed

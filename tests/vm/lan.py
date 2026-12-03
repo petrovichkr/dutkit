@@ -231,10 +231,17 @@ def inside_lan(check=None):
         workstation.to_guest((compute_pin,), "/root/compute-known-hosts")
         package_hashes = install_package_inputs(compute)
         gateway_status = gateway.phase("gateway-start", report)
-        token = gateway.directory / "alice.token"
-        gateway.from_guest("/fixture/alice.token", token)
-        compute.to_guest((token,), "/fixture/alice.token")
-        token.unlink()
+        tokens = ("alice.token",)
+        if check == "mcp-lease-ttl":
+            gateway.phase("issue-second-tester", report)
+            tokens += ("bob.token",)
+        for name in tokens:
+            token = gateway.directory / name
+            gateway.from_guest("/fixture/" + name, token)
+            try:
+                compute.to_guest((token,), "/fixture/" + name)
+            finally:
+                token.unlink()
         compute_status = compute.phase("compute-start", report)
         assert compute_status["fixture_packages"]["sha256"] == package_hashes
         stop_evidence = {}
@@ -252,6 +259,8 @@ def inside_lan(check=None):
             compute_status["local_port_conflict"] = compute.phase("local-port-conflict", report)
         elif check == "tunnel-auth":
             compute_status["tunnel_auth"] = compute.phase("tunnel-auth", report)
+        elif check == "mcp-lease-ttl":
+            compute_status["mcp_lease_ttl"] = compute.phase("mcp-lease-ttl", report)
         elif check == "sftp-policy":
             policy = gateway.phase("gateway-sftp-policy", report)
             denied = compute.phase("compute-sftp-denial", report)

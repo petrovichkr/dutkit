@@ -14,7 +14,8 @@ from pathlib import Path
 
 from guest import (
     ENV, FIXTURE, TRANSPORT_UNIT, UNIT, call, cli, forwarded_cli, generated_file,
-    install_fixture_packages, local_setup_arguments, manual_gateway_unit, provision_mock_gateway, ready,
+    install_fixture_packages, issue_second_tester, local_setup_arguments, manual_gateway_unit, mcp_lease_ttl,
+    provision_mock_gateway, ready,
     require_guest, setup_pty, stop_generated_transport, transport_topology, tunnel_auth,
     validate_machine_exec_denial, validate_os_setup_review, wait_forwarded,
 )
@@ -683,6 +684,8 @@ def main():
                   "wrong-client-key": compute_wrong_client_key,
                   "local-port-conflict": compute_local_port_conflict,
                   "tunnel-auth": tunnel_auth,
+                  "issue-second-tester": issue_second_tester,
+                  "mcp-lease-ttl": mcp_lease_ttl,
                   "compute-transport-stop": lambda: compute_transport("stop"),
                   "compute-transport-start": lambda: compute_transport("start"),
                   "drop-lan-engineer-ssh": drop_lan_engineer_ssh,

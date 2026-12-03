@@ -10,7 +10,8 @@ import sys
 import time
 
 from guest import (FIXTURE, UNIT, call, cli, forwarded_cli, forwarded_mcp_session, forwarded_mcp_tool,
-                   generated_file, install_fixture_packages, manual_gateway_unit, mcp_auth_status,
+                   generated_file, install_fixture_packages, issue_second_tester, manual_gateway_unit,
+                   mcp_auth_status, mcp_lease_ttl,
                    provision_mock_gateway, ready, require_guest, tunnel_auth, validate_machine_exec_denial, wait_forwarded)
 from lan_guest import (TMUX_SESSION, allow_user, compute_mcp_during_engineer_outage, drop_ssh_connection,
                        engineer_continuity, engineer_tmux, forwarding_agent_denial, forwarding_tun_denial,
@@ -603,37 +604,6 @@ def compute_mcp_probe():
     result = forwarded_cli("connect")
     assert result["mcp_compatible"] and result["tool_count"] > 0
     return {"mcp_tool_count": result["tool_count"]}
-
-
-def issue_second_tester():
-    call(["/fixture/dutkitd", "credentials", "issue", "--store", "/fixture/credentials.json",
-          "--credential-id", "bob-key", "--principal", "bob", "--role", "tester",
-          "--token-file", "/fixture/bob.token"], user=True)
-    return {"second_tester_issued": True}
-
-
-def mcp_lease_ttl():
-    alice = (FIXTURE / "alice.token").read_text().strip()
-    bob = (FIXTURE / "bob.token").read_text().strip()
-    assert alice and bob and alice != bob
-    device = "bench-uart-01"
-    ttl = 15
-    with forwarded_mcp_session(alice) as (first_id, first), forwarded_mcp_session(bob) as (second_id, second):
-        assert first_id != second_id
-        first_lease = forwarded_mcp_tool(first, "lab_acquire", {"device_id": device, "ttl_seconds": ttl})
-        assert device in first_lease["members"] and 0 < first_lease["expires_in_ms"] <= ttl * 1000
-        started = time.monotonic()
-        busy = forwarded_mcp_tool(second, "lab_acquire", {"device_id": device}, error="BUSY")
-        time.sleep(max(0, ttl + 0.05 - (time.monotonic() - started)))
-        expired = forwarded_mcp_tool(first, "lab_renew", {"lease_id": first_lease["lease_id"], "ttl_seconds": ttl},
-                                     error="LEASE_EXPIRED")
-        successor = forwarded_mcp_tool(second, "lab_acquire", {"device_id": device})
-        assert successor["lease_id"] != first_lease["lease_id"] and successor["group_id"] == first_lease["group_id"]
-        assert successor["members"] == first_lease["members"] and successor["expires_in_ms"] > 0
-        forwarded_mcp_tool(second, "lab_release", {"lease_id": successor["lease_id"]})
-    return {"verified": True, "transport": "mcp-tools-call", "independent_sessions": True, "ttl_seconds": ttl,
-            "second_acquire_before_expiry": busy, "first_renew_after_expiry": expired,
-            "successor_is_new_same_group": True, "successor_released": True}
 
 
 def running_unit_pid(unit):

@@ -1518,6 +1518,37 @@ def tunnel_auth():
             "unauthenticated_mcp_session_created": False, "authenticated_mcp_health": "mock"}
 
 
+def issue_second_tester():
+    call(["/fixture/dutkitd", "credentials", "issue", "--store", "/fixture/credentials.json",
+          "--credential-id", "bob-key", "--principal", "bob", "--role", "tester",
+          "--token-file", "/fixture/bob.token"], user=True)
+    return {"second_tester_issued": True}
+
+
+def mcp_lease_ttl():
+    alice = (FIXTURE / "alice.token").read_text().strip()
+    bob = (FIXTURE / "bob.token").read_text().strip()
+    assert alice and bob and alice != bob
+    device = "bench-uart-01"
+    ttl = 15
+    with forwarded_mcp_session(alice) as (first_id, first), forwarded_mcp_session(bob) as (second_id, second):
+        assert first_id != second_id
+        first_lease = forwarded_mcp_tool(first, "lab_acquire", {"device_id": device, "ttl_seconds": ttl})
+        assert device in first_lease["members"] and 0 < first_lease["expires_in_ms"] <= ttl * 1000
+        started = time.monotonic()
+        busy = forwarded_mcp_tool(second, "lab_acquire", {"device_id": device}, error="BUSY")
+        time.sleep(max(0, ttl + 0.05 - (time.monotonic() - started)))
+        expired = forwarded_mcp_tool(first, "lab_renew", {"lease_id": first_lease["lease_id"], "ttl_seconds": ttl},
+                                     error="LEASE_EXPIRED")
+        successor = forwarded_mcp_tool(second, "lab_acquire", {"device_id": device})
+        assert successor["lease_id"] != first_lease["lease_id"] and successor["group_id"] == first_lease["group_id"]
+        assert successor["members"] == first_lease["members"] and successor["expires_in_ms"] > 0
+        forwarded_mcp_tool(second, "lab_release", {"lease_id": successor["lease_id"]})
+    return {"verified": True, "transport": "mcp-tools-call", "independent_sessions": True, "ttl_seconds": ttl,
+            "second_acquire_before_expiry": busy, "first_renew_after_expiry": expired,
+            "successor_is_new_same_group": True, "successor_released": True}
+
+
 def coloc02_leases():
     device = "bench-uart-01"
     bob, observer = "/fixture/bob.token", "/fixture/observer.token"

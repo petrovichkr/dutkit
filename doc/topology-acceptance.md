@@ -34,6 +34,8 @@ SSH-проброс не запустился, чужой listener сохрани
 подтверждён с гостевым `DISPLAY` при работающем MCP через local forward.
 [Запрет TUN forwarding в LAN-01](vm-acceptance.md#запрет-tun-forwarding-в-lan-01-pass)
 подтверждён серверным отказом после открытия локального TUN; MCP остался доступен.
+[Конфликт аренды и TTL через MCP в LAN-01](vm-acceptance.md#конфликт-аренды-и-ttl-через-mcp-в-lan-01-pass)
+подтверждены для двух пользователей через штатный SSH-проброс.
 В [отдельной NAT-01 VM-приёмке](vm-acceptance.md#generated-nat-01-pass) уже
 запущены оба generated systemd unit и три generated bastion SSH policies.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный

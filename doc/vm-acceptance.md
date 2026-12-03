@@ -845,6 +845,25 @@ python3 -B tests/vm/harness.py --lan-01 --lan-tun-forwarding-policy \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Конфликт аренды и TTL через MCP в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-2bsvr9fm/report.json`, поле
+`three_guest_lan_01.compute.mcp_lease_ttl`: `phase=complete`. Два тестовых
+пользователя с разными токенами открыли независимые MCP-сессии через
+штатный SSH-проброс, установленный `setup --apply`.
+
+Первый `lab_acquire` выдал аренду на 15 секунд. Второй пользователь
+получил `BUSY`, пока аренда действовала. Её заранее не освобождали;
+после TTL продление вернуло `LEASE_EXPIRED`, а второй пользователь
+получил и освободил новую аренду той же группы. Все операции с арендой
+выполнены через MCP `tools/call`. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-mcp-lease-ttl \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase
