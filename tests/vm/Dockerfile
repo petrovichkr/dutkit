@@ -13,6 +13,10 @@ RUN install -d -m 0755 /opt/vm/packages/partial && apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends --download-only \
        -o Dir::State::status=/dev/null -o Dir::Cache::archives=/opt/vm/packages install tmux \
     && rm -rf /opt/vm/packages/partial /opt/vm/packages/lock /var/lib/apt/lists/*
-COPY harness.py guest.py lab.toml lan.py lan_guest.py /opt/vm/
+RUN install -d -m 0755 /opt/vm/nat-packages/partial && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get -y --no-install-recommends --download-only \
+       -o Dir::State::status=/dev/null -o Dir::Cache::archives=/opt/vm/nat-packages install nftables \
+    && rm -rf /opt/vm/nat-packages/partial /opt/vm/nat-packages/lock /var/lib/apt/lists/*
+COPY harness.py guest.py lab.toml lan.py lan_guest.py nat.py nat_guest.py /opt/vm/
 USER 10001:10001
 WORKDIR /fixture

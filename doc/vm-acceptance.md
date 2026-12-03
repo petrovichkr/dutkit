@@ -1,5 +1,48 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Generated NAT-01: PASS
+
+Сценарий использует отдельные VM для gateway+workstation, compute и bastion.
+На bastion два network namespace маршрутизируют независимые private сети.
+Оба маршрутизатора выпускают новые соединения только к SSH bastion и
+отбрасывают новые соединения с публичной стороны к private hosts. Служебные
+QEMU-пробросы отделены от проверяемых SSH-каналов.
+
+```sh
+python3 -B tests/vm/harness.py --nat-01 \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
+Fixture устанавливает generated unit-файлы и `sshd`-фрагменты без изменения их
+байтов; `setup --apply` для NAT не вызывается.
+
+Отчёт `/tmp/opencode/dutkit-vm-2t7x7ier/report.json`: `phase=complete`. Три
+Debian 13 VM с разными boot ID загрузились за **72.66 с** (bastion),
+**76.87 с** (gateway+workstation) и **81.60 с** (compute); все QEMU остановлены,
+контейнер удалён. Tools image
+`sha256:8ef81878557870c5f8bb965a5903a74ba0fa2a3581d3a6069e9b445b7b5cb181`.
+
+- Bastion увидел реальные SSH peers `192.0.2.11` и `192.0.2.12` после
+  маскарадинга private адресов `10.71.1.2` и `10.71.2.2`. На каждом router
+  счётчики `allowed-ssh`, `source-nat` и `blocked-ingress` были `1`.
+  Для отрицательной проверки bastion имел маршруты к обоим private hosts;
+  прямые входящие попытки SSH не прошли через nftables.
+- Два exact-generated systemd unit запущены. На bastion оба reverse listeners
+  (`38765` для MCP/API и `28222` для SSH) остались на loopback. `status` на
+  compute вернул `mock`, `connect` подтвердил MCP через local forward.
+- Инженер на gateway+workstation использовал generated jump к loopback
+  reverse SSH на bastion, вошёл на compute под UID `10005` и из этой сессии
+  получил **11 MCP-инструментов** и **1 объект inventory**.
+- Все три forwarding-аккаунта bastion (gateway, compute и workstation jump)
+  аутентифицировались, но получили отказ при открытии exec-канала: exit `255`,
+  stdout пуст.
+
+Два бинарника имеют те же SHA-256, что в связанных LAN-прогонах ниже.
+Хеши обоих запущенных unit и трёх установленных `sshd`-фрагментов приведены
+в `generated_nat_01` отчёта. Это проверка двух каналов generated NAT-01;
+все сценарии сбоев §2.4, NAT-02/03 и COLOC здесь не выполнялись.
+
 ## Three-guest LAN-01: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-w07ltrop/report.json`: `--lan-01`, phase `complete`.

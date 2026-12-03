@@ -27,7 +27,7 @@ release trust/миграции не объявляются завершённы�
 | A/B1/B2 | Strict TOML, DTO/policy, durable groups/leases/jobs/recovery, actual authenticated HTTP/MCP/CLI | Физические adapters; прочие этапы не следуют из этого PASS |
 | C | Private ring/cursors, fixed exchange jobs, background fixed mock ticks, fresh file authority per append/dispatch, graceful drain | Настоящий UART/PTY collector как product backend, открытие порта/DTR/RTS и аппаратные faults |
 | D | Ambiguity-safe snapshots, approved-catalog binding review, mock debug status | Host discovery и утверждённые реальные USB/debug devices; matched не значит ready |
-| E | Typed topology, 7 transport-сценариев, connect/status, native client proposals, local/gateway doctor, [metadata-only transport logs](component-logs.md) и [LAN-01 между тремя Debian 13 VM с product setup/apply на compute](vm-acceptance.md#three-guest-lan-01-pass) | Общий installer, product gateway provisioning и generated NAT/co-location deployment не приняты |
+| E | Typed topology, 7 transport-сценариев, connect/status, native client proposals, local/gateway doctor, [metadata-only transport logs](component-logs.md), [LAN-01 с product setup/apply на compute](vm-acceptance.md#three-guest-lan-01-pass) и [оба канала generated NAT-01](vm-acceptance.md#generated-nat-01-pass) в Debian 13 VM | Общий installer, product NAT/gateway provisioning, generated NAT-02/03 и COLOC |
 | E2 | Exact-approved private nested files, process-crash recovery, foreign preservation, [offline Ed25519 review](release-bundles.md), [binary upgrade и rollback одной private mock-пары без миграции](vm-acceptance.md#private-mock-upgrade-and-binary-rollback-pass), [удаление compute LAN unit и recovery](vm-acceptance.md#product-compute-uninstall-apply-and-recovery-pass) | Общий installer, production trust root/rotation, migration и rollback DB policy |
 
 Для оставшегося product upgrade нельзя молча выбирать signing key, менять public
@@ -100,6 +100,8 @@ gateway, при NAT gateway и compute делают reverse forwarding свои�
 Фактическая transport-приёмка LAN-01/NAT-01–03/COLOC-01–03 выполнена в отдельных
 Docker namespaces: см. [протокол](topology-acceptance.md). Отдельно проверен
 [трёххостовый сценарий LAN-01 с product setup/apply](vm-acceptance.md#three-guest-lan-01-pass).
+Для NAT-01 fixture установил и запустил [generated units и SSH policies
+в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 Полная VM/systemd-приёмка этапа E впереди.
 
 ## Решения до этапа A

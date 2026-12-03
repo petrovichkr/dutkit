@@ -9,6 +9,8 @@ CLI `bea29309…` и daemon `7f16cf74…`. Отчёт:
 Отдельная [приёмка LAN-01 между тремя Debian 13 VM](vm-acceptance.md#three-guest-lan-01-pass)
 проверяет исполнение generated compute unit через product apply и инженерский
 вход с отдельной workstation по гостевой LAN.
+В [отдельной NAT-01 VM-приёмке](vm-acceptance.md#generated-nat-01-pass) уже
+запущены оба generated systemd unit и три generated bastion SSH policies.
 Docker-матрица ниже использует тестовые конфигурации.
 
 ## Актуальный rerun с diagnostics/native-profile release

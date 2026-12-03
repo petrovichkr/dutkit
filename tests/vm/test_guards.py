@@ -425,6 +425,28 @@ class Guards(unittest.TestCase):
         self.assertIn("--network=none", args)
         self.assertEqual(args[-1], "--inside-lan")
 
+    def test_nat_01_uses_private_links_without_a_shared_ethernet_hub(self):
+        import nat
+        import nat_guest
+        import tomllib
+
+        self.assertEqual(nat.HOSTS, {"bastion": 2224, "gateway": 2222, "compute": 2223})
+        self.assertEqual(nat.nat_network("bastion"), [
+            "-netdev", "socket,id=link_gateway,listen=127.0.0.1:19120",
+            "-device", "virtio-net-pci,netdev=link_gateway,mac=52:54:00:da:01:01",
+            "-netdev", "socket,id=link_compute,listen=127.0.0.1:19130",
+            "-device", "virtio-net-pci,netdev=link_compute,mac=52:54:00:da:02:01",
+        ])
+        for role, port in nat.PORTS.items():
+            self.assertIn(f"socket,id=private,connect=127.0.0.1:{port}", nat.nat_network(role))
+        route, = tomllib.loads(nat_guest.topology())["routes"]
+        self.assertEqual((route["mode"], route["gateway"], route["workstation"], route["compute"], route["bastion"]),
+                         ("nat", "gateway", "gateway", "compute", "bastion"))
+        args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", nat=True)
+        self.assertIn("--network=none", args)
+        self.assertIn("--cap-drop=ALL", args)
+        self.assertEqual(args[-1], "--inside-nat")
+
     def test_cleanup_requires_exact_task_label(self):
         name = "dutkit-vm-" + "a" * 32
         good = {"Name": "/" + name, "Config": {"Labels": {
@@ -488,7 +510,7 @@ class Guards(unittest.TestCase):
     def test_source_transfer_is_an_explicit_allowlist(self):
         self.assertEqual(set(harness.SOURCE_FILES), {
             "Dockerfile", "harness.py", "guest.py", "image_source.py", "lab.toml",
-            "lan.py", "lan_guest.py"})
+            "lan.py", "lan_guest.py", "nat.py", "nat_guest.py"})
 
     def test_baseline_debug_status_prose_is_not_gateway_status_support(self):
         import guest

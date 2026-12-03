@@ -1,0 +1,335 @@
+"""NAT-01 actions; all network mutations are inside a nonce-guarded guest."""
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import socket
+import stat
+import sys
+
+from guest import (FIXTURE, UNIT, call, cli, forwarded_cli, generated_file, manual_gateway_unit,
+                   provision_mock_gateway, ready, require_guest, validate_machine_exec_denial, wait_forwarded)
+from lan_guest import allow_user, own, sha, ssh_ready, user, write
+
+BASTION_IP = "192.0.2.10"
+REVERSE_MCP = 38765
+REVERSE_SSH = 28222
+# Private endpoint, router inside, router public, VM NICs (endpoint and router).
+LINKS = {
+    "gateway": ("10.71.1.2", "10.71.1.1", "192.0.2.11", "52:54:00:da:01:02", "52:54:00:da:01:01"),
+    "compute": ("10.71.2.2", "10.71.2.1", "192.0.2.12", "52:54:00:da:02:02", "52:54:00:da:02:01"),
+}
+ACCESS = (
+    ("gateway-bastion", "gateway", "bastion", "gateway_forward"),
+    ("compute-bastion", "compute", "bastion", "compute_forward"),
+    ("workstation-bastion", "gateway", "bastion", "workstation_forward"),
+    ("engineer-compute", "gateway", "compute", "fixture_engineer"),
+)
+PACKAGES = Path("/root/dutkit-vm-nat-packages")
+PACKAGE_FILE = re.compile(r"([a-z0-9][a-z0-9+.-]+)_[a-zA-Z0-9.+~:%-]{1,120}_(amd64|all)\.deb")
+
+
+def topology():
+    hosts = [{"id": role, "roles": (["gateway", "workstation"] if role == "gateway" else [role]),
+              "ssh_address": address, "ssh_port": 22, "user": "dutkit", "uid": 10001}
+             for role, address in (("gateway", LINKS["gateway"][0]), ("compute", LINKS["compute"][0]),
+                                   ("bastion", BASTION_IP))]
+    accesses = [{"id": name, "initiator": source, "target": target, "user": login,
+                 "key_file": f"/home/dutkit/.ssh/{name}",
+                 "known_hosts_file": "/home/dutkit/.ssh/known_hosts"}
+                for name, source, target, login in ACCESS]
+    route = {"id": "nat01", "mode": "nat", "gateway": "gateway", "compute": "compute",
+             "workstation": "gateway", "bastion": "bastion", "mcp_port": 18765, "agent_port": 28765,
+             "bastion_mcp_port": REVERSE_MCP, "bastion_ssh_port": REVERSE_SSH,
+             "machine_access": "compute-bastion", "gateway_access": "gateway-bastion",
+             "jump_access": "workstation-bastion", "engineer_access": "engineer-compute"}
+    return "schema_version = 1\n" + "".join(
+        f"\n[[{section}]]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in row.items())
+        for section, rows in (("hosts", hosts), ("ssh_access", accesses), ("routes", [route])) for row in rows
+    )
+
+
+def interface(mac):
+    matches = [p.name for p in Path("/sys/class/net").iterdir()
+               if (p / "address").read_text().strip() == mac]
+    assert len(matches) == 1
+    return matches[0]
+
+
+def ip(*args):
+    return call(["ip", *args])
+
+
+def prepare(role):
+    user("dutkit", 10001, "/usr/sbin/nologin")
+    own(FIXTURE, 0o700)
+    home = Path("/home/dutkit")
+    own(home, 0o700)
+    ssh = home / ".ssh"
+    ssh.mkdir()
+    own(ssh, 0o700)
+    for binary in ("dutkit", "dutkitd"):
+        own(FIXTURE / binary, 0o700)
+    write(FIXTURE / "topology.toml", topology().encode(), 0o600, 10001)
+    if role in LINKS:
+        address, inside, _, mac, _ = LINKS[role]
+        device = interface(mac)
+        ip("link", "set", device, "up")
+        ip("addr", "add", address + "/24", "dev", device)
+        # Only the public bastion subnet uses this link. QEMU management is separate.
+        ip("route", "add", "192.0.2.0/24", "via", inside, "dev", device)
+        selected, = json.loads(ip("-j", "route", "get", BASTION_IP).stdout)
+        assert selected["gateway"] == inside and selected["prefsrc"] == address
+    for name, source, _, _ in ACCESS:
+        if source == role:
+            call(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-nat-transport",
+                  "-f", str(ssh / name)], user=True)
+    return {"role": role, "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "binary_sha256": {name: sha(FIXTURE / name) for name in ("dutkit", "dutkitd")}}
+
+
+def install_nft():
+    directory = PACKAGES.lstat()
+    assert stat.S_ISDIR(directory.st_mode) and directory.st_uid == 0 and stat.S_IMODE(directory.st_mode) == 0o700
+    index = PACKAGES / "index.json"
+    assert index.stat().st_size <= 16_384 and stat.S_ISREG(index.lstat().st_mode)
+    expected = json.loads(index.read_bytes())
+    assert 0 < len(expected) <= 24
+    assert {path.name for path in PACKAGES.iterdir()} == set(expected) | {"index.json"}
+    missing, names = [], set()
+    total = 0
+    assert call(["dpkg", "--audit"]).stdout == b""
+    for filename, digest in sorted(expected.items()):
+        package, arch = PACKAGE_FILE.fullmatch(filename).groups()
+        assert package not in names
+        names.add(package)
+        path = PACKAGES / filename
+        metadata = path.lstat()
+        assert stat.S_ISREG(metadata.st_mode) and metadata.st_uid == 0 and metadata.st_nlink == 1
+        assert stat.S_IMODE(metadata.st_mode) == 0o600 and 0 < metadata.st_size <= 16 * 1024**2
+        total += metadata.st_size
+        assert total <= 64 * 1024**2 and sha(path) == digest
+        assert call(["dpkg-deb", "-f", str(path), "Package"]).stdout.decode().strip() == package
+        assert call(["dpkg-deb", "-f", str(path), "Architecture"]).stdout.decode().strip() == arch
+        status = call(["dpkg-query", "-W", "-f=${db:Status-Status}\\n", package], expected=None)
+        if status.returncode or status.stdout != b"installed\n":
+            missing.append(path)
+    assert "nftables" in names
+    if missing:
+        call(["dpkg", "--unpack", *map(str, missing)])
+        call(["dpkg", "--configure", "--pending"])
+    assert call(["dpkg", "--audit"]).stdout == b""
+    call(["nft", "--version"])
+    return expected
+
+
+def namespace(role, *args):
+    return call(["ip", "netns", "exec", f"dk-{role}", *args])
+
+
+def configure_routers():
+    hashes = install_nft()
+    ip("link", "add", "dk-public", "type", "bridge")
+    ip("addr", "add", BASTION_IP + "/24", "dev", "dk-public")
+    ip("link", "set", "dk-public", "up")
+    for role, (_, inside, public, _, mac) in LINKS.items():
+        name, uplink = f"dk-{role}", f"pub-{role}"
+        device = interface(mac)
+        ip("netns", "add", name)
+        ip("link", "set", device, "netns", name)
+        ip("link", "add", uplink, "type", "veth", "peer", "name", "outside", "netns", name)
+        ip("link", "set", uplink, "master", "dk-public")
+        ip("link", "set", uplink, "up")
+        namespace(role, "ip", "link", "set", "lo", "up")
+        namespace(role, "ip", "link", "set", device, "name", "inside")
+        for iface, address in (("inside", inside), ("outside", public)):
+            namespace(role, "ip", "addr", "add", address + "/24", "dev", iface)
+            namespace(role, "ip", "link", "set", iface, "up")
+        namespace(role, "sysctl", "-qw", "net.ipv4.ip_forward=1")
+        rules = f"""
+table inet dk_filter {{
+    chain transit {{
+        type filter hook forward priority filter; policy drop;
+        ct state established,related accept
+        iifname "inside" oifname "outside" ip daddr {BASTION_IP} tcp dport 22 \
+            ct state new counter accept comment "allowed-ssh"
+        iifname "outside" oifname "inside" ct state new counter drop comment "blocked-ingress"
+    }}
+}}
+table ip dk_nat {{
+    chain outbound {{
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "outside" ip saddr {inside.rsplit('.', 1)[0]}.0/24 counter masquerade comment "source-nat"
+    }}
+}}
+"""
+        config = Path(f"/root/{name}.nft")
+        config.write_text(rules)
+        namespace(role, "nft", "-f", str(config))
+        # A real route for the inbound negative; the router, rather than a
+        # missing route in the public host, must reject the new connection.
+        ip("route", "add", f"{inside.rsplit('.', 1)[0]}.0/24", "via", public, "dev", "dk-public")
+    return {"offline_packages": hashes, "independent_router_namespaces": True}
+
+
+def plan(role):
+    return cli("setup", "--plan", "--topology", str(FIXTURE / "topology.toml"), "--host", role)["data"]
+
+
+def install_accounts(role):
+    logins = []
+    for uid, (name, _, target, login) in enumerate(ACCESS, 10002):
+        if target != role:
+            continue
+        logins.append(login)
+        user(login, uid, "/bin/sh" if role == "compute" else "/usr/sbin/nologin")
+        home = Path("/home") / login
+        ssh = home / ".ssh"
+        ssh.mkdir()
+        own(ssh, 0o700, uid)
+        write(ssh / "authorized_keys", Path("/root", name + ".pub").read_bytes(), 0o600, uid)
+        if role == "compute":
+            write(home / "dutkit", (FIXTURE / "dutkit").read_bytes(), 0o700, uid)
+            write(home / "alice.token", (FIXTURE / "alice.token").read_bytes(), 0o600, uid)
+    allow_user(" ".join(logins))
+
+
+def start_bastion():
+    router = configure_routers()
+    install_accounts("bastion")
+    reviewed = plan("bastion")
+    paths = [file["path"] for file in reviewed["files"]]
+    assert sorted(paths) == sorted(f"sshd/dutkit-nat01-{name}.conf" for name, _, target, _ in ACCESS if target == "bastion")
+    hashes = {}
+    for name in paths:
+        destination = Path("/etc/ssh/sshd_config.d") / Path(name).name
+        assert not destination.exists()
+        content = generated_file(reviewed, name)
+        write(destination, content, 0o644)
+        assert destination.read_bytes() == content
+        hashes[name] = sha(destination)
+    ssh_ready()
+    return {**router, "generated_policy_sha256": hashes}
+
+
+def start_unit(role):
+    name = f"dutkit-nat01-{role}-bastion.service"
+    unit = Path("/etc/systemd/system") / name
+    data = generated_file(plan(role), "systemd/" + name)
+    assert not unit.exists()
+    write(unit, data, 0o644)
+    assert unit.read_bytes() == data
+    call(["systemctl", "daemon-reload"])
+    call(["systemctl", "start", name])
+    assert call(["systemctl", "is-enabled", name], expected=None).stdout == b"disabled\n"
+    return sha(unit)
+
+
+def start_gateway():
+    provision_mock_gateway()
+    write(Path("/etc/systemd/system") / UNIT, manual_gateway_unit().encode(), 0o644)
+    call(["systemctl", "daemon-reload"])
+    call(["systemctl", "start", UNIT])
+    ready()
+    listener(18765)
+    return {"unit_sha256": start_unit("gateway")}
+
+
+def start_compute():
+    own(FIXTURE / "alice.token", 0o600)
+    install_accounts("compute")
+    ssh_ready()
+    hash_value = start_unit("compute")
+    wait_forwarded({})
+    listener(28765)
+    assert forwarded_cli("status")["backend"] == "mock"
+    assert forwarded_cli("connect")["mcp_compatible"]
+    return {"unit_sha256": hash_value, "compute_status": "mock", "compute_mcp": True}
+
+
+def listener(port):
+    lines = call(["ss", "-H", "-ltn", "sport", "=", f":{port}"]).stdout.decode().splitlines()
+    assert len(lines) == 1 and lines[0].split()[3] == f"127.0.0.1:{port}"
+
+
+def counters(role):
+    ruleset = json.loads(namespace(role, "nft", "-j", "list", "ruleset").stdout)
+    return {rule["comment"]: next(expression["counter"]["packets"] for expression in rule["expr"]
+                                  if "counter" in expression)
+            for entry in ruleset["nftables"] if (rule := entry.get("rule")) and "comment" in rule}
+
+
+def verify_bastion():
+    for port in (REVERSE_SSH, REVERSE_MCP):
+        listener(port)
+    established = call(["ss", "-H", "-tn", "state", "established", "sport", "=", ":22"]).stdout.splitlines()
+    report = {}
+    for role, (address, _, public, _, _) in LINKS.items():
+        assert any(public.encode() + b":" in line for line in established)
+        before = counters(role)
+        assert before["source-nat"] and before["allowed-ssh"]
+        try:
+            with socket.create_connection((address, 22), timeout=1):
+                raise AssertionError("unsolicited inbound SSH unexpectedly connected")
+        except TimeoutError:
+            pass
+        after = counters(role)
+        assert after["blocked-ingress"] > before["blocked-ingress"]
+        report[role] = {"translated_peer": public, "counters": after, "direct_ingress_denied": True}
+    return {"loopback_reverse_listeners": [REVERSE_MCP, REVERSE_SSH], "nat": report}
+
+
+def exec_denial(arguments, machine_option):
+    prefix = arguments[:arguments.index(machine_option)]
+    result = call(["ssh", *prefix, arguments[-1], "true"], expected=255, user=True)
+    validate_machine_exec_denial(result)
+    return result.returncode
+
+
+def engineer():
+    steps = [s for s in plan("gateway")["steps"] if s["kind"] == "ssh"]
+    machine, = [s for s in steps if not s["interactive"]]
+    interactive, = [s for s in steps if s["interactive"]]
+    jump = interactive["jump"]["arguments"]
+    assert interactive["jump"]["target"] == "bastion" and jump[-3:-1] == ["-W", f"127.0.0.1:{REVERSE_SSH}"]
+    args = interactive["arguments"]
+    assert args[-1] == "fixture_engineer@127.0.0.1" and args[args.index("-p") + 1] == str(REVERSE_SSH)
+    assert f"HostKeyAlias={LINKS['compute'][0]}" in args
+    assert all("%" not in arg for arg in jump)
+    proxy = "ProxyCommand=" + shlex.join(["/usr/bin/ssh", *jump])
+    client = "~/dutkit --endpoint http://127.0.0.1:28765 --token-file ~/alice.token --output json"
+    remote = f"set -e; hostname; id -u; {client} connect; {client} devices list"
+    host, uid, connected, inventory = call(["ssh", "-o", proxy, *args, remote], user=True).stdout.decode().splitlines()
+    assert host == "dutkit-compute" and uid == "10005"
+    mcp, devices = json.loads(connected), json.loads(inventory)
+    assert mcp["ok"] and mcp["data"]["mcp_compatible"] and mcp["data"]["tool_count"] > 0
+    assert devices["ok"] and len(devices["data"]) == 1
+    return {"generated_jump": True, "compute_engineer_uid": int(uid),
+            "mcp_tool_count": mcp["data"]["tool_count"], "inventory_count": len(devices["data"]),
+            "gateway_machine_exec_exit": exec_denial(machine["arguments"], "-N"),
+            "jump_machine_exec_exit": exec_denial(jump, "-W")}
+
+
+def compute_denial():
+    step, = [s for s in plan("compute")["steps"] if s["kind"] == "ssh"]
+    return {"compute_machine_exec_exit": exec_denial(step["arguments"], "-N")}
+
+
+def main():
+    os.umask(0o077)
+    nonce, phase = sys.argv[1:]
+    require_guest(nonce)
+    assert Path("/etc/debian_version").read_text().split(".")[0] == "13"
+    assert Path("/proc/1/comm").read_text().strip() == "systemd"
+    if phase in ("gateway", "compute", "bastion"):
+        result = prepare(phase)
+    else:
+        result = {"bastion-start": start_bastion, "gateway-start": start_gateway,
+                  "compute-start": start_compute, "bastion-verify": verify_bastion,
+                  "engineer": engineer, "compute-denial": compute_denial}[phase]()
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

@@ -7,6 +7,13 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Generated NAT-01 passed in three Debian 13 guests
+  (`/tmp/opencode/dutkit-vm-2t7x7ier/report.json`): two separate routed NATs,
+  measured ingress drops and translated SSH peers, two exact generated units
+  and three generated SSH fragments. Generated engineer jump reached compute,
+  whose CLI returned 11 MCP tools and one inventory item. All three bastion
+  forwarding accounts rejected machine exec. Fixture installation, not NAT
+  product apply. Cleanup passed; native Rust executions 506, Python 154.
 - Three independent Debian 13 guests passed LAN-01
   (`/tmp/opencode/dutkit-vm-w07ltrop/report.json`). Workstation used the
   generated engineer SSH argv; compute observed `192.0.2.30 -> 192.0.2.20:22`.

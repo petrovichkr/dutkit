@@ -33,13 +33,15 @@ def lan_network(role):
 
 
 class Guest:
-    def __init__(self, role):
+    script = "lan_guest.py"
+
+    def __init__(self, role, port, network):
         self.role = role
-        self.port = HOSTS[role]
+        self.port = port
         self.directory = Path("/fixture") / role
         self.directory.mkdir(mode=0o700)
         self.nonce = h.seed_guest(self.directory, self.port, f"dutkit-{role}")
-        self.qemu = h.qemu_command(self.directory, self.port) + lan_network(role)
+        self.qemu = h.qemu_command(self.directory, self.port) + network
         self.ssh = h.ssh_command(self.directory, self.port)
         self.options = self.ssh[1:-1]
         self.options[self.options.index("-p")] = "-P"
@@ -53,17 +55,17 @@ class Guest:
 
     def provision_files(self):
         h.run(self.ssh + ["install -d -m 0700 /fixture"])
-        self.to_guest(("/fixture/dutkit", "/fixture/dutkitd", "/opt/vm/guest.py", "/opt/vm/lan_guest.py",
-                       "/opt/vm/lab.toml"), "/fixture/")
+        scripts = ("/opt/vm/guest.py", "/opt/vm/lan_guest.py", f"/opt/vm/{self.script}")
+        self.to_guest(("/fixture/dutkit", "/fixture/dutkitd", *dict.fromkeys(scripts), "/opt/vm/lab.toml"), "/fixture/")
 
     def phase(self, phase, report):
         report["phase"] = phase
-        result = subprocess.run(self.ssh + [f"python3 -B /fixture/lan_guest.py {self.nonce} {phase}"],
+        result = subprocess.run(self.ssh + [f"python3 -B /fixture/{self.script} {self.nonce} {phase}"],
                                 capture_output=True, timeout=100)
         if result.returncode:
             # Export only numeric locations, not arbitrary guest diagnostics.
             report["guest_failure_lines"] = [int(x) for x in re.findall(
-                rb'File "/fixture/(?:lan_guest|guest)\.py", line (\d+)', result.stderr)]
+                rb'File "/fixture/(?:nat_guest|lan_guest|guest)\.py", line (\d+)', result.stderr)]
             raise h.ToolFailure("ssh", result)
         return json.loads(result.stdout)
 
@@ -83,9 +85,9 @@ def install_package_inputs(compute):
     return {entry["file"]: entry["sha256"] for entry in index}
 
 
-def wait_for_hub(process):
+def wait_for_hub(process, ports):
     # A probe connection would take one of QEMU's two data connections.
-    endpoints = {f"0100007F:{port:04X}" for port in LAN_PORTS.values()}
+    endpoints = {f"0100007F:{port:04X}" for port in ports}
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and process.poll() is None:
         with Path("/proc/net/tcp").open() as table:
@@ -103,7 +105,7 @@ def inside_lan():
     report = {"ok": False, "phase": "seed", "scope": "Debian13-TCG-three-guest-LAN-01"}
     vms = {}
     try:
-        guests = {role: Guest(role) for role in HOSTS}
+        guests = {role: Guest(role, port, lan_network(role)) for role, port in HOSTS.items()}
         gateway, compute, workstation = (guests[role] for role in HOSTS)
         report["boot"] = {}
         report["phase"] = "boot"
@@ -112,7 +114,7 @@ def inside_lan():
                 vms[guest.role] = (subprocess.Popen(guest.qemu, stdout=subprocess.DEVNULL, stderr=errors),
                                    time.monotonic())
             if guest.role == "gateway":
-                wait_for_hub(vms[guest.role][0])
+                wait_for_hub(vms[guest.role][0], LAN_PORTS.values())
         identities = {}
         for guest in guests.values():
             record = report["boot"].setdefault(guest.role, {})
