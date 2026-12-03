@@ -11,6 +11,8 @@ CLI `bea29309…` и daemon `7f16cf74…`. Отчёт:
 вход с отдельной workstation по гостевой LAN.
 В [отдельной NAT-01 VM-приёмке](vm-acceptance.md#generated-nat-01-pass) уже
 запущены оба generated systemd unit и три generated bastion SSH policies.
+[NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный
+workstation+compute, generated MCP/API forwarding и отсутствие reverse SSH.
 Docker-матрица ниже использует тестовые конфигурации.
 
 ## Актуальный rerun с diagnostics/native-profile release

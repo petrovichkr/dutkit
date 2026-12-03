@@ -1,5 +1,38 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Generated NAT-02: PASS
+
+NAT-02 использует те же два независимых NAT, что NAT-01, но workstation
+совмещён с compute. Сценарий проверяет CLI/MCP локально на compute и
+отсутствие сгенерированного reverse SSH для инженера.
+
+Отчёт `/tmp/opencode/dutkit-vm-pf25omvc/report.json`: `phase=complete`. Три
+Debian 13 VM с разными boot ID загрузились за **70.77 с** (bastion),
+**75.43 с** (gateway) и **80.40 с** (workstation+compute). Все QEMU остановлены,
+контейнер удалён.
+
+- Fixture установил и запустил два точных unit из `setup --plan` и установил
+  два точных `sshd`-фрагмента на bastion. Gateway создал reverse MCP/API на
+  `127.0.0.1:38765`, compute — только local forward на `127.0.0.1:28765`.
+  Compute policy: `AllowTcpForwarding local`, `PermitListen none`; порт
+  reverse SSH `28222` на bastion не слушался. Jump-ключ не создавался.
+- В локальной сессии workstation+compute `status` вернул `mock`,
+  `connect` получил **11 MCP-инструментов**, `devices list` — **1 объект**.
+  Машинные gateway и compute ключи прошли аутентификацию на bastion,
+  но получили отказ при открытии exec-канала (`255`, пустой stdout).
+- Bastion увидел трансляцию отдельных private SSH-соединений в
+  `192.0.2.11` и `192.0.2.12`. У обоих NAT счётчики allowed SSH, source NAT
+  и dropped ingress — по `1`; прямой SSH с публичной стороны заблокирован.
+
+Хеши установленных файлов в отчёте. Прогон проверяет сгенерированный транспорт
+после установки fixture; продуктового NAT apply здесь нет.
+
+```sh
+python3 -B tests/vm/harness.py --nat-02 \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-01: PASS
 
 Сценарий использует отдельные VM для gateway+workstation, compute и bastion.

@@ -1,4 +1,4 @@
-"""NAT-01 orchestration inside the unprivileged, networkless tools container."""
+"""Generated NAT acceptance inside the unprivileged, networkless tools container."""
 import json
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ import time
 
 import harness as h
 from lan import Guest, wait_for_hub
-from nat_guest import ACCESS, BASTION_IP, LINKS, PACKAGE_FILE, PACKAGES, sha
+from nat_guest import BASTION_IP, LINKS, PACKAGE_FILE, PACKAGES, WORKSTATION, accesses, roles, sha
 
 HOSTS = {"bastion": 2224, "gateway": 2222, "compute": 2223}
 PORTS = {"gateway": 19120, "compute": 19130}
@@ -27,6 +27,13 @@ def nat_network(role):
 
 class NatGuest(Guest):
     script = "nat_guest.py"
+
+    def __init__(self, role, port, case):
+        super().__init__(role, port, nat_network(role))
+        self.case = case
+
+    def phase(self, phase, report):
+        return super().phase(phase, report, self.case)
 
 
 def send_packages(bastion):
@@ -57,13 +64,15 @@ def send_packages(bastion):
     return index
 
 
-def provision_network_inputs(guests):
-    for name, source, target, _ in ACCESS:
+def provision_network_inputs(guests, case):
+    for name, source, target, _ in accesses(case):
         key = guests[source].directory / (name + ".pub")
         guests[source].from_guest("/home/dutkit/.ssh/" + key.name, key)
         guests[target].to_guest((key,), "/root/" + key.name)
-    for role, targets in (("gateway", (("bastion", BASTION_IP), ("compute", LINKS["compute"][0]))),
-                          ("compute", (("bastion", BASTION_IP),))):
+    for role in LINKS:
+        targets = [("bastion", BASTION_IP)]
+        if role == "gateway" and WORKSTATION[case] == "gateway":
+            targets.append(("compute", LINKS["compute"][0]))
         guest = guests[role]
         pin = guest.directory / "nat-known-hosts"
         pin.write_text("".join(address + " " + (guests[target].directory / "host.pub").read_text()
@@ -72,13 +81,14 @@ def provision_network_inputs(guests):
         h.run(guest.ssh + ["install -m 0600 -o dutkit -g dutkit /root/nat-known-hosts /home/dutkit/.ssh/known_hosts"])
 
 
-def inside_nat():
+def inside_nat(case):
     h.require_container()
     os.umask(0o077)
-    report = {"ok": False, "phase": "seed", "scope": "Debian13-TCG-generated-NAT-01"}
+    label = f"NAT-{case[-2:]}"
+    report = {"ok": False, "phase": "seed", "scope": f"Debian13-TCG-generated-{label}"}
     vms = {}
     try:
-        guests = {role: NatGuest(role, port, nat_network(role)) for role, port in HOSTS.items()}
+        guests = {role: NatGuest(role, port, case) for role, port in HOSTS.items()}
         bastion, gateway, compute = guests.values()
         report["boot"], report["phase"] = {}, "boot"
         for guest in guests.values():
@@ -98,7 +108,7 @@ def inside_nat():
         hashes = identities["gateway"]["binary_sha256"]
         assert all(hashes == identity["binary_sha256"] for identity in identities.values())
         report["phase"] = "fixture-inputs"
-        provision_network_inputs(guests)
+        provision_network_inputs(guests, case)
         packages = send_packages(bastion)
         bastion_status = bastion.phase("bastion-start", report)
         assert bastion_status.pop("offline_packages") == packages
@@ -109,18 +119,21 @@ def inside_nat():
         token.unlink()
         compute_status = compute.phase("compute-start", report)
         routes = bastion.phase("bastion-verify", report)
-        engineer = gateway.phase("engineer", report)
         negatives = compute.phase("compute-denial", report)
-        report["guest"] = {"ok": True, "binary_sha256": hashes, "generated_nat_01": {
-            "verified": True, "distinct_boots": True, "roles": {"gateway": ["gateway", "workstation"],
-            "compute": ["compute"], "bastion": ["bastion"]},
+        if WORKSTATION[case] == "compute":
+            engineer = compute.phase("local-workstation", report)
+            negatives.update(gateway.phase("gateway-denial", report))
+        else:
+            engineer = gateway.phase("engineer", report)
+        report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_nat_{case[-2:]}": {
+            "verified": True, "distinct_boots": True, "roles": {role: roles(case, role) for role in HOSTS},
             "generated_units_installed_by_fixture": True, "product_nat_apply": False,
             "bastion": {**bastion_status, **routes}, "gateway": gateway_status, "compute": compute_status,
             "engineer": {**engineer, **negatives}, "offline_package_sha256": packages,
         }}
         report["phase"], report["ok"] = "complete", True
     except Exception as error:
-        report["error"] = type(error).__name__ + ": generated NAT-01 acceptance failed"
+        report["error"] = type(error).__name__ + f": generated {label} acceptance failed"
         if isinstance(error, h.ToolFailure):
             report["failed_command"] = error.details
     finally:

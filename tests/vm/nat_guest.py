@@ -1,4 +1,4 @@
-"""NAT-01 actions; all network mutations are inside a nonce-guarded guest."""
+"""Generated NAT acceptance; network mutations require a nonce-guarded guest."""
 import json
 import os
 from pathlib import Path
@@ -26,27 +26,37 @@ ACCESS = (
     ("workstation-bastion", "gateway", "bastion", "workstation_forward"),
     ("engineer-compute", "gateway", "compute", "fixture_engineer"),
 )
+WORKSTATION = {"nat01": "gateway", "nat02": "compute"}
 PACKAGES = Path("/root/dutkit-vm-nat-packages")
 PACKAGE_FILE = re.compile(r"([a-z0-9][a-z0-9+.-]+)_[a-zA-Z0-9.+~:%-]{1,120}_(amd64|all)\.deb")
 
 
-def topology():
-    hosts = [{"id": role, "roles": (["gateway", "workstation"] if role == "gateway" else [role]),
+def accesses(case):
+    return ACCESS if WORKSTATION[case] == "gateway" else ACCESS[:2]
+
+
+def roles(case, role):
+    return [role, "workstation"] if role == WORKSTATION[case] else [role]
+
+
+def topology(case="nat01"):
+    hosts = [{"id": role, "roles": roles(case, role),
               "ssh_address": address, "ssh_port": 22, "user": "dutkit", "uid": 10001}
              for role, address in (("gateway", LINKS["gateway"][0]), ("compute", LINKS["compute"][0]),
                                    ("bastion", BASTION_IP))]
-    accesses = [{"id": name, "initiator": source, "target": target, "user": login,
-                 "key_file": f"/home/dutkit/.ssh/{name}",
-                 "known_hosts_file": "/home/dutkit/.ssh/known_hosts"}
-                for name, source, target, login in ACCESS]
-    route = {"id": "nat01", "mode": "nat", "gateway": "gateway", "compute": "compute",
-             "workstation": "gateway", "bastion": "bastion", "mcp_port": 18765, "agent_port": 28765,
+    ssh_access = [{"id": name, "initiator": source, "target": target, "user": login,
+                   "key_file": f"/home/dutkit/.ssh/{name}",
+                   "known_hosts_file": "/home/dutkit/.ssh/known_hosts"}
+                  for name, source, target, login in accesses(case)]
+    route = {"id": case, "mode": "nat", "gateway": "gateway", "compute": "compute",
+             "workstation": WORKSTATION[case], "bastion": "bastion", "mcp_port": 18765, "agent_port": 28765,
              "bastion_mcp_port": REVERSE_MCP, "bastion_ssh_port": REVERSE_SSH,
-             "machine_access": "compute-bastion", "gateway_access": "gateway-bastion",
-             "jump_access": "workstation-bastion", "engineer_access": "engineer-compute"}
+             "machine_access": "compute-bastion", "gateway_access": "gateway-bastion"}
+    if WORKSTATION[case] != "compute":
+        route.update(jump_access="workstation-bastion", engineer_access="engineer-compute")
     return "schema_version = 1\n" + "".join(
         f"\n[[{section}]]\n" + "".join(f"{key} = {json.dumps(value)}\n" for key, value in row.items())
-        for section, rows in (("hosts", hosts), ("ssh_access", accesses), ("routes", [route])) for row in rows
+        for section, rows in (("hosts", hosts), ("ssh_access", ssh_access), ("routes", [route])) for row in rows
     )
 
 
@@ -61,7 +71,7 @@ def ip(*args):
     return call(["ip", *args])
 
 
-def prepare(role):
+def prepare(case, role):
     user("dutkit", 10001, "/usr/sbin/nologin")
     own(FIXTURE, 0o700)
     home = Path("/home/dutkit")
@@ -71,7 +81,7 @@ def prepare(role):
     own(ssh, 0o700)
     for binary in ("dutkit", "dutkitd"):
         own(FIXTURE / binary, 0o700)
-    write(FIXTURE / "topology.toml", topology().encode(), 0o600, 10001)
+    write(FIXTURE / "topology.toml", topology(case).encode(), 0o600, 10001)
     if role in LINKS:
         address, inside, _, mac, _ = LINKS[role]
         device = interface(mac)
@@ -81,7 +91,7 @@ def prepare(role):
         ip("route", "add", "192.0.2.0/24", "via", inside, "dev", device)
         selected, = json.loads(ip("-j", "route", "get", BASTION_IP).stdout)
         assert selected["gateway"] == inside and selected["prefsrc"] == address
-    for name, source, _, _ in ACCESS:
+    for name, source, _, _ in accesses(case):
         if source == role:
             call(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-nat-transport",
                   "-f", str(ssh / name)], user=True)
@@ -177,9 +187,9 @@ def plan(role):
     return cli("setup", "--plan", "--topology", str(FIXTURE / "topology.toml"), "--host", role)["data"]
 
 
-def install_accounts(role):
+def install_accounts(case, role):
     logins = []
-    for uid, (name, _, target, login) in enumerate(ACCESS, 10002):
+    for uid, (name, _, target, login) in enumerate(accesses(case), 10002):
         if target != role:
             continue
         logins.append(login)
@@ -195,12 +205,13 @@ def install_accounts(role):
     allow_user(" ".join(logins))
 
 
-def start_bastion():
+def start_bastion(case):
     router = configure_routers()
-    install_accounts("bastion")
+    install_accounts(case, "bastion")
     reviewed = plan("bastion")
     paths = [file["path"] for file in reviewed["files"]]
-    assert sorted(paths) == sorted(f"sshd/dutkit-nat01-{name}.conf" for name, _, target, _ in ACCESS if target == "bastion")
+    assert sorted(paths) == sorted(f"sshd/dutkit-{case}-{name}.conf"
+                                   for name, _, target, _ in accesses(case) if target == "bastion")
     hashes = {}
     for name in paths:
         destination = Path("/etc/ssh/sshd_config.d") / Path(name).name
@@ -213,8 +224,8 @@ def start_bastion():
     return {**router, "generated_policy_sha256": hashes}
 
 
-def start_unit(role):
-    name = f"dutkit-nat01-{role}-bastion.service"
+def start_unit(case, role):
+    name = f"dutkit-{case}-{role}-bastion.service"
     unit = Path("/etc/systemd/system") / name
     data = generated_file(plan(role), "systemd/" + name)
     assert not unit.exists()
@@ -226,21 +237,22 @@ def start_unit(role):
     return sha(unit)
 
 
-def start_gateway():
+def start_gateway(case):
     provision_mock_gateway()
     write(Path("/etc/systemd/system") / UNIT, manual_gateway_unit().encode(), 0o644)
     call(["systemctl", "daemon-reload"])
     call(["systemctl", "start", UNIT])
     ready()
     listener(18765)
-    return {"unit_sha256": start_unit("gateway")}
+    return {"unit_sha256": start_unit(case, "gateway")}
 
 
-def start_compute():
+def start_compute(case):
     own(FIXTURE / "alice.token", 0o600)
-    install_accounts("compute")
-    ssh_ready()
-    hash_value = start_unit("compute")
+    if WORKSTATION[case] != "compute":
+        install_accounts(case, "compute")
+        ssh_ready()
+    hash_value = start_unit(case, "compute")
     wait_forwarded({})
     listener(28765)
     assert forwarded_cli("status")["backend"] == "mock"
@@ -260,8 +272,13 @@ def counters(role):
             for entry in ruleset["nftables"] if (rule := entry.get("rule")) and "comment" in rule}
 
 
-def verify_bastion():
-    for port in (REVERSE_SSH, REVERSE_MCP):
+def verify_bastion(case):
+    ports = [REVERSE_MCP]
+    if WORKSTATION[case] == "compute":
+        assert call(["ss", "-H", "-ltn", "sport", "=", f":{REVERSE_SSH}"]).stdout == b""
+    else:
+        ports.append(REVERSE_SSH)
+    for port in ports:
         listener(port)
     established = call(["ss", "-H", "-tn", "state", "established", "sport", "=", ":22"]).stdout.splitlines()
     report = {}
@@ -277,7 +294,7 @@ def verify_bastion():
         after = counters(role)
         assert after["blocked-ingress"] > before["blocked-ingress"]
         report[role] = {"translated_peer": public, "counters": after, "direct_ingress_denied": True}
-    return {"loopback_reverse_listeners": [REVERSE_MCP, REVERSE_SSH], "nat": report}
+    return {"loopback_reverse_listeners": ports, "nat": report}
 
 
 def exec_denial(arguments, machine_option):
@@ -311,23 +328,47 @@ def engineer():
             "jump_machine_exec_exit": exec_denial(jump, "-W")}
 
 
-def compute_denial():
-    step, = [s for s in plan("compute")["steps"] if s["kind"] == "ssh"]
-    return {"compute_machine_exec_exit": exec_denial(step["arguments"], "-N")}
+def machine_denial(role):
+    step, = [s for s in plan(role)["steps"] if s["kind"] == "ssh"]
+    return {f"{role}_machine_exec_exit": exec_denial(step["arguments"], "-N")}
+
+
+def local_workstation():
+    reviewed = plan("compute")
+    assert set(reviewed["roles"]) == {"compute", "workstation"}
+    step, = [s for s in reviewed["steps"] if s["kind"] == "ssh"]
+    args = step["arguments"]
+    assert not step["interactive"] and step["jump"] is None
+    assert args.count("-L") == 1 and "-R" not in args
+    assert args[args.index("-L") + 1] == f"127.0.0.1:28765:127.0.0.1:{REVERSE_MCP}"
+    assert call(["hostname"]).stdout == b"dutkit-compute\n"
+    assert call(["id", "-u"], user=True).stdout == b"10001\n"
+    connected = forwarded_cli("connect")
+    inventory = call(["/fixture/dutkit", "--endpoint", "http://127.0.0.1:28765",
+                      "--token-file", "/fixture/alice.token", "--timeout", "2",
+                      "--output", "json", "devices", "list"], user=True)
+    devices = json.loads(inventory.stdout)
+    assert connected["mcp_compatible"] and connected["tool_count"] > 0
+    assert devices["ok"] and len(devices["data"]) == 1
+    return {"local_workstation": True, "mcp_tool_count": connected["tool_count"],
+            "inventory_count": len(devices["data"]), "generated_compute_reverse_ssh": False}
 
 
 def main():
     os.umask(0o077)
-    nonce, phase = sys.argv[1:]
+    nonce, phase, case = sys.argv[1:]
     require_guest(nonce)
+    assert case in WORKSTATION
     assert Path("/etc/debian_version").read_text().split(".")[0] == "13"
     assert Path("/proc/1/comm").read_text().strip() == "systemd"
     if phase in ("gateway", "compute", "bastion"):
-        result = prepare(phase)
+        result = prepare(case, phase)
     else:
-        result = {"bastion-start": start_bastion, "gateway-start": start_gateway,
-                  "compute-start": start_compute, "bastion-verify": verify_bastion,
-                  "engineer": engineer, "compute-denial": compute_denial}[phase]()
+        result = {"bastion-start": lambda: start_bastion(case), "gateway-start": lambda: start_gateway(case),
+                  "compute-start": lambda: start_compute(case), "bastion-verify": lambda: verify_bastion(case),
+                  "engineer": engineer, "compute-denial": lambda: machine_denial("compute"),
+                  "gateway-denial": lambda: machine_denial("gateway"),
+                  "local-workstation": local_workstation}[phase]()
     print(json.dumps(result))
 
 

@@ -58,9 +58,11 @@ def valid_name(name):
     return re.fullmatch(r"dutkit-vm-[0-9a-f]{32}", name) is not None
 
 
-def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=False):
+def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None):
     if not valid_name(name):
         raise ValueError("invalid task container name")
+    if nat not in (None, "nat01", "nat02"):
+        raise ValueError("unsupported NAT fixture")
     return ["docker", "create", "--pull=never", "--name", name,
             "--label", "org.dutkit.test=vm", "--label", "org.dutkit.test.uuid=" + name[10:],
             "--network=none", "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -70,7 +72,7 @@ def container_command(name, image, require_os_setup=False, require_os_uninstall=
              *(["--env=DUTKIT_VM_REQUIRE_OS_SETUP=1"] if require_os_setup else []),
              *(["--env=DUTKIT_VM_REQUIRE_OS_UNINSTALL=1"] if require_os_uninstall else []), image,
              "python3", "-B", "/opt/vm/harness.py",
-             "--inside-nat" if nat else "--inside-lan" if lan else "--inside"]
+             *(["--inside-nat", nat] if nat else ["--inside-lan" if lan else "--inside"])]
 
 
 def owned_container(record, name):
@@ -400,8 +402,11 @@ def main():
                           help="require actual compute setup on a three-guest isolated LAN")
     topology.add_argument("--nat-01", action="store_true",
                           help="run generated SSH units and policies behind two isolated guest NATs")
+    topology.add_argument("--nat-02", action="store_true",
+                          help="run generated NAT transport with workstation and compute co-located")
     args = parser.parse_args()
-    if (args.lan_01 or args.nat_01) and (args.upgrade_fixtures or args.require_os_setup or args.require_os_uninstall):
+    nat_case = "nat01" if args.nat_01 else "nat02" if args.nat_02 else None
+    if (args.lan_01 or nat_case) and (args.upgrade_fixtures or args.require_os_setup or args.require_os_uninstall):
         parser.error("three-guest topology acceptance uses a separate run")
     if args.upgrade_fixtures is not None and (args.require_os_setup or args.require_os_uninstall):
         parser.error("release switch acceptance uses a separate guest run")
@@ -417,6 +422,7 @@ def main():
               "require_os_uninstall": args.require_os_uninstall,
               "require_three_guest_lan": args.lan_01,
               "require_generated_nat_01": args.nat_01,
+              "require_generated_nat_02": args.nat_02,
               "not_verified": ["full-os-installer", "compute-os-setup", "generated-unit-execution", "release-trust",
                                "physical-hardware", "udev-device-behavior", "ARM", "full-stage-E"]}
     created = False
@@ -449,7 +455,7 @@ def main():
             raise RuntimeError("tools image build failed; see private build.log")
         report["tools_image"] = json.loads(run(["docker", "image", "inspect", image]).stdout)[0]["Id"]
         command = container_command(name, report["tools_image"], require_os_setup=args.require_os_setup,
-                                    require_os_uninstall=args.require_os_uninstall, lan=args.lan_01, nat=args.nat_01)
+                                    require_os_uninstall=args.require_os_uninstall, lan=args.lan_01, nat=nat_case)
         report["create_command"] = command
         run(command)
         created = True
@@ -481,11 +487,11 @@ def main():
             for case in ("generated-unit-execution", "compute-os-setup"):
                 report["not_verified"].remove(case)
             report["not_verified"].extend(("product-gateway-provisioning", "distributed-NAT-or-co-location"))
-        if args.nat_01:
-            if report["vm"]["guest"].get("generated_nat_01", {}).get("verified") is not True:
-                raise RuntimeError("required generated NAT-01 acceptance was not exercised")
+        if nat_case:
+            if report["vm"]["guest"].get(f"generated_nat_{nat_case[-2:]}", {}).get("verified") is not True:
+                raise RuntimeError("required generated NAT acceptance was not exercised")
             report["not_verified"].remove("generated-unit-execution")
-            report["not_verified"].extend(("product-nat-apply", "generated-NAT-02-NAT-03-or-co-location"))
+            report["not_verified"].extend(("product-nat-apply", "generated-NAT-03-or-co-location"))
         if report["vm"]["guest"].get("generated_transport", {}).get("byte_exact_generated_files") is True:
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("distributed-generated-unit-deployment")
@@ -520,8 +526,8 @@ if __name__ == "__main__":
     elif os.sys.argv[1:] == ["--inside-lan"]:
         from lan import inside_lan
         raise SystemExit(inside_lan())
-    elif os.sys.argv[1:] == ["--inside-nat"]:
+    elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (["nat01"], ["nat02"]):
         from nat import inside_nat
-        raise SystemExit(inside_nat())
+        raise SystemExit(inside_nat(os.sys.argv[2]))
     else:
         raise SystemExit(main())

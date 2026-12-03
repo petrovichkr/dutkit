@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import time
 
@@ -58,9 +59,10 @@ class Guest:
         scripts = ("/opt/vm/guest.py", "/opt/vm/lan_guest.py", f"/opt/vm/{self.script}")
         self.to_guest(("/fixture/dutkit", "/fixture/dutkitd", *dict.fromkeys(scripts), "/opt/vm/lab.toml"), "/fixture/")
 
-    def phase(self, phase, report):
+    def phase(self, phase, report, *arguments):
         report["phase"] = phase
-        result = subprocess.run(self.ssh + [f"python3 -B /fixture/{self.script} {self.nonce} {phase}"],
+        command = shlex.join(["python3", "-B", f"/fixture/{self.script}", self.nonce, phase, *arguments])
+        result = subprocess.run(self.ssh + [command],
                                 capture_output=True, timeout=100)
         if result.returncode:
             # Export only numeric locations, not arbitrary guest diagnostics.

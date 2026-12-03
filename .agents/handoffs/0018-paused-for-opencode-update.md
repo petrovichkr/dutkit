@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Generated NAT-02 passed in three Debian 13 guests
+  (`/tmp/opencode/dutkit-vm-pf25omvc/report.json`): local workstation+compute
+  reached the mock gateway through the two installed generated units, getting
+  11 MCP tools and one inventory item. No reverse SSH on bastion, both
+  machine exec attempts denied, both independent NATs blocked direct ingress.
+  Fixture installed the artifacts. Cleanup passed; native Rust 506, Python 155.
 - Generated NAT-01 passed in three Debian 13 guests
   (`/tmp/opencode/dutkit-vm-2t7x7ier/report.json`): two separate routed NATs,
   measured ingress drops and translated SSH peers, two exact generated units

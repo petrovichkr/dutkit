@@ -442,10 +442,28 @@ class Guards(unittest.TestCase):
         route, = tomllib.loads(nat_guest.topology())["routes"]
         self.assertEqual((route["mode"], route["gateway"], route["workstation"], route["compute"], route["bastion"]),
                          ("nat", "gateway", "gateway", "compute", "bastion"))
-        args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", nat=True)
+        args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", nat="nat01")
         self.assertIn("--network=none", args)
         self.assertIn("--cap-drop=ALL", args)
-        self.assertEqual(args[-1], "--inside-nat")
+        self.assertEqual(args[-2:], ["--inside-nat", "nat01"])
+
+    def test_nat_02_uses_local_workstation_and_no_engineer_or_jump_keys(self):
+        import nat_guest
+        import tomllib
+
+        topology = tomllib.loads(nat_guest.topology("nat02"))
+        route, = topology["routes"]
+        self.assertEqual((route["mode"], route["gateway"], route["workstation"], route["compute"], route["bastion"]),
+                         ("nat", "gateway", "compute", "compute", "bastion"))
+        self.assertNotIn("jump_access", route)
+        self.assertNotIn("engineer_access", route)
+        self.assertEqual({entry["id"] for entry in topology["ssh_access"]},
+                         {"gateway-bastion", "compute-bastion"})
+        args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", nat="nat02")
+        self.assertIn("--network=none", args)
+        self.assertEqual(args[-2:], ["--inside-nat", "nat02"])
+        with self.assertRaises(ValueError):
+            harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", nat="foreign")
 
     def test_cleanup_requires_exact_task_label(self):
         name = "dutkit-vm-" + "a" * 32
