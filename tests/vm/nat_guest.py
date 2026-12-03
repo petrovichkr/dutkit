@@ -10,11 +10,11 @@ import stat
 import sys
 import time
 
-from guest import (ENV, FIXTURE, UNIT, call, cli, forwarded_cli, forwarded_mcp_session, forwarded_mcp_tool,
+from guest import (FIXTURE, UNIT, call, cli, forwarded_cli, forwarded_mcp_session, forwarded_mcp_tool,
                    generated_file, install_fixture_packages, manual_gateway_unit, mcp_auth_status,
                    provision_mock_gateway, ready, require_guest, tunnel_auth, validate_machine_exec_denial, wait_forwarded)
 from lan_guest import (TMUX_SESSION, allow_user, compute_mcp_during_engineer_outage, drop_ssh_connection,
-                       engineer_tmux, own, sha, ssh_ready, tmux_on_compute, tmux_state,
+                       engineer_continuity, engineer_tmux, own, sha, ssh_ready, tmux_on_compute, tmux_state,
                        transport_host_key_mismatch, transport_local_port_conflict, transport_wrong_client_key,
                        user, wait_unit_journal, write)
 
@@ -494,23 +494,6 @@ def engineer(case, request_pty=False):
             "jump_machine_exec_exit": exec_denial(jump, "-W")}
 
 
-def engineer_continuity():
-    command, _ = engineer_command("nat03")
-    remote = r'''set -eu
-host=$(hostname)
-uid=$(id -u)
-while IFS= read -r request; do
-    test "$request" = probe
-    rc=0
-    result=$(~/dutkit --endpoint http://127.0.0.1:28765 --token-file ~/alice.token \
-        --timeout 2 --output json connect) || rc=$?
-    printf '%s\t%s\t%s\t%s\t%s\n' "$$" "$host" "$uid" "$rc" "$result"
-done
-'''
-    args = ["runuser", "-u", "dutkit", "--", *command, remote]
-    os.execvpe(args[0], args, ENV)
-
-
 def drop_bastion_connection(role):
     return drop_ssh_connection("dst", LINKS[role][2])
 
@@ -824,7 +807,8 @@ def main():
     assert Path("/proc/1/comm").read_text().strip() == "systemd"
     if case == "nat03":
         if phase == "engineer-continuity":
-            engineer_continuity()
+            command, _ = engineer_command(case)
+            engineer_continuity(command, "dutkit")
         if phase in ("tmux-new", "tmux-attach"):
             command, _ = engineer_command(case)
             engineer_tmux(command, "dutkit", "new-session" if phase == "tmux-new" else "attach-session")

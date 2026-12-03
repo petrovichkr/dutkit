@@ -723,6 +723,30 @@ python3 -B tests/vm/harness.py --lan-01 --lan-engineer-outage \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Обрыв и восстановление MCP-туннеля в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-k_93qp_b/report.json`, поле
+`three_guest_lan_01.compute.transport_outage`: `phase=complete`. Fixture
+остановил только compute→gateway unit, установленный `setup --apply`.
+Все три вызова `dutkit connect` прошли в одном инженерском SSH-соединении
+с неизменным PID удалённого shell на compute.
+
+| Состояние unit | Local forward `127.0.0.1:28765` | `dutkit connect` |
+|---|---|---|
+| До остановки | Доступен | Exit `0`, 11 MCP-инструментов |
+| После `systemctl stop` | Отсутствует | Exit `5`, пустой stdout |
+| После `systemctl start` | Восстановлен | Exit `0`, 11 MCP-инструментов |
+
+Mock gateway остался здоровым с прежним PID. Все три QEMU остановлены,
+контейнер удалён. Ранее проверенный повторный apply после ручной остановки
+в этом режиме не повторяется.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-transport-outage \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase

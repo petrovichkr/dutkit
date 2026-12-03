@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import re
 import shlex
 import subprocess
@@ -101,6 +102,59 @@ def wait_for_hub(process, ports):
             return
         time.sleep(0.05)
     raise RuntimeError("private QEMU Ethernet hub did not open its loopback sockets")
+
+
+def engineer_probe(session, expected, uid):
+    session.stdin.write(b"probe\n")
+    session.stdin.flush()
+    deadline = time.monotonic() + 20
+    response = bytearray()
+    while not response.endswith(b"\n"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([session.stdout], [], [], remaining)[0]:
+            raise RuntimeError("engineer probe timed out")
+        chunk = os.read(session.stdout.fileno(), 4096)
+        if not chunk or len(response) + len(chunk) > 16384:
+            raise RuntimeError("engineer probe ended without a bounded response")
+        response.extend(chunk)
+    pid, host, user_id, code, payload = response.rstrip(b"\n").split(b"\t", 4)
+    assert host == b"dutkit-compute" and int(user_id) == uid and int(pid) > 0
+    assert int(code) == expected
+    evidence = {"connect_exit": int(code)}
+    if expected == 0:
+        connected = json.loads(payload)
+        assert connected["ok"] and connected["data"]["mcp_compatible"]
+        evidence["mcp_tool_count"] = connected["data"]["tool_count"]
+        assert evidence["mcp_tool_count"] > 0
+    else:
+        assert not payload
+    return int(pid), evidence
+
+
+def engineer_session(workstation):
+    return subprocess.Popen(workstation.command("engineer-continuity"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+
+
+def verify_transport_outage(workstation, compute, report):
+    report["phase"] = "engineer-continuity-baseline"
+    with engineer_session(workstation) as session:
+        try:
+            pid, before = engineer_probe(session, 0, 10003)
+            stopped = compute.phase("compute-transport-stop", report)
+            report["phase"] = "engineer-continuity-outage"
+            outage_pid, during = engineer_probe(session, 5, 10003)
+            restarted = compute.phase("compute-transport-start", report)
+            report["phase"] = "engineer-continuity-recovery"
+            recovered_pid, after = engineer_probe(session, 0, 10003)
+            assert pid == outage_pid == recovered_pid and before["mcp_tool_count"] == after["mcp_tool_count"]
+            session.stdin.close()
+            assert session.wait(timeout=10) == 0
+        finally:
+            if session.poll() is None:
+                session.kill()
+    return {"verified": True, "same_engineer_session": True, "before": before,
+            "during": {**stopped, **during}, "after": {**restarted, **after}}
 
 
 def verify_engineer_tmux(workstation, compute, disconnect_host, disconnect_phase, report):
@@ -202,6 +256,8 @@ def inside_lan(check=None):
         if check == "engineer-outage":
             workstation_status["engineer_outage"] = verify_engineer_tmux(
                 workstation, compute, compute, "drop-lan-engineer-ssh", report)
+        elif check == "transport-outage":
+            compute_status["transport_outage"] = verify_transport_outage(workstation, compute, report)
         if check is None:
             stop_evidence["after_manual_stop"] = compute.phase("compute-stop-repeat", report)
             stop_evidence["workstation_after_stop"] = workstation.phase("workstation-after-stop", report)

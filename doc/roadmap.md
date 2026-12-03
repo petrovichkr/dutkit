@@ -112,6 +112,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 проверена через штатный local forward для отсутствующего, неверного и действительного токена.
 [Обрыв инженерского SSH в LAN-01](vm-acceptance.md#обрыв-инженерского-ssh-и-восстановление-tmux-в-lan-01-pass)
 проверен при работающем MCP на compute и переподключении к сохранённой tmux-сессии.
+[Остановка и запуск MCP-туннеля LAN-01](vm-acceptance.md#обрыв-и-восстановление-mcp-туннеля-в-lan-01-pass)
+проверены в одном инженерском SSH-соединении без перезапуска gateway.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным

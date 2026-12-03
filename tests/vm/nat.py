@@ -2,13 +2,12 @@
 import json
 import os
 from pathlib import Path
-import select
 import stat
 import subprocess
 import time
 
 import harness as h
-from lan import Guest, install_package_inputs, verify_engineer_tmux, wait_for_hub
+from lan import Guest, engineer_probe, engineer_session, install_package_inputs, verify_engineer_tmux, wait_for_hub
 from nat_guest import BASTION_IP, LINKS, PACKAGE_FILE, PACKAGES, WORKSTATION, accesses, private_links, roles, sha
 
 HOSTS = {"bastion": 2224, "gateway": 2222, "compute": 2223, "workstation": 2225}
@@ -82,57 +81,25 @@ def provision_network_inputs(guests, case):
         h.run(guest.ssh + ["install -m 0600 -o dutkit -g dutkit /root/nat-known-hosts /home/dutkit/.ssh/known_hosts"])
 
 
-def engineer_probe(session, expected):
-    session.stdin.write(b"probe\n")
-    session.stdin.flush()
-    deadline = time.monotonic() + 20
-    response = bytearray()
-    while not response.endswith(b"\n"):
-        remaining = deadline - time.monotonic()
-        if remaining <= 0 or not select.select([session.stdout], [], [], remaining)[0]:
-            raise RuntimeError("engineer probe timed out")
-        chunk = os.read(session.stdout.fileno(), 4096)
-        if not chunk or len(response) + len(chunk) > 16384:
-            raise RuntimeError("engineer probe ended without a bounded response")
-        response.extend(chunk)
-    pid, host, uid, code, payload = response.rstrip(b"\n").split(b"\t", 4)
-    assert host == b"dutkit-compute" and uid == b"10005" and int(pid) > 0
-    assert int(code) == expected
-    evidence = {"connect_exit": int(code)}
-    if expected == 0:
-        connected = json.loads(payload)
-        assert connected["ok"] and connected["data"]["mcp_compatible"]
-        evidence["mcp_tool_count"] = connected["data"]["tool_count"]
-        assert evidence["mcp_tool_count"] > 0
-    else:
-        assert not payload
-    return int(pid), evidence
-
-
-def engineer_session(workstation):
-    return subprocess.Popen(workstation.command("engineer-continuity"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL)
-
-
 def gateway_outage(guests, report, revoke_key=False):
     workstation, gateway, bastion = (guests[role] for role in ("workstation", "gateway", "bastion"))
     report["phase"] = "engineer-continuity-baseline"
     with engineer_session(workstation) as session:
         try:
-            pid, before = engineer_probe(session, 0)
+            pid, before = engineer_probe(session, 0, 10005)
             revocation = {}
             if revoke_key:
                 removed = bastion.phase("revoke-gateway-key", report)
                 try:
                     denied = gateway.phase("probe-revoked-gateway-key", report)
                     report["phase"] = "engineer-continuity-after-revocation"
-                    existing_pid, existing = engineer_probe(session, 0)
+                    existing_pid, existing = engineer_probe(session, 0, 10005)
                     assert existing_pid == pid and existing == before
                     dropped = bastion.phase("drop-gateway-ssh", report)
                     stopped = gateway.phase("check-revoked-gateway-reconnect", report)
                     off = bastion.phase("bastion-mcp-off", report)
                     report["phase"] = "engineer-continuity-outage"
-                    outage_pid, during = engineer_probe(session, 5)
+                    outage_pid, during = engineer_probe(session, 5, 10005)
                 finally:
                     previous_phase = report["phase"]
                     restored = bastion.phase("restore-gateway-key", report)
@@ -144,12 +111,12 @@ def gateway_outage(guests, report, revoke_key=False):
                 stopped = gateway.phase("gateway-tunnel-stop", report)
                 off = bastion.phase("bastion-mcp-off", report)
                 report["phase"] = "engineer-continuity-outage"
-                outage_pid, during = engineer_probe(session, 5)
+                outage_pid, during = engineer_probe(session, 5, 10005)
                 during["gateway_unit"] = stopped["unit_state"]
                 started = gateway.phase("gateway-tunnel-start", report)
             on = bastion.phase("bastion-mcp-on", report)
             report["phase"] = "engineer-continuity-recovery"
-            recovered_pid, after = engineer_probe(session, 0)
+            recovered_pid, after = engineer_probe(session, 0, 10005)
             assert pid == outage_pid == recovered_pid
             assert before["mcp_tool_count"] == after["mcp_tool_count"]
             assert stopped["mock_daemon_pid"] == started["mock_daemon_pid"]
@@ -204,12 +171,12 @@ def engineer_login_key_revocation(guests, report, key):
     report["phase"] = "engineer-continuity-baseline"
     with engineer_session(workstation) as session:
         try:
-            pid, before = engineer_probe(session, 0)
+            pid, before = engineer_probe(session, 0, 10005)
             removed = key_host.phase(f"revoke-{key}-key", report)
             try:
                 denied = workstation.phase(probe_phase, report)
                 report["phase"] = "engineer-continuity-after-key-revocation"
-                existing_pid, existing = engineer_probe(session, 0)
+                existing_pid, existing = engineer_probe(session, 0, 10005)
                 assert existing_pid == pid and existing == before
                 dropped = key_host.phase(disconnect_phase, report)
                 report["phase"] = "wait-for-revoked-engineer-disconnect"

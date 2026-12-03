@@ -413,6 +413,35 @@ def workstation_arguments():
     return args
 
 
+def engineer_continuity(command, user_name):
+    remote = r'''set -eu
+host=$(hostname)
+uid=$(id -u)
+while IFS= read -r request; do
+    test "$request" = probe
+    rc=0
+    result=$(~/dutkit --endpoint http://127.0.0.1:28765 --token-file ~/alice.token \
+        --timeout 2 --output json connect) || rc=$?
+    printf '%s\t%s\t%s\t%s\t%s\n' "$$" "$host" "$uid" "$rc" "$result"
+done
+'''
+    args = ["runuser", "-u", user_name, "--", *command, remote]
+    os.execvpe(args[0], args, ENV)
+
+
+def compute_transport(action):
+    call(["systemctl", action, TRANSPORT_UNIT])
+    active = action == "start"
+    state = "active" if active else "inactive"
+    status = call(["systemctl", "is-active", TRANSPORT_UNIT], expected=0 if active else 3)
+    assert status.stdout.decode().strip() == state
+    if active:
+        wait_forwarded({})
+    listeners = call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout.splitlines()
+    assert [row.split()[3] for row in listeners] == ([b"127.0.0.1:28765"] if active else [])
+    return {"transport_unit_state": state, "local_forward_listener": active}
+
+
 def workstation_connect(stopped=False):
     host_key = Path("/root/compute-known-hosts")
     known_hosts = Path("/home/fixture_engineer/.ssh/known_hosts")
@@ -510,6 +539,8 @@ def main():
     require_guest(nonce)
     assert Path("/etc/debian_version").read_text().split(".")[0] == "13"
     assert Path("/proc/1/comm").read_text().strip() == "systemd"
+    if phase == "engineer-continuity":
+        engineer_continuity(["ssh", *workstation_arguments()], "fixture_engineer")
     if phase in ("tmux-new", "tmux-attach"):
         engineer_tmux(["ssh", *workstation_arguments()], "fixture_engineer",
                       "new-session" if phase == "tmux-new" else "attach-session")
@@ -523,6 +554,8 @@ def main():
                   "wrong-client-key": compute_wrong_client_key,
                   "local-port-conflict": compute_local_port_conflict,
                   "tunnel-auth": tunnel_auth,
+                  "compute-transport-stop": lambda: compute_transport("stop"),
+                  "compute-transport-start": lambda: compute_transport("start"),
                   "drop-lan-engineer-ssh": drop_lan_engineer_ssh,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "compute-mcp-during-engineer-outage": compute_mcp_during_engineer_outage,

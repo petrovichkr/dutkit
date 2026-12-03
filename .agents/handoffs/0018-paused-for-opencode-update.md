@@ -7,6 +7,11 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 transport outage passed (`/tmp/opencode/dutkit-vm-k_93qp_b/report.json`).
+  The same engineer SSH shell got 11 MCP tools, then exit 5 with the
+  product-installed compute unit stopped, then 11 tools after starting it.
+  The loopback forward disappeared and returned; the mock gateway stayed
+  healthy with the same PID. Native Rust 506, Python 157; three-guest cleanup passed.
 - LAN-01 engineer outage passed (`/tmp/opencode/dutkit-vm-dggncv1s/report.json`).
   Closing the sole workstation-to-compute TCP connection left the
   product-installed transport PID unchanged and 11 MCP tools reachable on
