@@ -5,12 +5,15 @@ use dutkit_core::protected_file::read_private_file;
 use dutkit_protocol::{
     AcquireRequest, ApiResponse, DebugStatusOutput, DeviceKind, DeviceOutput, EmptyOutput,
     ErrorCode, ExchangeTimeout, HealthOutput, Id, JobOutput, LeaseOutput, ReadLimit,
-    ReadLogsOutput, TestExchangeRequest, TtlSeconds,
+    ReadLogsOutput, StandLeaseOutput, StandOutput, TestExchangeRequest, TtlSeconds,
 };
 use reqwest::{Method, StatusCode, Url};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{net::IpAddr, time::Duration};
+
+mod stand;
+pub use stand::{StandCommand, StandsCommand};
 
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
 
@@ -148,6 +151,9 @@ enum Shape {
     Devices,
     Device,
     Lease,
+    Stands,
+    StandLease,
+    CurrentStandLease,
     Job,
     Empty,
 }
@@ -256,6 +262,12 @@ impl Request {
                 format!("leases/{}", lease_id.as_str()),
                 Shape::Empty,
             ),
+            Command::Stands {
+                command: StandsCommand::List,
+            } => Self::new(Method::GET, "stands".into(), Shape::Stands),
+            Command::Stand {
+                command: StandCommand::Lease { command },
+            } => command.request(),
             Command::Jobs {
                 command: JobsCommand::Status { job_id },
             } => Self::new(Method::GET, format!("jobs/{}", job_id.as_str()), Shape::Job),
@@ -699,6 +711,11 @@ async fn exchange(
         Shape::Devices => parse::<Vec<DeviceOutput>>(&bytes, status),
         Shape::Device => parse::<DeviceOutput>(&bytes, status),
         Shape::Lease => parse::<LeaseOutput>(&bytes, status),
+        Shape::Stands => parse::<Vec<StandOutput>>(&bytes, status),
+        Shape::StandLease => parse::<StandLeaseOutput>(&bytes, status),
+        Shape::CurrentStandLease => {
+            parse::<dutkit_protocol::CurrentStandLeaseOutput>(&bytes, status)
+        }
         Shape::Job => parse::<JobOutput>(&bytes, status),
         Shape::Empty => parse::<EmptyOutput>(&bytes, status),
     }

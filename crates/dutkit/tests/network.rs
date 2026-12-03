@@ -332,6 +332,202 @@ fn routes_methods_query_body_and_authentication() {
 }
 
 #[test]
+fn stand_routes_use_bearer_auth_and_the_adr_0015_wire_contract() {
+    let interfaces = json!([
+        {"device_id":"board-uart","kind":"uart","capabilities":["read_logs","uart_stream"]}
+    ]);
+    let active = json!({
+        "lease_id":"stand-lease-7-42", "stand_id":"bench", "state":"active",
+        "expires_in_ms":59998, "interfaces":interfaces
+    });
+    let mut released = active.clone();
+    released["state"] = json!("released");
+    released["expires_in_ms"] = json!(0);
+    let mut minimal_ttl = active.clone();
+    minimal_ttl["expires_in_ms"] = json!(14998);
+    let mut renewed = active.clone();
+    renewed["expires_in_ms"] = json!(599998);
+    let cases = [
+        (
+            &["stands", "list"][..],
+            "GET /api/v1/stands",
+            None,
+            json!([{"stand_id":"bench","state":"available","interfaces":interfaces}]),
+        ),
+        (
+            &["stand", "lease", "acquire", "bench"],
+            "POST /api/v1/stand-leases",
+            Some(json!({"stand_id":"bench","ttl_seconds":60})),
+            active.clone(),
+        ),
+        (
+            &["stand", "lease", "acquire", "bench", "--ttl", "15"],
+            "POST /api/v1/stand-leases",
+            Some(json!({"stand_id":"bench","ttl_seconds":15})),
+            minimal_ttl,
+        ),
+        (
+            &[
+                "stand",
+                "lease",
+                "renew",
+                "stand-lease-7-42",
+                "--ttl",
+                "600",
+            ],
+            "POST /api/v1/stand-leases/stand-lease-7-42/renew",
+            Some(json!({"ttl_seconds":600})),
+            renewed,
+        ),
+        (
+            &["stand", "lease", "release", "stand-lease-7-42"],
+            "DELETE /api/v1/stand-leases/stand-lease-7-42",
+            None,
+            released.clone(),
+        ),
+        (
+            &["stand", "lease", "get", "stand-lease-7-42"],
+            "GET /api/v1/stand-leases/stand-lease-7-42",
+            None,
+            released,
+        ),
+        (
+            &["stand", "lease", "current", "bench"],
+            "GET /api/v1/stands/bench/lease",
+            None,
+            json!({"lease":active}),
+        ),
+        (
+            &["stand", "lease", "current", "bench"],
+            "GET /api/v1/stands/bench/lease",
+            None,
+            json!({"lease":null}),
+        ),
+    ];
+    for (args, route, expected_body, data) in cases {
+        let response = success(data);
+        let (output, request) = run(args, 200, response.clone(), "");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert!(output.stderr.is_empty());
+        let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+        assert_eq!(headers.lines().next().unwrap(), format!("{route} HTTP/1.1"));
+        assert!(
+            headers
+                .lines()
+                .any(|line| line.eq_ignore_ascii_case(&format!("authorization: bearer {TOKEN}")))
+        );
+        match expected_body {
+            Some(expected) => {
+                assert_eq!(serde_json::from_str::<Value>(body).unwrap(), expected);
+            }
+            None => assert!(body.is_empty(), "{args:?} unexpectedly sent a body"),
+        }
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+            serde_json::from_str::<Value>(&response).unwrap()
+        );
+    }
+}
+
+#[test]
+fn stand_cli_rejects_bad_ids_ttls_and_missing_token_locally() {
+    for args in [
+        vec!["stand", "lease", "acquire", "../private"],
+        vec!["stand", "lease", "acquire", "bench", "--ttl", "14"],
+        vec!["stand", "lease", "renew", "l-1"],
+        vec!["stand", "lease", "renew", "l-1", "--ttl", "601"],
+        vec!["stand", "lease", "release", "../private"],
+        vec!["stand", "lease", "get", "../private"],
+        vec!["stand", "lease", "current", "../private"],
+    ] {
+        let output = cli().args(&args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private"));
+    }
+    let output = cli().args(["stands", "list"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn stand_lease_errors_use_existing_exit_codes_without_replaying_mutations() {
+    for args in [
+        &["stand", "lease", "acquire", "bench"][..],
+        &["stand", "lease", "renew", "l-1", "--ttl", "60"],
+        &["stand", "lease", "release", "l-1"],
+    ] {
+        let (output, _) = run(args, 0, String::new(), "");
+        assert_eq!(output.status.code(), Some(8), "{args:?}");
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("OUTCOME_UNKNOWN"));
+    }
+    for (args, code, status, exit) in [
+        (&["stands", "list"][..], "UNAUTHORIZED", 401, 3),
+        (&["stand", "lease", "get", "l-1"][..], "FORBIDDEN", 403, 3),
+        (&["stand", "lease", "acquire", "bench"][..], "BUSY", 409, 4),
+        (&["stand", "lease", "get", "l-1"][..], "NOT_FOUND", 404, 6),
+        (
+            &["stand", "lease", "release", "l-1"][..],
+            "OUTCOME_UNKNOWN",
+            503,
+            8,
+        ),
+    ] {
+        let error = json!({"ok":false,"request_id":"r-1","error":{
+            "code":code,"message":"private message","retryable":false
+        }});
+        let (output, _) = run(args, status, error.to_string(), "");
+        assert_eq!(output.status.code(), Some(exit), "{args:?}");
+        let envelope = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+        assert_eq!(envelope["ok"], false);
+        assert_eq!(envelope["request_id"], "r-1");
+        assert_eq!(envelope["error"]["code"], code);
+        assert_eq!(envelope["error"]["retryable"], false);
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private message"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private message"));
+    }
+}
+
+#[test]
+fn stand_outputs_reject_unexpected_private_fields() {
+    let private_interface = json!({
+        "device_id":"board-uart","kind":"uart","capabilities":[],
+        "selector":"/dev/private-device"
+    });
+    let (output, _) = run(
+        &["stands", "list"],
+        200,
+        success(json!([{"stand_id":"bench","state":"available","interfaces":[private_interface]}])),
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("/dev/private-device"));
+
+    let (output, _) = run(
+        &["stand", "lease", "release", "l-1"],
+        200,
+        success(json!({})),
+        "",
+    );
+    assert_eq!(output.status.code(), Some(8));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn stand_current_requires_explicit_null_when_there_is_no_lease() {
+    let (output, _) = run(
+        &["stand", "lease", "current", "bench"],
+        200,
+        success(json!({})),
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
 fn exchange_lost_response_never_replays_and_missing_key_or_bad_timeout_is_local_error() {
     let args = [
         "uart",

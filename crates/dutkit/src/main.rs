@@ -78,6 +78,16 @@ enum Command {
         #[command(subcommand)]
         command: network::LeaseCommand,
     },
+    /// Inspect the stand catalog.
+    Stands {
+        #[command(subcommand)]
+        command: network::StandsCommand,
+    },
+    /// Manage a lease on a whole stand.
+    Stand {
+        #[command(subcommand)]
+        command: network::StandCommand,
+    },
     Jobs {
         #[command(subcommand)]
         command: network::JobsCommand,

@@ -30,6 +30,88 @@ use tokio::sync::oneshot;
 type Sdk = RunningService<RoleClient, ClientConfig>;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_manages_stand_lease_through_the_product_gateway() {
+    let fixture = Fixture::new();
+    let mut config = fs::read_to_string(&fixture.paths.config)
+        .unwrap()
+        .replace("schema_version = 1", "schema_version = 2");
+    config.push_str(
+        r#"
+[[stands]]
+id = "bench"
+physical_resource_groups = ["bench-board-01", "bench-usb-01"]
+"#,
+    );
+    private_file(&fixture.paths.config, config.as_bytes());
+    let mut gateway = Gateway::start(&fixture).await;
+
+    let listed = gateway.cli(&fixture, 0, &["stands", "list"]).await;
+    let stand = &listed.success()["data"][0];
+    assert_eq!(stand["stand_id"], "bench");
+    assert_eq!(stand["state"], "available");
+    assert_eq!(stand["interfaces"].as_array().unwrap().len(), 3);
+
+    let acquired = gateway
+        .cli(
+            &fixture,
+            0,
+            &["stand", "lease", "acquire", "bench", "--ttl", "15"],
+        )
+        .await;
+    let lease = &acquired.success()["data"];
+    let lease_id = lease["lease_id"].as_str().unwrap();
+    assert_eq!(lease["state"], "active");
+    assert_eq!(lease["interfaces"], stand["interfaces"]);
+    gateway
+        .cli(&fixture, 1, &["stand", "lease", "acquire", "bench"])
+        .await
+        .error(4, "BUSY");
+    gateway
+        .cli(&fixture, 1, &["stand", "lease", "get", lease_id])
+        .await
+        .error(3, "FORBIDDEN");
+    let other = gateway
+        .cli(&fixture, 1, &["stand", "lease", "current", "bench"])
+        .await;
+    assert_eq!(other.success()["data"], json!({"lease":null}));
+
+    let renewed = gateway
+        .cli(
+            &fixture,
+            0,
+            &["stand", "lease", "renew", lease_id, "--ttl", "60"],
+        )
+        .await;
+    let remaining = renewed.success()["data"]["expires_in_ms"].as_u64().unwrap();
+    assert!((15_001..=60_000).contains(&remaining));
+    let current = gateway
+        .cli(&fixture, 0, &["stand", "lease", "current", "bench"])
+        .await;
+    assert_eq!(current.success()["data"]["lease"]["lease_id"], lease_id);
+
+    let released = gateway
+        .cli(&fixture, 0, &["stand", "lease", "release", lease_id])
+        .await;
+    let released = &released.success()["data"];
+    assert_eq!(released["state"], "released");
+    assert_eq!(released["expires_in_ms"], 0);
+    let looked_up = gateway
+        .cli(&fixture, 0, &["stand", "lease", "get", lease_id])
+        .await;
+    assert_eq!(&looked_up.success()["data"], released);
+    let current = gateway
+        .cli(&fixture, 0, &["stand", "lease", "current", "bench"])
+        .await;
+    assert_eq!(current.success()["data"], json!({"lease":null}));
+    gateway
+        .cli(&fixture, 1, &["stand", "lease", "acquire", "bench"])
+        .await
+        .success();
+
+    gateway.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_connect_and_status_check_actual_gateway_without_leases_io_or_profile_writes() {
     let fixture = Fixture::new();
     let mut gateway = Gateway::start(&fixture).await;
