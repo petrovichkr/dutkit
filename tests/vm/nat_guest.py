@@ -7,8 +7,9 @@ import shlex
 import socket
 import stat
 import sys
+import time
 
-from guest import (FIXTURE, UNIT, call, cli, forwarded_cli, generated_file, manual_gateway_unit, mcp_auth_status,
+from guest import (ENV, FIXTURE, UNIT, call, cli, forwarded_cli, generated_file, manual_gateway_unit, mcp_auth_status,
                    provision_mock_gateway, ready, require_guest, validate_machine_exec_denial, wait_forwarded)
 from lan_guest import allow_user, own, sha, ssh_ready, user, write
 
@@ -345,6 +346,30 @@ def verify_bastion_stopped():
     return {"reverse_listeners_after_stop": []}
 
 
+def gateway_tunnel(action):
+    unit = "dutkit-nat03-gateway-bastion.service"
+    pid = call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout.strip()
+    assert int(pid) > 0
+    call(["systemctl", action, unit])
+    state = "inactive" if action == "stop" else "active"
+    status = call(["systemctl", "is-active", unit], expected=3 if action == "stop" else 0)
+    assert status.stdout.decode().strip() == state
+    assert cli("health")["data"]["backend"] == "mock"
+    assert call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout.strip() == pid
+    return {"unit_state": state, "mock_daemon_pid": int(pid)}
+
+
+def verify_gateway_listener(present):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        rows = call(["ss", "-H", "-ltn", "sport", "=", f":{REVERSE_MCP}"]).stdout.decode().splitlines()
+        if [row.split()[3] for row in rows] == ([f"127.0.0.1:{REVERSE_MCP}"] if present else []):
+            listener(REVERSE_SSH)
+            return {"mcp_reverse_listener": present, "ssh_reverse_listener": True}
+        time.sleep(0.1)
+    raise RuntimeError("bastion MCP reverse listener did not reach expected state")
+
+
 def counters(role):
     ruleset = json.loads(namespace(role, "nft", "-j", "list", "ruleset").stdout)
     return {rule["comment"]: next(expression["counter"]["packets"] for expression in rule["expr"]
@@ -402,7 +427,7 @@ def exec_denial(arguments, machine_option):
     return result.returncode
 
 
-def engineer(case):
+def engineer_command(case):
     workstation = WORKSTATION[case]
     reviewed = plan(workstation)
     steps = [s for s in reviewed["steps"] if s["kind"] == "ssh"]
@@ -419,10 +444,16 @@ def engineer(case):
     assert f"HostKeyAlias={LINKS['compute'][0]}" in args
     assert all("%" not in arg for arg in jump)
     proxy = "ProxyCommand=" + shlex.join(["/usr/bin/ssh", *jump])
+    return ["ssh", "-o", proxy, *args], jump
+
+
+def engineer(case):
+    command, jump = engineer_command(case)
+    workstation = WORKSTATION[case]
     port = 18765 if case == "coloc01" else 28765
     client = f"~/dutkit --endpoint http://127.0.0.1:{port} --token-file ~/alice.token --output json"
     remote = f"set -e; hostname; id -u; {client} connect; {client} devices list"
-    host, uid, connected, inventory = call(["ssh", "-o", proxy, *args, remote], user=True).stdout.decode().splitlines()
+    host, uid, connected, inventory = call([*command, remote], user=True).stdout.decode().splitlines()
     assert host == "dutkit-compute" and uid == ("10004" if case in GATEWAY else "10005")
     mcp, devices = json.loads(connected), json.loads(inventory)
     assert mcp["ok"] and mcp["data"]["mcp_compatible"] and mcp["data"]["tool_count"] > 0
@@ -430,6 +461,23 @@ def engineer(case):
     return {"generated_jump": True, "compute_engineer_uid": int(uid), "source_host": workstation,
             "mcp_tool_count": mcp["data"]["tool_count"], "inventory_count": len(devices["data"]),
             "jump_machine_exec_exit": exec_denial(jump, "-W")}
+
+
+def engineer_continuity():
+    command, _ = engineer_command("nat03")
+    remote = r'''set -eu
+host=$(hostname)
+uid=$(id -u)
+while IFS= read -r request; do
+    test "$request" = probe
+    rc=0
+    result=$(~/dutkit --endpoint http://127.0.0.1:28765 --token-file ~/alice.token \
+        --timeout 2 --output json connect) || rc=$?
+    printf '%s\t%s\t%s\t%s\t%s\n' "$$" "$host" "$uid" "$rc" "$result"
+done
+'''
+    args = ["runuser", "-u", "dutkit", "--", *command, remote]
+    os.execvpe(args[0], args, ENV)
 
 
 def machine_denial(role):
@@ -465,6 +513,16 @@ def main():
     assert case in WORKSTATION
     assert Path("/etc/debian_version").read_text().split(".")[0] == "13"
     assert Path("/proc/1/comm").read_text().strip() == "systemd"
+    if case == "nat03":
+        if phase == "engineer-continuity":
+            engineer_continuity()
+        phases = {"gateway-tunnel-stop": lambda: gateway_tunnel("stop"),
+                  "gateway-tunnel-start": lambda: gateway_tunnel("start"),
+                  "bastion-mcp-off": lambda: verify_gateway_listener(False),
+                  "bastion-mcp-on": lambda: verify_gateway_listener(True)}
+        if phase in phases:
+            print(json.dumps(phases[phase]()))
+            return
     if phase == "bastion" or phase in private_links(case):
         result = prepare(case, phase)
     else:

@@ -106,6 +106,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 workstation+compute и без reverse SSH.
 [NAT-03](vm-acceptance.md#generated-nat-03-pass) проверен на четырёх VM:
 CLI обратился к gateway в живой инженерской SSH-сессии с workstation.
+Для NAT-03 также проверены [обрыв и восстановление gateway-туннеля](vm-acceptance.md#обрыв-и-восстановление-gateway-туннеля-pass)
+без разрыва инженерской сессии.
 [COLOC-01](vm-acceptance.md#generated-coloc-01-pass) проверен на трёх VM:
 локальный MCP на compute+gateway работал до и после остановки reverse SSH.
 [COLOC-02](vm-acceptance.md#generated-coloc-02-pass) проверен в одной VM:

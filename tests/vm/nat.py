@@ -2,6 +2,8 @@
 import json
 import os
 from pathlib import Path
+import select
+import shlex
 import stat
 import subprocess
 import time
@@ -81,6 +83,63 @@ def provision_network_inputs(guests, case):
         h.run(guest.ssh + ["install -m 0600 -o dutkit -g dutkit /root/nat-known-hosts /home/dutkit/.ssh/known_hosts"])
 
 
+def engineer_probe(session, expected):
+    session.stdin.write(b"probe\n")
+    session.stdin.flush()
+    deadline = time.monotonic() + 20
+    response = bytearray()
+    while not response.endswith(b"\n"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([session.stdout], [], [], remaining)[0]:
+            raise RuntimeError("engineer probe timed out")
+        chunk = os.read(session.stdout.fileno(), 4096)
+        if not chunk or len(response) + len(chunk) > 16384:
+            raise RuntimeError("engineer probe ended without a bounded response")
+        response.extend(chunk)
+    pid, host, uid, code, payload = response.rstrip(b"\n").split(b"\t", 4)
+    assert host == b"dutkit-compute" and uid == b"10005" and int(pid) > 0
+    assert int(code) == expected
+    evidence = {"connect_exit": int(code)}
+    if expected == 0:
+        connected = json.loads(payload)
+        assert connected["ok"] and connected["data"]["mcp_compatible"]
+        evidence["mcp_tool_count"] = connected["data"]["tool_count"]
+        assert evidence["mcp_tool_count"] > 0
+    else:
+        assert not payload
+    return int(pid), evidence
+
+
+def gateway_outage(guests, report):
+    workstation, gateway, bastion = (guests[role] for role in ("workstation", "gateway", "bastion"))
+    command = shlex.join(["python3", "-B", f"/fixture/{workstation.script}", workstation.nonce,
+                          "engineer-continuity", workstation.case])
+    report["phase"] = "engineer-continuity-baseline"
+    with subprocess.Popen(workstation.ssh + [command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as session:
+        try:
+            pid, before = engineer_probe(session, 0)
+            stopped = gateway.phase("gateway-tunnel-stop", report)
+            off = bastion.phase("bastion-mcp-off", report)
+            report["phase"] = "engineer-continuity-outage"
+            outage_pid, during = engineer_probe(session, 5)
+            started = gateway.phase("gateway-tunnel-start", report)
+            on = bastion.phase("bastion-mcp-on", report)
+            report["phase"] = "engineer-continuity-recovery"
+            recovered_pid, after = engineer_probe(session, 0)
+            assert pid == outage_pid == recovered_pid
+            assert before["mcp_tool_count"] == after["mcp_tool_count"]
+            assert stopped["mock_daemon_pid"] == started["mock_daemon_pid"]
+            session.stdin.close()
+            assert session.wait(timeout=10) == 0
+        finally:
+            if session.poll() is None:
+                session.kill()
+    return {"verified": True, "same_engineer_session": True, "mock_daemon_pid_unchanged": True,
+            "before": before, "during": {**during, **off, "gateway_unit": stopped["unit_state"]},
+            "after": {**after, **on, "gateway_unit": started["unit_state"]}}
+
+
 def inside_nat(case):
     h.require_container()
     os.umask(0o077)
@@ -145,6 +204,8 @@ def inside_nat(case):
         if case == "coloc01":
             compute_status["after_reverse_ssh_stop"] = compute.phase("stop-engineer-tunnel", report)
             routes.update(bastion.phase("bastion-stopped", report))
+        if case == "nat03":
+            gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {
             "verified": True, "distinct_boots": True, "roles": {role: roles(case, role) for role in hosts},
             "generated_units_installed_by_fixture": True, "product_nat_apply": False,
