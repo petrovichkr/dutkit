@@ -37,6 +37,8 @@ gateway-туннеля.
 заблокировал новые входы; после отдельного разрыва MCP на compute остался доступен.
 [Отзыв инженерского ключа на compute](vm-acceptance.md#отзыв-инженерского-ключа-на-compute-в-nat-03-pass)
 отклонил новые входы на конечном узле при работающем bastion и MCP.
+[Политика PTY в NAT-03](vm-acceptance.md#политика-pty-в-nat-03-pass)
+отклонила запросы всех трёх forwarding-аккаунтов и позволила PTY инженеру на compute.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил

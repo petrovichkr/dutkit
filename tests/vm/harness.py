@@ -65,7 +65,7 @@ def memory_limit_gib(nat):
 
 NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
                 "wrong-client-key", "forwarding-policy", "compute-key-revocation", "gateway-key-revocation",
-                "workstation-key-revocation", "engineer-key-revocation")
+                "workstation-key-revocation", "engineer-key-revocation", "pty-policy")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -446,6 +446,8 @@ def main():
                        help="with --nat-03, verify jump key revocation and separate session termination")
     fault.add_argument("--engineer-key-revocation", dest="nat_fault", action="store_const", const="engineer-key-revocation",
                        help="with --nat-03, verify engineer key revocation on compute")
+    fault.add_argument("--pty-policy", dest="nat_fault", action="store_const", const="pty-policy",
+                       help="with --nat-03, verify bastion rejects machine PTYs and compute allows the engineer PTY")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
@@ -573,6 +575,8 @@ def main():
                 raise RuntimeError("required NAT-03 workstation jump key revocation was not exercised")
             if args.nat_fault == "engineer-key-revocation" and not nat03["engineer"]["compute_key_revocation"]["verified"]:
                 raise RuntimeError("required NAT-03 engineer key revocation was not exercised")
+            if args.nat_fault == "pty-policy" and not nat03["bastion"]["pty_policy"]["verified"]:
+                raise RuntimeError("required NAT-03 PTY policy was not exercised")
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("product-nat-apply")
             report["not_verified"].extend(

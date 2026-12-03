@@ -606,18 +606,27 @@ def engineer_command(case):
     return ["ssh", "-o", proxy, *args], jump
 
 
-def engineer(case):
+def engineer(case, request_pty=False):
     command, jump = engineer_command(case)
     workstation = WORKSTATION[case]
     port = 18765 if case == "coloc01" else 28765
     client = f"~/dutkit --endpoint http://127.0.0.1:{port} --token-file ~/alice.token --output json"
     remote = f"set -e; hostname; id -u; {client} connect; {client} devices list"
-    host, uid, connected, inventory = call([*command, remote], user=True).stdout.decode().splitlines()
+    pty_evidence = {}
+    if request_pty:
+        command.insert(1, "-tt")
+        remote = "set -e; test -t 0; test -t 1; test -t 2; tty; " + remote
+    output = call([*command, remote], user=True).stdout.decode().splitlines()
+    if request_pty:
+        terminal = output.pop(0)
+        assert re.fullmatch(r"/dev/pts/\d+", terminal)
+        pty_evidence = {"engineer_pty_allocated": True, "engineer_pty_device_class": "devpts"}
+    host, uid, connected, inventory = output
     assert host == "dutkit-compute" and uid == ("10004" if case in GATEWAY else "10005")
     mcp, devices = json.loads(connected), json.loads(inventory)
     assert mcp["ok"] and mcp["data"]["mcp_compatible"] and mcp["data"]["tool_count"] > 0
     assert devices["ok"] and len(devices["data"]) == 1
-    return {"generated_jump": True, "compute_engineer_uid": int(uid), "source_host": workstation,
+    return {"generated_jump": True, "compute_engineer_uid": int(uid), "source_host": workstation, **pty_evidence,
             "mcp_tool_count": mcp["data"]["tool_count"], "inventory_count": len(devices["data"]),
             "jump_machine_exec_exit": exec_denial(jump, "-W")}
 
@@ -705,7 +714,7 @@ def machine_denial(role):
     return {f"{role}_machine_exec_exit": exec_denial(step["arguments"], "-N")}
 
 
-def forwarding_policy_denial(role):
+def forwarding_account(role):
     if role == "workstation":
         _, arguments = engineer_command("nat03")
         prefix = arguments[:arguments.index("-W")]
@@ -713,7 +722,11 @@ def forwarding_policy_denial(role):
         step, = [s for s in plan(role)["steps"] if s["kind"] == "ssh" and not s["interactive"]]
         arguments = step["arguments"]
         prefix = arguments[:arguments.index("-N")]
-    target = arguments[-1]
+    return prefix, arguments[-1]
+
+
+def forwarding_policy_denial(role):
+    prefix, target = forwarding_account(role)
     sftp = call(["ssh", *prefix, "-s", target, "sftp"], expected=255, user=True)
     validate_machine_exec_denial(sftp)
     direct = call(["ssh", *prefix, "-W", "127.0.0.1:22", target], expected=255, user=True)
@@ -723,6 +736,27 @@ def forwarding_policy_denial(role):
     assert reverse.stdout == b"" and b"remote port forwarding failed" in reverse.stderr
     return {"sftp_exit": sftp.returncode, "unapproved_direct_exit": direct.returncode,
             "unapproved_reverse_exit": reverse.returncode}
+
+
+def forwarding_pty_denial(role):
+    prefix, target = forwarding_account(role)
+    result = call(["ssh", *prefix, "-tt", target, "tty"], expected=255, user=True)
+    validate_machine_exec_denial(result)
+    return {"forced_pty_exit": result.returncode, "session_channel_rejected": True}
+
+
+def bastion_pty_policy():
+    settings = {}
+    for _, source, target, login in accesses("nat03"):
+        if target != "bastion":
+            continue
+        public = LINKS[source][2]
+        context = f"user={login},addr={public},host={public},laddr={BASTION_IP},lport=22"
+        output = call(["/usr/sbin/sshd", "-T", "-C", context]).stdout.splitlines()
+        assert b"permittty no" in output and b"maxsessions 0" in output
+        settings[source] = {"permit_tty": False, "max_sessions": 0}
+    assert set(settings) == {"gateway", "compute", "workstation"}
+    return settings
 
 
 def verify_policy_listeners():
@@ -855,6 +889,11 @@ def main():
                   "forwarding-policy-gateway": lambda: forwarding_policy_denial("gateway"),
                   "forwarding-policy-compute": lambda: forwarding_policy_denial("compute"),
                   "forwarding-policy-workstation": lambda: forwarding_policy_denial("workstation"),
+                  "bastion-pty-policy": bastion_pty_policy,
+                  "pty-gateway": lambda: forwarding_pty_denial("gateway"),
+                  "pty-compute": lambda: forwarding_pty_denial("compute"),
+                  "pty-workstation": lambda: forwarding_pty_denial("workstation"),
+                  "engineer-pty": lambda: engineer(case, request_pty=True),
                   "revoke-compute-key": lambda: set_ssh_key_authorized("compute", False),
                   "probe-revoked-compute-key": probe_revoked_compute_key,
                   "drop-compute-ssh": lambda: drop_bastion_connection("compute"),

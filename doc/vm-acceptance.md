@@ -335,6 +335,26 @@ python3 -B tests/vm/harness.py --nat-03 --engineer-key-revocation \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Политика PTY в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-im669iq0/report.json`, поле
+`generated_nat_03.bastion.pty_policy`: `phase=complete`. Эффективная
+конфигурация `sshd -T -C` показала `PermitTTY no` и `MaxSessions 0`
+для gateway, compute и workstation jump. Для каждого аккаунта реальный
+`ssh -tt … tty` вернул `255`: bastion отказал в открытии session-канала
+ещё до выделения PTY.
+
+Инженер через сгенерированный jump получил на compute терминал
+`/dev/pts/…`; stdin, stdout и stderr были подключены к PTY. В той же
+сессии CLI получил **11 MCP-инструментов и 1 объект inventory**.
+Все четыре QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --pty-policy \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

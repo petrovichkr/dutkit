@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 PTY policy passed (`/tmp/opencode/dutkit-vm-im669iq0/report.json`).
+  All three bastion forwarding accounts had effective `PermitTTY no` and
+  `MaxSessions 0`; forced PTY attempts exited 255 at session channel open.
+  The engineer obtained a real devpts terminal on compute and got 11 MCP
+  tools and one inventory item in that session. Native Rust 506, Python
+  157; four-guest cleanup passed.
 - NAT-03 engineer key revocation on compute passed
   (`/tmp/opencode/dutkit-vm-1paax2sn/report.json`). Fresh logins reached compute
   via bastion and failed public-key authentication; the existing shell still

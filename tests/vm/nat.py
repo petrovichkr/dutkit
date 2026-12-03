@@ -333,7 +333,14 @@ def inside_nat(case, nat_fault=None):
             bastion_status["forwarding_policy"] = {
                 "verified": True, "accounts": denied, **bastion.phase("forwarding-policy-listeners", report),
             }
-        if WORKSTATION[case] == "compute":
+        if nat_fault == "pty-policy":
+            settings = bastion.phase("bastion-pty-policy", report)
+            denied = {role: {**policy, **guests[role].phase(f"pty-{role}", report)}
+                      for role, policy in settings.items()}
+            engineer = guests["workstation"].phase("engineer-pty", report)
+            assert engineer["engineer_pty_allocated"]
+            bastion_status["pty_policy"] = {"verified": True, "accounts": denied}
+        elif WORKSTATION[case] == "compute":
             engineer = compute.phase("local-workstation", report)
         else:
             engineer = guests[WORKSTATION[case]].phase("engineer", report)
