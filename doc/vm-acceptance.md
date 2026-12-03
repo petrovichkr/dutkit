@@ -130,11 +130,32 @@ PID инженерского shell на compute:
 
 Reverse SSH listener оставался на `127.0.0.1:28222`; mock daemon сохранил
 тот же PID и отвечал на локальный `health`. Все четыре QEMU остановлены,
-контейнер удалён. Проверен отказ gateway-туннеля; обратный сценарий с
-отказом инженерского канала и остальные случаи §2.4 остаются отдельными.
+контейнер удалён.
 
 ```sh
 python3 -B tests/vm/harness.py --nat-03 \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
+### Обрыв SSH workstation и восстановление tmux: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-uc15nckt/report.json`: `phase=complete`,
+`generated_nat_03.engineer.engineer_jump_outage`. На bastion закрыто ровно
+одно установленное TCP-соединение: от NAT-адреса workstation к SSH `22`.
+Оба loopback reverse listeners остались, первый инженерский SSH завершился
+с кодом `255`.
+
+Пока клиент tmux был отсоединён, `dutkit connect` на compute по-прежнему
+получал **11 MCP-инструментов**. Workstation подключилась через тот же
+сгенерированный jump; новый клиент tmux присоединился к прежней сессии.
+PID панели и метка, установленная до обрыва, сохранились. `tmux 3.5a`
+установлен тестовым fixture из проверенного офлайн-набора. Все QEMU
+остановлены, контейнер удалён. Этот режим проверяет отказ инженерского
+канала отдельно от отказа gateway-туннеля.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --engineer-outage \
   --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```

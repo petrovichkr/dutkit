@@ -64,11 +64,13 @@ def memory_limit_gib(nat):
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
-                      coloc02=False):
+                      coloc02=False, engineer_outage=False):
     if not valid_name(name):
         raise ValueError("invalid task container name")
     if nat not in (None, "nat01", "nat02", "nat03", "coloc01", "coloc03"):
         raise ValueError("unsupported routed topology fixture")
+    if engineer_outage and nat != "nat03":
+        raise ValueError("engineer outage requires NAT-03")
     memory = memory_limit_gib(nat)
     return ["docker", "create", "--pull=never", "--name", name,
             "--label", "org.dutkit.test=vm", "--label", "org.dutkit.test.uuid=" + name[10:],
@@ -81,7 +83,8 @@ def container_command(name, image, require_os_setup=False, require_os_uninstall=
              *(["--env=DUTKIT_VM_REQUIRE_OS_UNINSTALL=1"] if require_os_uninstall else []), image,
              "python3", "-B", "/opt/vm/harness.py",
              *(["--inside-nat", nat] if nat else
-               ["--inside-lan" if lan else "--inside-coloc-02" if coloc02 else "--inside"])]
+               ["--inside-lan" if lan else "--inside-coloc-02" if coloc02 else "--inside"]),
+             *(["--engineer-outage"] if engineer_outage else [])]
 
 
 def owned_container(record, name):
@@ -418,6 +421,8 @@ def main():
                           help="run generated NAT transport with workstation and compute co-located")
     topology.add_argument("--nat-03", action="store_true",
                           help="run generated NAT transport with all four roles on separate guests")
+    parser.add_argument("--engineer-outage", action="store_true",
+                        help="with --nat-03, test loss and recovery of the engineer jump instead of the gateway tunnel")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
@@ -425,6 +430,8 @@ def main():
     topology.add_argument("--coloc-03", action="store_true",
                           help="verify generated transport with bastion and gateway co-located")
     args = parser.parse_args()
+    if args.engineer_outage and not args.nat_03:
+        parser.error("--engineer-outage requires --nat-03")
     nat_case = next((case for case, enabled in (("nat01", args.nat_01), ("nat02", args.nat_02),
                                                 ("nat03", args.nat_03), ("coloc01", args.coloc_01),
                                                 ("coloc03", args.coloc_03)) if enabled), None)
@@ -484,7 +491,7 @@ def main():
         report["tools_image"] = json.loads(run(["docker", "image", "inspect", image]).stdout)[0]["Id"]
         command = container_command(name, report["tools_image"], require_os_setup=args.require_os_setup,
                                     require_os_uninstall=args.require_os_uninstall, lan=args.lan_01, nat=nat_case,
-                                    coloc02=args.coloc_02)
+                                    coloc02=args.coloc_02, engineer_outage=args.engineer_outage)
         report["create_command"] = command
         run(command)
         created = True
@@ -524,6 +531,10 @@ def main():
             family, number = nat_case[:-2], nat_case[-2:]
             if report["vm"]["guest"].get(f"generated_{family}_{number}", {}).get("verified") is not True:
                 raise RuntimeError("required generated topology acceptance was not exercised")
+            if args.engineer_outage and not report["vm"]["guest"]["generated_nat_03"]["engineer"].get(
+                "engineer_jump_outage", {}
+            ).get("verified"):
+                raise RuntimeError("required NAT-03 engineer outage was not exercised")
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("product-nat-apply")
             report["not_verified"].extend(
@@ -567,9 +578,9 @@ if __name__ == "__main__":
         from lan import inside_lan
         raise SystemExit(inside_lan())
     elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (
-        ["nat01"], ["nat02"], ["nat03"], ["coloc01"], ["coloc03"]
+        ["nat01"], ["nat02"], ["nat03"], ["coloc01"], ["coloc03"], ["nat03", "--engineer-outage"]
     ):
         from nat import inside_nat
-        raise SystemExit(inside_nat(os.sys.argv[2]))
+        raise SystemExit(inside_nat(os.sys.argv[2], engineer_outage=len(os.sys.argv) == 4))
     else:
         raise SystemExit(main())

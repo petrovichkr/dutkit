@@ -9,7 +9,7 @@ import subprocess
 import time
 
 import harness as h
-from lan import Guest, wait_for_hub
+from lan import Guest, install_package_inputs, wait_for_hub
 from nat_guest import BASTION_IP, LINKS, PACKAGE_FILE, PACKAGES, WORKSTATION, accesses, private_links, roles, sha
 
 HOSTS = {"bastion": 2224, "gateway": 2222, "compute": 2223, "workstation": 2225}
@@ -140,7 +140,48 @@ def gateway_outage(guests, report):
             "after": {**after, **on, "gateway_unit": started["unit_state"]}}
 
 
-def inside_nat(case):
+def tmux_jump(workstation, phase):
+    command = shlex.join(["python3", "-B", f"/fixture/{workstation.script}", workstation.nonce,
+                          phase, workstation.case])
+    return subprocess.Popen(workstation.ssh + [command], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+
+
+def engineer_jump_outage(guests, report):
+    workstation, compute, bastion = (guests[role] for role in ("workstation", "compute", "bastion"))
+    report["phase"] = "tmux-fixture-inputs"
+    hashes = install_package_inputs(compute)
+    packages = compute.phase("tmux-install", report)
+    assert packages["sha256"] == hashes
+    with tmux_jump(workstation, "tmux-new") as session:
+        try:
+            before = compute.phase("tmux-initial", report)
+            dropped = bastion.phase("drop-workstation-jump", report)
+            report["phase"] = "wait-for-jump-disconnect"
+            disconnected_exit = session.wait(timeout=15)
+            assert disconnected_exit == 255
+            during = compute.phase("compute-mcp-during-jump-outage", report)
+            assert during["pane_pid"] == before["pane_pid"]
+        finally:
+            if session.poll() is None:
+                session.kill()
+    with tmux_jump(workstation, "tmux-attach") as session:
+        try:
+            after = compute.phase("tmux-reattached", report)
+            assert after["pane_pid"] == before["pane_pid"] and after["client_pid"] != before["client_pid"]
+            compute.phase("tmux-detach", report)
+            report["phase"] = "wait-for-reattached-jump"
+            assert session.wait(timeout=15) == 0
+        finally:
+            if session.poll() is None:
+                session.kill()
+    return {"verified": True, **dropped, "disconnected_ssh_exit": disconnected_exit,
+            "mcp_tool_count_during_outage": during["mcp_tool_count"], "tmux_pane_pid_unchanged": True,
+            "tmux_marker_preserved": after["marker_preserved"], "tmux_new_client": True,
+            "tmux_version": packages["version"], "offline_package_sha256": hashes}
+
+
+def inside_nat(case, engineer_outage=False):
     h.require_container()
     os.umask(0o077)
     family, number = case[:-2], case[-2:]
@@ -204,7 +245,9 @@ def inside_nat(case):
         if case == "coloc01":
             compute_status["after_reverse_ssh_stop"] = compute.phase("stop-engineer-tunnel", report)
             routes.update(bastion.phase("bastion-stopped", report))
-        if case == "nat03":
+        if engineer_outage:
+            engineer["engineer_jump_outage"] = engineer_jump_outage(guests, report)
+        elif case == "nat03":
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {
             "verified": True, "distinct_boots": True, "roles": {role: roles(case, role) for role in hosts},

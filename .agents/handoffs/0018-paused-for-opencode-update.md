@@ -7,12 +7,19 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 engineer jump outage passed (`/tmp/opencode/dutkit-vm-uc15nckt/report.json`).
+  Exactly one workstation-to-bastion TCP connection was closed; both reverse
+  listeners stayed up, and compute got 11 MCP tools while tmux was detached.
+  A new SSH/tmux client attached to the original pane with the same PID and
+  saved marker. tmux 3.5a was installed offline by the fixture. The separate
+  `--engineer-outage` mode did not repeat the gateway failure. Native Rust
+  506, Python 157; four-guest cleanup passed.
 - NAT-03 gateway tunnel outage and recovery passed
   (`/tmp/opencode/dutkit-vm-frb2vw03/report.json`). The same engineer SSH
   connection and remote shell got 11 MCP tools, then exit 5 with the
   generated gateway unit stopped, then 11 tools after restart. Bastion
   reverse SSH and the mock daemon PID stayed unchanged. Native Rust 506,
-  Python 157; four-guest cleanup passed. The reverse fault direction remains.
+  Python 157; four-guest cleanup passed.
 - Generated COLOC-03 passed in three Debian 13 guests
   (`/tmp/opencode/dutkit-vm-pjnm873n/report.json`). One exact compute unit,
   two bastion policies, one gateway process on bastion+gateway, and public

@@ -17,6 +17,8 @@ workstation+compute, generated MCP/API forwarding и отсутствие revers
 одновременную работу инженерского SSH и MCP/API через три независимых NAT.
 Отдельная [проверка отказа gateway-туннеля](vm-acceptance.md#обрыв-и-восстановление-gateway-туннеля-pass)
 подтвердила потерю и восстановление MCP в одной SSH-сессии.
+[Обрыв SSH workstation](vm-acceptance.md#обрыв-ssh-workstation-и-восстановление-tmux-pass)
+подтвердил доступность MCP и переподключение к сохранённой tmux-сессии.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил
