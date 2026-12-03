@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 rejected an unauthorized compute client key
+  (`/tmp/opencode/dutkit-vm-x1wwoq1c/report.json`). OpenSSH exited 255 with
+  public-key authentication denied, no forward listener opened, and CLI
+  connect exited 5. Restoring the original identity recovered 11 MCP tools;
+  the generated unit, bastion authorization and server host pin were unchanged.
+  Native Rust 506, Python 157; four-guest cleanup passed.
 - NAT-03 compute port conflict passed (`/tmp/opencode/dutkit-vm-hq4karjz/report.json`).
   A separate guest process occupied 127.0.0.1:28765. Generated SSH exited 255
   with address-in-use, and the same listener PID kept serving the marker.

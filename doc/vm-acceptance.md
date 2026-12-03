@@ -202,6 +202,25 @@ python3 -B tests/vm/harness.py --nat-03 --local-port-conflict \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Неподходящий клиентский ключ в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-x1wwoq1c/report.json`, поле
+`generated_nat_03.compute.wrong_client_key`: `phase=complete`. Fixture
+создал новый Ed25519-ключ внутри compute и временно подставил его на место
+штатного машинного ключа. `authorized_keys` на bastion, закреплённый ключ
+сервера и сгенерированный systemd unit не менялись.
+
+OpenSSH вернул `Permission denied (publickey)` и завершился с кодом `255`.
+Локальный проброс `127.0.0.1:28765` не открылся, `dutkit connect` вернул `5`.
+После возврата исходного файла ключа и запуска того же unit CLI снова получил
+**11 MCP-инструментов**. Все четыре QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --wrong-client-key \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

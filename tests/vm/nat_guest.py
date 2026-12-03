@@ -9,6 +9,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 from guest import (ENV, FIXTURE, UNIT, call, cli, forwarded_cli, generated_file, install_fixture_packages,
@@ -420,6 +421,52 @@ def bastion_host_key_mismatch():
             "mcp_tool_count_before": before["tool_count"], "mcp_tool_count_after": after["tool_count"]}
 
 
+def wrong_client_key():
+    unit = "dutkit-nat03-compute-bastion.service"
+    unit_path = Path("/etc/systemd/system", unit)
+    key_path = Path("/home/dutkit/.ssh/compute-bastion")
+    pin_path = key_path.with_name("known_hosts")
+    unit_digest, pin_digest = sha(unit_path), sha(pin_path)
+    original_public = call(["ssh-keygen", "-y", "-f", str(key_path)], user=True).stdout.split()[:2]
+    original_inode = key_path.stat().st_ino
+    before = forwarded_cli("connect")
+    assert before["mcp_compatible"] and before["tool_count"] > 0
+    with tempfile.TemporaryDirectory(prefix="wrong-key-", dir=key_path.parent) as directory:
+        backup = Path(directory, "original")
+        alternate = Path(directory, "alternate")
+        call(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-unauthorized", "-f", str(alternate)])
+        alternate_public = alternate.with_suffix(".pub").read_bytes().split()[:2]
+        assert original_public[0] == alternate_public[0] == b"ssh-ed25519" and original_public != alternate_public
+        own(alternate, 0o600)
+        call(["systemctl", "stop", unit])
+        os.replace(key_path, backup)
+        try:
+            os.replace(alternate, key_path)
+            assert call(["ssh-keygen", "-y", "-f", str(key_path)], user=True).stdout.split()[:2] == alternate_public
+            call(["systemctl", "start", unit])
+            wait_unit_journal(unit, b"Permission denied (publickey)", b"status=255/")
+            no_listener(28765)
+            forwarded_cli("connect", expected=5)
+        finally:
+            try:
+                # Prevent a pending retry from racing the identity replacement.
+                call(["systemctl", "stop", unit])
+            finally:
+                os.replace(backup, key_path)
+    assert key_path.stat().st_ino == original_inode
+    assert call(["ssh-keygen", "-y", "-f", str(key_path)], user=True).stdout.split()[:2] == original_public
+    call(["systemctl", "start", unit])
+    wait_forwarded({})
+    listener(28765)
+    after = forwarded_cli("connect")
+    assert after["mcp_compatible"] and after["tool_count"] == before["tool_count"]
+    assert sha(unit_path) == unit_digest and sha(pin_path) == pin_digest
+    return {"verified": True, "ssh_rejection": "publickey-authentication", "ssh_exit": 255,
+            "local_forward_with_wrong_key": False, "connect_exit_with_wrong_key": 5,
+            "original_identity_restored": True, "generated_unit_and_host_pin_unchanged": True,
+            "mcp_tool_count_before": before["tool_count"], "mcp_tool_count_after": after["tool_count"]}
+
+
 def check_conflict_listener(process):
     assert process.poll() is None
     with socket.create_connection(("127.0.0.1", 28765), timeout=2) as connection:
@@ -691,6 +738,7 @@ def main():
                   "bastion-mcp-on": lambda: verify_gateway_listener(True),
                   "bastion-host-key-mismatch": bastion_host_key_mismatch,
                   "local-port-conflict": local_port_conflict,
+                  "wrong-client-key": wrong_client_key,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,
                   "compute-mcp-during-jump-outage": compute_mcp_during_jump_outage,
