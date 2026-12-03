@@ -250,6 +250,8 @@ def inside_nat(case, nat_fault=None):
         elif nat_fault == "host-key-mismatch":
             compute.to_guest((gateway.directory / "host.pub",), "/root/mismatched-bastion.pub")
             compute_status["bastion_host_key_mismatch"] = compute.phase("bastion-host-key-mismatch", report)
+        elif nat_fault == "local-port-conflict":
+            compute_status["local_port_conflict"] = compute.phase("local-port-conflict", report)
         elif case == "nat03":
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {

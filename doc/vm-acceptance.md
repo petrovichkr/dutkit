@@ -181,6 +181,27 @@ python3 -B tests/vm/harness.py --nat-03 --host-key-mismatch \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Конфликт локального порта в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-hq4karjz/report.json`, поле
+`generated_nat_03.compute.local_port_conflict`: `phase=complete`. После
+остановки compute unit отдельный непривилегированный процесс занял
+`127.0.0.1:28765`. При запуске того же unit OpenSSH завершился с кодом `255`;
+журнал содержал `Address already in use` и `Could not request local forwarding`.
+До и после отказа порт принадлежал одному и тому же процессу, который отвечал
+контрольным маркером.
+
+Fixture остановил unit перед освобождением порта, чтобы исключить гонку с
+автоперезапуском. После освобождения тот же unit запустился без изменений,
+а `dutkit connect` снова получил **11 MCP-инструментов**. Все четыре QEMU
+остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --local-port-conflict \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

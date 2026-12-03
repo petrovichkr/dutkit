@@ -21,6 +21,9 @@ workstation+compute, generated MCP/API forwarding и отсутствие revers
 подтвердил доступность MCP и переподключение к сохранённой tmux-сессии.
 [Несовпадение ключа bastion](vm-acceptance.md#несовпадение-ключа-bastion-в-nat-03-pass)
 заблокировало compute-туннель NAT-03 до восстановления исходной записи.
+[Конфликт порта compute](vm-acceptance.md#конфликт-локального-порта-в-nat-03-pass)
+привёл к отказу SSH-проброса; чужой listener сохранился, MCP восстановился
+после освобождения порта.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил

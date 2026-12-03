@@ -69,7 +69,9 @@ def container_command(name, image, require_os_setup=False, require_os_uninstall=
         raise ValueError("invalid task container name")
     if nat not in (None, "nat01", "nat02", "nat03", "coloc01", "coloc03"):
         raise ValueError("unsupported routed topology fixture")
-    if nat_fault not in (None, "engineer-outage", "host-key-mismatch") or (nat_fault and nat != "nat03"):
+    if nat_fault not in (None, "engineer-outage", "host-key-mismatch", "local-port-conflict") or (
+        nat_fault and nat != "nat03"
+    ):
         raise ValueError("unsupported NAT-03 fault selection")
     memory = memory_limit_gib(nat)
     return ["docker", "create", "--pull=never", "--name", name,
@@ -426,6 +428,8 @@ def main():
                        help="with --nat-03, test loss and recovery of the engineer jump")
     fault.add_argument("--host-key-mismatch", dest="nat_fault", action="store_const", const="host-key-mismatch",
                        help="with --nat-03, test bastion host key rejection and recovery")
+    fault.add_argument("--local-port-conflict", dest="nat_fault", action="store_const", const="local-port-conflict",
+                       help="with --nat-03, test compute local port conflict and recovery")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
@@ -539,6 +543,8 @@ def main():
                 raise RuntimeError("required NAT-03 engineer outage was not exercised")
             if args.nat_fault == "host-key-mismatch" and not nat03["compute"]["bastion_host_key_mismatch"]["verified"]:
                 raise RuntimeError("required NAT-03 host key mismatch was not exercised")
+            if args.nat_fault == "local-port-conflict" and not nat03["compute"]["local_port_conflict"]["verified"]:
+                raise RuntimeError("required NAT-03 local port conflict was not exercised")
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("product-nat-apply")
             report["not_verified"].extend(
@@ -583,7 +589,7 @@ if __name__ == "__main__":
         raise SystemExit(inside_lan())
     elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (
         ["nat01"], ["nat02"], ["nat03"], ["coloc01"], ["coloc03"],
-        ["nat03", "--engineer-outage"], ["nat03", "--host-key-mismatch"]
+        ["nat03", "--engineer-outage"], ["nat03", "--host-key-mismatch"], ["nat03", "--local-port-conflict"]
     ):
         from nat import inside_nat
         raise SystemExit(inside_nat(os.sys.argv[2], nat_fault=os.sys.argv[3][2:] if len(os.sys.argv) == 4 else None))

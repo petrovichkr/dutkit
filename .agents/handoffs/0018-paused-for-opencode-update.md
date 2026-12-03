@@ -7,6 +7,11 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 compute port conflict passed (`/tmp/opencode/dutkit-vm-hq4karjz/report.json`).
+  A separate guest process occupied 127.0.0.1:28765. Generated SSH exited 255
+  with address-in-use, and the same listener PID kept serving the marker.
+  After the port was released, the unchanged unit restored 11 MCP tools.
+  Native Rust 506, Python 157; four-guest cleanup passed.
 - NAT-03 bastion host key mismatch passed
   (`/tmp/opencode/dutkit-vm-se9fdnqx/report.json`). A different valid key
   pinned in compute's known_hosts caused the generated unit to reject the
