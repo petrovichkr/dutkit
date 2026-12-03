@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 import select
 import shlex
 import socket
@@ -229,6 +230,19 @@ def compute_sftp_denial():
     assert call(pid_command).stdout.strip() == original_pid
     return {"sftp_exit": rejected.returncode, "session_channel_rejected": True,
             "local_transport_pid_unchanged": True, "mcp_tool_count_after_rejection": connected["tool_count"]}
+
+
+def gateway_pty_policy():
+    settings = gateway_machine_ssh_settings()
+    assert b"permittty no" in settings and b"maxsessions 0" in settings
+    return {"permit_tty": False, "max_sessions": 0}
+
+
+def compute_pty_denial():
+    prefix, target = compute_machine_target()
+    rejected = call(["ssh", *prefix, "-tt", target, "tty"], expected=255, user=True)
+    validate_machine_exec_denial(rejected)
+    return {"forced_pty_exit": rejected.returncode, "session_channel_rejected": True}
 
 
 def wait_unit_journal(unit, *messages):
@@ -472,7 +486,7 @@ def compute_transport(action):
     return {"transport_unit_state": state, "local_forward_listener": active}
 
 
-def workstation_connect(stopped=False):
+def workstation_connect(stopped=False, request_pty=False):
     host_key = Path("/root/compute-known-hosts")
     known_hosts = Path("/home/fixture_engineer/.ssh/known_hosts")
     if not stopped:
@@ -482,15 +496,23 @@ def workstation_connect(stopped=False):
     remote = f"""set -e; printf '%s\\n' "$SSH_CONNECTION"; id -u; hostname; {client} connect"""
     if not stopped:
         remote += f"; {client} devices list"
+    pty_evidence = {}
+    if request_pty:
+        args = ["-tt", *args]
+        remote = "set -e; test -t 0; test -t 1; test -t 2; tty; " + remote
     result = call(["runuser", "-u", "fixture_engineer", "--", "ssh", *args, remote],
                   expected=5 if stopped else 0)
-    connection, uid, hostname, *responses = result.stdout.decode().splitlines()
+    output = result.stdout.decode().splitlines()
+    if request_pty:
+        assert re.fullmatch(r"/dev/pts/\d+", output.pop(0))
+        pty_evidence = {"engineer_pty_allocated": True, "engineer_pty_device_class": "devpts"}
+    connection, uid, hostname, *responses = output
     source, source_port, destination, port = connection.split()
     assert source == LAN["workstation"][0] and 0 < int(source_port) <= 65535
     assert destination == LAN["compute"][0] and port == "22"
     assert uid == "10003" and hostname == "dutkit-compute"
     report = {"generated_engineer_argv": True, "source": source, "destination": f"{destination}:{port}",
-              "compute_engineer_uid": int(uid)}
+              "compute_engineer_uid": int(uid), **pty_evidence}
     if stopped:
         assert not responses
         report["mcp_unreachable_exit"] = result.returncode
@@ -582,6 +604,9 @@ def main():
                   "compute-reverse-denial": compute_reverse_denial,
                   "gateway-sftp-policy": gateway_sftp_policy,
                   "compute-sftp-denial": compute_sftp_denial,
+                  "gateway-pty-policy": gateway_pty_policy,
+                  "compute-pty-denial": compute_pty_denial,
+                  "workstation-pty": lambda: workstation_connect(request_pty=True),
                   "gateway-host-key-mismatch": gateway_host_key_mismatch,
                   "wrong-client-key": compute_wrong_client_key,
                   "local-port-conflict": compute_local_port_conflict,

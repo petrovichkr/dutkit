@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 PTY policy passed (`/tmp/opencode/dutkit-vm-j7pu8qkb/report.json`).
+  Gateway's machine account had effective `PermitTTY no` and
+  `MaxSessions 0`; forced PTY closed with exit 255 at session channel open.
+  The engineer got a real devpts terminal on compute and reached 11 MCP tools
+  and one inventory item in that session. Native Rust 506, Python 157;
+  three-guest cleanup passed.
 - LAN-01 SFTP policy passed (`/tmp/opencode/dutkit-vm-7f7ncn9m/report.json`).
   Gateway had a configured SFTP subsystem and effective `MaxSessions 0`
   for compute's machine account. The real subsystem attempt was refused

@@ -116,6 +116,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 проверены в одном инженерском SSH-соединении без перезапуска gateway.
 [Запрет SFTP в LAN-01](vm-acceptance.md#запрет-sftp-в-lan-01-pass)
 проверен для машинного аккаунта compute с работающим MCP через local forward.
+[Политика PTY в LAN-01](vm-acceptance.md#политика-pty-в-lan-01-pass)
+проверена для машинного аккаунта gateway и инженерской сессии на compute.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным

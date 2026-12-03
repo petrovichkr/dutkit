@@ -26,6 +26,8 @@ SSH-проброс не запустился, чужой listener сохрани
 подтвердили потерю и восстановление MCP без переподключения инженера.
 [Запрет SFTP в LAN-01](vm-acceptance.md#запрет-sftp-в-lan-01-pass)
 подтверждён для машинного аккаунта compute при сохранении штатного local forward.
+[Политика PTY в LAN-01](vm-acceptance.md#политика-pty-в-lan-01-pass)
+отклонила машинный запрос на gateway и позволила инженеру получить PTY на compute.
 В [отдельной NAT-01 VM-приёмке](vm-acceptance.md#generated-nat-01-pass) уже
 запущены оба generated systemd unit и три generated bastion SSH policies.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный

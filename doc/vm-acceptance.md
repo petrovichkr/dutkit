@@ -766,6 +766,25 @@ python3 -B tests/vm/harness.py --lan-01 --lan-sftp-policy \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Политика PTY в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-j7pu8qkb/report.json`, поле
+`three_guest_lan_01.gateway.pty_policy`: `phase=complete`. Для машинного
+аккаунта compute эффективная конфигурация gateway показала `PermitTTY no`
+и `MaxSessions 0`. Вызов `ssh -tt … tty` с машинным ключом вернул `255`:
+gateway отказал в открытии session-канала до выделения PTY.
+
+Workstation вошла на compute по сгенерированному SSH-шагу и получила
+терминал `/dev/pts/…` на stdin, stdout и stderr. В той же сессии CLI
+получил **11 MCP-инструментов и 1 объект inventory** через установленный
+local forward. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-pty-policy \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase

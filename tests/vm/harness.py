@@ -69,7 +69,7 @@ NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
                 "agent-forwarding-policy", "x11-forwarding-policy", "tun-forwarding-policy",
                 "mcp-lease-ttl", "mcp-lease-restart", "tunnel-auth")
 LAN01_CHECKS = ("reverse-policy", "host-key-mismatch", "wrong-client-key", "local-port-conflict",
-                "tunnel-auth", "engineer-outage", "transport-outage", "sftp-policy")
+                "tunnel-auth", "engineer-outage", "transport-outage", "sftp-policy", "pty-policy")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -445,6 +445,8 @@ def main():
                             help="with --lan-01, verify MCP recovery within the same engineer SSH session")
     lan_checks.add_argument("--lan-sftp-policy", dest="lan_check", action="store_const", const="sftp-policy",
                             help="with --lan-01, verify gateway denies SFTP for the compute machine account")
+    lan_checks.add_argument("--lan-pty-policy", dest="lan_check", action="store_const", const="pty-policy",
+                            help="with --lan-01, verify gateway denies machine PTY and compute allows engineer PTY")
     topology.add_argument("--nat-01", action="store_true",
                           help="run generated SSH units and policies behind two isolated guest NATs")
     topology.add_argument("--nat-02", action="store_true",
@@ -605,6 +607,8 @@ def main():
                 raise RuntimeError("required LAN-01 transport outage was not exercised")
             if args.lan_check == "sftp-policy" and not lan01["gateway"]["sftp_policy"]["verified"]:
                 raise RuntimeError("required LAN-01 SFTP denial was not exercised")
+            if args.lan_check == "pty-policy" and not lan01["gateway"]["pty_policy"]["verified"]:
+                raise RuntimeError("required LAN-01 PTY policy was not exercised")
             for case in ("generated-unit-execution", "compute-os-setup"):
                 report["not_verified"].remove(case)
             report["not_verified"].extend(("product-gateway-provisioning", "distributed-NAT-or-co-location"))

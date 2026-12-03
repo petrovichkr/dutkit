@@ -256,7 +256,14 @@ def inside_lan(check=None):
             policy = gateway.phase("gateway-sftp-policy", report)
             denied = compute.phase("compute-sftp-denial", report)
             gateway_status["sftp_policy"] = {"verified": True, **policy, **denied}
-        workstation_status = workstation.phase("workstation-connect", report)
+        if check == "pty-policy":
+            policy = gateway.phase("gateway-pty-policy", report)
+            denied = compute.phase("compute-pty-denial", report)
+            workstation_status = workstation.phase("workstation-pty", report)
+            assert workstation_status["engineer_pty_allocated"]
+            gateway_status["pty_policy"] = {"verified": True, **policy, **denied}
+        else:
+            workstation_status = workstation.phase("workstation-connect", report)
         if check == "engineer-outage":
             workstation_status["engineer_outage"] = verify_engineer_tmux(
                 workstation, compute, compute, "drop-lan-engineer-ssh", report)
