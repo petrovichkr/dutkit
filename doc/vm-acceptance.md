@@ -443,6 +443,26 @@ python3 -B tests/vm/harness.py --nat-03 --mcp-lease-ttl \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Аренда через MCP после перезапуска gateway в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-nef7a3x9/report.json`, поле
+`generated_nat_03.compute.mcp_lease_restart`: `phase=complete`. Клиент через
+сгенерированный туннель получил аренду на 120 секунд. Аренду не освободили,
+MCP-сессию намеренно не закрыли перед `systemctl restart` mock gateway.
+
+PID демона сменился, inode runtime SQLite остался тем же. PID обоих
+SSH unit не менялись, оба reverse listeners остались доступны. В новой
+MCP-сессии `lab_renew` вернул `LEASE_EXPIRED` **до исходного срока аренды**.
+Затем `lab_acquire` выдал новый ID для той же группы, и клиент освободил
+новую аренду через `lab_release`. Все операции с арендой были MCP
+`tools/call`. Все четыре QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --mcp-lease-restart \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

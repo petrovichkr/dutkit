@@ -137,6 +137,8 @@ CLI обратился к gateway в живой инженерской SSH-се�
 подтверждён эффективным `PermitTunnel no` и серверным отказом у каждого аккаунта.
 [Конфликт аренды и TTL в NAT-03](vm-acceptance.md#конфликт-аренды-и-ttl-через-mcp-в-nat-03-pass)
 проверены реальными MCP-вызовами двух пользователей через сгенерированный туннель.
+[Перезапуск gateway при активной аренде в NAT-03](vm-acceptance.md#аренда-через-mcp-после-перезапуска-gateway-в-nat-03-pass)
+проверен через тот же туннель: прежняя аренда отклонена, новую можно взять.
 [COLOC-01](vm-acceptance.md#generated-coloc-01-pass) проверен на трёх VM:
 локальный MCP на compute+gateway работал до и после остановки reverse SSH.
 [COLOC-02](vm-acceptance.md#generated-coloc-02-pass) проверен в одной VM:

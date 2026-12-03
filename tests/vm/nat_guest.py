@@ -26,6 +26,7 @@ UNAPPROVED_REVERSE = 38866
 TUN_TEST_UNIT = 62
 NAT03_COMPUTE_UNIT = "dutkit-nat03-compute-bastion.service"
 NAT03_GATEWAY_UNIT = "dutkit-nat03-gateway-bastion.service"
+LEASE_RESTART_STATE = Path("/root/dutkit-nat03-lease-restart.json")
 # Private endpoint, router inside, router public, VM NICs (endpoint and router).
 LINKS = {
     "gateway": ("10.71.1.2", "10.71.1.1", "192.0.2.11", "52:54:00:da:01:02", "52:54:00:da:01:01"),
@@ -876,7 +877,7 @@ def issue_second_tester():
 
 
 @contextmanager
-def forwarded_mcp_session(token):
+def forwarded_mcp_session(token, *, close=True):
     session = None
     version = "2025-03-26"
     request_id = 0
@@ -923,7 +924,7 @@ def forwarded_mcp_session(token):
         request("notifications/initialized", status=202)
         yield session, request
     finally:
-        if session is not None:
+        if close and session is not None:
             request(status=202)
 
 
@@ -959,6 +960,61 @@ def mcp_lease_ttl():
         mcp_lease_tool(second, "lab_release", {"lease_id": successor["lease_id"]})
     return {"verified": True, "transport": "mcp-tools-call", "independent_sessions": True, "ttl_seconds": ttl,
             "second_acquire_before_expiry": busy, "first_renew_after_expiry": expired,
+            "successor_is_new_same_group": True, "successor_released": True}
+
+
+def running_unit_pid(unit):
+    pid = int(call(["systemctl", "show", "-p", "MainPID", "--value", unit]).stdout.strip())
+    assert pid > 0
+    return pid
+
+
+def mcp_acquire_before_restart():
+    assert not LEASE_RESTART_STATE.exists()
+    ttl = 120
+    device = "bench-uart-01"
+    token = (FIXTURE / "alice.token").read_text().strip()
+    compute_pid = running_unit_pid(NAT03_COMPUTE_UNIT)
+    with forwarded_mcp_session(token, close=False) as (_, request):
+        started = time.monotonic()
+        lease = mcp_lease_tool(request, "lab_acquire", {"device_id": device, "ttl_seconds": ttl})
+        assert device in lease["members"] and 0 < lease["expires_in_ms"] <= ttl * 1000
+    # Keep the live MCP session and lease for the daemon restart. IDs stay in this guest.
+    state = {"lease": lease, "device": device, "earliest_expiry": started + ttl, "compute_pid": compute_pid}
+    write(LEASE_RESTART_STATE, json.dumps(state).encode(), 0o600)
+    return {"transport": "mcp-tools-call", "original_ttl_seconds": ttl}
+
+
+def restart_mock_daemon():
+    database = FIXTURE / "runtime/runtime.sqlite"
+    original = database.stat()
+    daemon_pid = running_unit_pid(UNIT)
+    gateway_ssh_pid = running_unit_pid(NAT03_GATEWAY_UNIT)
+    call(["systemctl", "restart", UNIT])
+    ready()
+    assert running_unit_pid(UNIT) != daemon_pid
+    assert running_unit_pid(NAT03_GATEWAY_UNIT) == gateway_ssh_pid
+    current = database.stat()
+    assert (original.st_dev, original.st_ino) == (current.st_dev, current.st_ino)
+    return {"mock_daemon_pid_changed": True, "same_runtime_database_inode": True, "gateway_ssh_pid_unchanged": True}
+
+
+def mcp_verify_after_restart():
+    state = json.loads(LEASE_RESTART_STATE.read_bytes())
+    original = state["lease"]
+    token = (FIXTURE / "alice.token").read_text().strip()
+    assert running_unit_pid(NAT03_COMPUTE_UNIT) == state["compute_pid"]
+    with forwarded_mcp_session(token) as (_, request):
+        rejected = mcp_lease_tool(request, "lab_renew", {"lease_id": original["lease_id"], "ttl_seconds": 120},
+                                  error="LEASE_EXPIRED")
+        # The old lease must be rejected before it could have naturally expired.
+        assert time.monotonic() < state["earliest_expiry"]
+        successor = mcp_lease_tool(request, "lab_acquire", {"device_id": state["device"]})
+        assert successor["lease_id"] != original["lease_id"] and successor["group_id"] == original["group_id"]
+        assert successor["members"] == original["members"] and successor["expires_in_ms"] > 0
+        mcp_lease_tool(request, "lab_release", {"lease_id": successor["lease_id"]})
+    LEASE_RESTART_STATE.unlink()
+    return {"old_lease_renewal": rejected, "rejected_before_original_ttl": True, "compute_ssh_pid_unchanged": True,
             "successor_is_new_same_group": True, "successor_released": True}
 
 
@@ -1083,6 +1139,9 @@ def main():
                   "compute-mcp-probe": compute_mcp_probe,
                   "issue-second-tester": issue_second_tester,
                   "mcp-lease-ttl": mcp_lease_ttl,
+                  "mcp-acquire-before-restart": mcp_acquire_before_restart,
+                  "mock-daemon-restart": restart_mock_daemon,
+                  "mcp-verify-after-restart": mcp_verify_after_restart,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,
                   "compute-mcp-during-jump-outage": compute_mcp_during_jump_outage,

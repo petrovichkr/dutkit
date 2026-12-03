@@ -377,6 +377,12 @@ def inside_nat(case, nat_fault=None):
             engineer["compute_key_revocation"] = engineer_login_key_revocation(guests, report, "engineer")
         elif nat_fault == "mcp-lease-ttl":
             compute_status["mcp_lease_ttl"] = compute.phase("mcp-lease-ttl", report)
+        elif nat_fault == "mcp-lease-restart":
+            before = compute.phase("mcp-acquire-before-restart", report)
+            restarted = gateway.phase("mock-daemon-restart", report)
+            listeners = bastion.phase("bastion-mcp-on", report)
+            after = compute.phase("mcp-verify-after-restart", report)
+            compute_status["mcp_lease_restart"] = {"verified": True, **before, **restarted, **listeners, **after}
         elif case == "nat03" and nat_fault is None:
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {
