@@ -1,5 +1,33 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Generated COLOC-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-mzgn9ec3/report.json`: `phase=complete`. Три
+Debian 13 VM с разными boot ID: compute+gateway, workstation и bastion.
+Все QEMU остановлены, networkless-контейнер без опубликованных портов удалён.
+
+- Fixture побайтово установил один сгенерированный systemd unit на
+  compute+gateway и два сгенерированных `sshd`-фрагмента на bastion.
+  Unit открывает только reverse SSH `127.0.0.1:28222` на bastion.
+  План агента указывает на локальный `127.0.0.1:18765`; SSH local forward
+  отсутствует, порты `28765` на compute и `38765` на bastion не слушаются.
+- Локальный CLI вернул `mock` и **11 MCP-инструментов**. Отдельная workstation
+  выполнила сгенерированный SSH jump на compute и из инженерской сессии
+  (UID `10004`) получила **11 MCP-инструментов и 1 объект inventory**.
+  Оба forwarding-аккаунта получили отказ в открытии exec-канала (`255`).
+- После остановки unit reverse listener исчез, а локальный CLI снова получил
+  **11 MCP-инструментов** с того же loopback endpoint. Оба гостевых NAT
+  заблокировали прямой входящий SSH.
+
+SHA-256 установленных файлов приведены в отчёте. Mock gateway запущен
+тестовым fixture; продуктовый apply для COLOC-01 не выполнялся.
+
+```sh
+python3 -B tests/vm/harness.py --coloc-01 \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-03: PASS
 
 Gateway, compute, workstation и bastion работают в четырёх отдельных VM.

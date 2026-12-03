@@ -206,8 +206,8 @@ def validate_machine_exec_denial(result):
     assert b"channel 0: open failed:" in result.stderr
 
 
-def forwarded_cli(command, expected=0):
-    result = call(["/fixture/dutkit", "--endpoint", "http://127.0.0.1:28765",
+def forwarded_cli(command, expected=0, port=28765):
+    result = call(["/fixture/dutkit", "--endpoint", f"http://127.0.0.1:{port}",
                    "--token-file", "/fixture/alice.token", "--timeout", "2",
                    "--output", "json", command], expected=expected, user=True)
     if expected:

@@ -66,8 +66,8 @@ def memory_limit_gib(nat):
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None):
     if not valid_name(name):
         raise ValueError("invalid task container name")
-    if nat not in (None, "nat01", "nat02", "nat03"):
-        raise ValueError("unsupported NAT fixture")
+    if nat not in (None, "nat01", "nat02", "nat03", "coloc01"):
+        raise ValueError("unsupported routed topology fixture")
     memory = memory_limit_gib(nat)
     return ["docker", "create", "--pull=never", "--name", name,
             "--label", "org.dutkit.test=vm", "--label", "org.dutkit.test.uuid=" + name[10:],
@@ -413,9 +413,11 @@ def main():
                           help="run generated NAT transport with workstation and compute co-located")
     topology.add_argument("--nat-03", action="store_true",
                           help="run generated NAT transport with all four roles on separate guests")
+    topology.add_argument("--coloc-01", action="store_true",
+                          help="run generated transport with gateway and compute co-located")
     args = parser.parse_args()
     nat_case = next((case for case, enabled in (("nat01", args.nat_01), ("nat02", args.nat_02),
-                                                ("nat03", args.nat_03)) if enabled), None)
+                                                ("nat03", args.nat_03), ("coloc01", args.coloc_01)) if enabled), None)
     if (args.lan_01 or nat_case) and (args.upgrade_fixtures or args.require_os_setup or args.require_os_uninstall):
         parser.error("topology acceptance uses a separate run")
     if args.upgrade_fixtures is not None and (args.require_os_setup or args.require_os_uninstall):
@@ -434,6 +436,7 @@ def main():
               "require_generated_nat_01": args.nat_01,
               "require_generated_nat_02": args.nat_02,
               "require_generated_nat_03": args.nat_03,
+              "require_generated_coloc_01": args.coloc_01,
               "not_verified": ["full-os-installer", "compute-os-setup", "generated-unit-execution", "release-trust",
                                "physical-hardware", "udev-device-behavior", "ARM", "full-stage-E"]}
     created = False
@@ -499,12 +502,15 @@ def main():
                 report["not_verified"].remove(case)
             report["not_verified"].extend(("product-gateway-provisioning", "distributed-NAT-or-co-location"))
         if nat_case:
-            if report["vm"]["guest"].get(f"generated_nat_{nat_case[-2:]}", {}).get("verified") is not True:
-                raise RuntimeError("required generated NAT acceptance was not exercised")
+            family, number = nat_case[:-2], nat_case[-2:]
+            if report["vm"]["guest"].get(f"generated_{family}_{number}", {}).get("verified") is not True:
+                raise RuntimeError("required generated topology acceptance was not exercised")
             report["not_verified"].remove("generated-unit-execution")
-            report["not_verified"].extend(("product-nat-apply", "generated-COLOC-scenarios"))
-            report["not_verified"].extend(f"generated-NAT-{number}" for number in ("01", "02", "03")
-                                          if nat_case != f"nat{number}")
+            report["not_verified"].append("product-nat-apply")
+            report["not_verified"].extend(
+                f"generated-{other[:-2].upper()}-{other[-2:]}"
+                for other in ("nat01", "nat02", "nat03", "coloc01", "coloc02", "coloc03") if other != nat_case
+            )
         if report["vm"]["guest"].get("generated_transport", {}).get("byte_exact_generated_files") is True:
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("distributed-generated-unit-deployment")
@@ -539,7 +545,7 @@ if __name__ == "__main__":
     elif os.sys.argv[1:] == ["--inside-lan"]:
         from lan import inside_lan
         raise SystemExit(inside_lan())
-    elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (["nat01"], ["nat02"], ["nat03"]):
+    elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (["nat01"], ["nat02"], ["nat03"], ["coloc01"]):
         from nat import inside_nat
         raise SystemExit(inside_nat(os.sys.argv[2]))
     else:

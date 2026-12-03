@@ -7,6 +7,13 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Generated COLOC-01 passed in three Debian 13 guests
+  (`/tmp/opencode/dutkit-vm-mzgn9ec3/report.json`). The fixture installed one
+  exact reverse-SSH unit and two bastion policies. Co-located compute+gateway
+  got 11 local MCP tools before and after the unit stopped; the generated jump
+  from a separate workstation got 11 tools and one inventory item in the SSH
+  session. Both machine exec attempts were denied. Native Rust 506, Python
+  157; cleanup passed. Generated COLOC-02/03 remain.
 - Generated NAT-03 passed in four separate Debian 13 guests
   (`/tmp/opencode/dutkit-vm-4u564tns/report.json`). Two exact generated units
   and three bastion SSH policies; the independent workstation reached compute

@@ -430,7 +430,8 @@ class Guards(unittest.TestCase):
         import nat_guest
         import tomllib
 
-        self.assertEqual(nat.HOSTS, {"bastion": 2224, "gateway": 2222, "compute": 2223})
+        self.assertEqual({role: nat.HOSTS[role] for role in ("bastion", *nat_guest.private_links("nat01"))},
+                         {"bastion": 2224, "gateway": 2222, "compute": 2223})
         self.assertEqual(nat.nat_network("bastion"), [
             "-netdev", "socket,id=link_gateway,listen=127.0.0.1:19120",
             "-device", "virtio-net-pci,netdev=link_gateway,mac=52:54:00:da:01:01",
@@ -486,6 +487,24 @@ class Guards(unittest.TestCase):
         self.assertIn("--memory=5g", args)
         self.assertIn("--memory-swap=5g", args)
         self.assertEqual(args[-2:], ["--inside-nat", "nat03"])
+
+    def test_coloc_01_has_no_separate_gateway_link_or_machine_identity(self):
+        import nat
+        import nat_guest
+        import tomllib
+
+        topology = tomllib.loads(nat_guest.topology("coloc01"))
+        self.assertEqual({host["id"]: host["roles"] for host in topology["hosts"]},
+                         {"bastion": ["bastion"], "compute": ["compute", "gateway"], "workstation": ["workstation"]})
+        route, = topology["routes"]
+        self.assertEqual(route["gateway"], route["compute"])
+        self.assertNotIn("gateway_access", route)
+        self.assertNotIn("gateway-bastion", {entry["id"] for entry in topology["ssh_access"]})
+        self.assertEqual(set(nat_guest.private_links("coloc01")), {"compute", "workstation"})
+        self.assertNotIn("socket,id=link_gateway,listen=127.0.0.1:19120", nat.nat_network("bastion", "coloc01"))
+        args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", nat="coloc01")
+        self.assertIn("--network=none", args)
+        self.assertEqual(args[-2:], ["--inside-nat", "coloc01"])
 
     def test_cleanup_requires_exact_task_label(self):
         name = "dutkit-vm-" + "a" * 32

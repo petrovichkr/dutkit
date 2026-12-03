@@ -25,24 +25,29 @@ ACCESS = (
     ("gateway-bastion", "gateway", "bastion", "gateway_forward"),
     ("compute-bastion", "compute", "bastion", "compute_forward"),
 )
-WORKSTATION = {"nat01": "gateway", "nat02": "compute", "nat03": "workstation"}
+WORKSTATION = {"nat01": "gateway", "nat02": "compute", "nat03": "workstation", "coloc01": "workstation"}
 PACKAGES = Path("/root/dutkit-vm-nat-packages")
 PACKAGE_FILE = re.compile(r"([a-z0-9][a-z0-9+.-]+)_[a-zA-Z0-9.+~:%-]{1,120}_(amd64|all)\.deb")
 
 
 def accesses(case):
     workstation = WORKSTATION[case]
+    machine = ACCESS[1:] if case == "coloc01" else ACCESS
     if workstation == "compute":
-        return ACCESS
-    return (*ACCESS, ("workstation-bastion", workstation, "bastion", "workstation_forward"),
+        return machine
+    return (*machine, ("workstation-bastion", workstation, "bastion", "workstation_forward"),
             ("engineer-compute", workstation, "compute", "fixture_engineer"))
 
 
 def private_links(case):
-    return {role: link for role, link in LINKS.items() if role != "workstation" or case == "nat03"}
+    return {role: link for role, link in LINKS.items()
+            if (role != "workstation" or WORKSTATION[case] == role)
+            and (role != "gateway" or case != "coloc01")}
 
 
 def roles(case, role):
+    if case == "coloc01" and role == "compute":
+        return ["compute", "gateway"]
     return [role, "workstation"] if role != "workstation" and role == WORKSTATION[case] else [role]
 
 
@@ -55,10 +60,12 @@ def topology(case="nat01"):
                    "key_file": f"/home/dutkit/.ssh/{name}",
                    "known_hosts_file": "/home/dutkit/.ssh/known_hosts"}
                   for name, source, target, login in accesses(case)]
-    route = {"id": case, "mode": "nat", "gateway": "gateway", "compute": "compute",
+    route = {"id": case, "mode": "nat", "gateway": "compute" if case == "coloc01" else "gateway", "compute": "compute",
              "workstation": WORKSTATION[case], "bastion": "bastion", "mcp_port": 18765, "agent_port": 28765,
              "bastion_mcp_port": REVERSE_MCP, "bastion_ssh_port": REVERSE_SSH,
-             "machine_access": "compute-bastion", "gateway_access": "gateway-bastion"}
+             "machine_access": "compute-bastion"}
+    if case != "coloc01":
+        route["gateway_access"] = "gateway-bastion"
     if WORKSTATION[case] != "compute":
         route.update(jump_access="workstation-bastion", engineer_access="engineer-compute")
     return "schema_version = 1\n" + "".join(
@@ -244,22 +251,30 @@ def start_unit(case, role):
     return sha(unit)
 
 
-def start_gateway(case):
+def start_mock_gateway():
     provision_mock_gateway()
     write(Path("/etc/systemd/system") / UNIT, manual_gateway_unit().encode(), 0o644)
     call(["systemctl", "daemon-reload"])
     call(["systemctl", "start", UNIT])
     ready()
     listener(18765)
+
+
+def start_gateway(case):
+    start_mock_gateway()
     return {"unit_sha256": start_unit(case, "gateway")}
 
 
 def start_compute(case):
+    if case == "coloc01":
+        start_mock_gateway()
     own(FIXTURE / "alice.token", 0o600)
     if WORKSTATION[case] != "compute":
         install_accounts(case, "compute")
         ssh_ready()
     hash_value = start_unit(case, "compute")
+    if case == "coloc01":
+        return {"unit_sha256": hash_value, **verify_local_gateway()}
     wait_forwarded({})
     listener(28765)
     assert forwarded_cli("status")["backend"] == "mock"
@@ -272,6 +287,40 @@ def listener(port):
     assert len(lines) == 1 and lines[0].split()[3] == f"127.0.0.1:{port}"
 
 
+def no_listener(port):
+    assert call(["ss", "-H", "-ltn", "sport", "=", f":{port}"]).stdout == b""
+
+
+def verify_local_gateway():
+    reviewed = plan("compute")
+    assert set(reviewed["roles"]) == {"compute", "gateway"}
+    endpoint, = [step for step in reviewed["steps"] if step["kind"] == "agent_endpoint"]
+    assert endpoint["bind"] == "127.0.0.1" and endpoint["port"] == 18765
+    ssh, = [step for step in reviewed["steps"] if step["kind"] == "ssh"]
+    args = ssh["arguments"]
+    assert not ssh["interactive"] and "-L" not in args and args.count("-R") == 1
+    assert args[args.index("-R") + 1] == f"127.0.0.1:{REVERSE_SSH}:127.0.0.1:22"
+    assert [file["path"] for file in reviewed["files"]] == ["systemd/dutkit-coloc01-compute-bastion.service"]
+    no_listener(28765)
+    assert forwarded_cli("status", port=18765)["backend"] == "mock"
+    mcp = forwarded_cli("connect", port=18765)
+    assert mcp["mcp_compatible"] and mcp["tool_count"] > 0
+    return {"local_endpoint": "127.0.0.1:18765", "local_mcp_tool_count": mcp["tool_count"]}
+
+
+def stop_engineer_tunnel():
+    unit = "dutkit-coloc01-compute-bastion.service"
+    call(["systemctl", "stop", unit])
+    assert call(["systemctl", "is-active", unit], expected=3).stdout == b"inactive\n"
+    return verify_local_gateway()
+
+
+def verify_bastion_stopped():
+    no_listener(REVERSE_SSH)
+    no_listener(REVERSE_MCP)
+    return {"reverse_listeners_after_stop": []}
+
+
 def counters(role):
     ruleset = json.loads(namespace(role, "nft", "-j", "list", "ruleset").stdout)
     return {rule["comment"]: next(expression["counter"]["packets"] for expression in rule["expr"]
@@ -280,9 +329,11 @@ def counters(role):
 
 
 def verify_bastion(case):
-    ports = [REVERSE_MCP]
+    ports = [] if case == "coloc01" else [REVERSE_MCP]
+    if case == "coloc01":
+        no_listener(REVERSE_MCP)
     if WORKSTATION[case] == "compute":
-        assert call(["ss", "-H", "-ltn", "sport", "=", f":{REVERSE_SSH}"]).stdout == b""
+        no_listener(REVERSE_SSH)
     else:
         ports.append(REVERSE_SSH)
     for port in ports:
@@ -290,7 +341,7 @@ def verify_bastion(case):
     established = call(["ss", "-H", "-tn", "state", "established", "sport", "=", ":22"]).stdout.splitlines()
     report = {}
     for role, (address, _, public, _, _) in private_links(case).items():
-        # Workstation uses an on-demand jump, unlike the two persistent units.
+        # Workstation uses an on-demand jump, unlike the persistent units.
         if role != "workstation":
             assert any(public.encode() + b":" in line for line in established)
         before = counters(role)
@@ -329,10 +380,11 @@ def engineer(case):
     assert f"HostKeyAlias={LINKS['compute'][0]}" in args
     assert all("%" not in arg for arg in jump)
     proxy = "ProxyCommand=" + shlex.join(["/usr/bin/ssh", *jump])
-    client = "~/dutkit --endpoint http://127.0.0.1:28765 --token-file ~/alice.token --output json"
+    port = 18765 if case == "coloc01" else 28765
+    client = f"~/dutkit --endpoint http://127.0.0.1:{port} --token-file ~/alice.token --output json"
     remote = f"set -e; hostname; id -u; {client} connect; {client} devices list"
     host, uid, connected, inventory = call(["ssh", "-o", proxy, *args, remote], user=True).stdout.decode().splitlines()
-    assert host == "dutkit-compute" and uid == "10005"
+    assert host == "dutkit-compute" and uid == ("10004" if case == "coloc01" else "10005")
     mcp, devices = json.loads(connected), json.loads(inventory)
     assert mcp["ok"] and mcp["data"]["mcp_compatible"] and mcp["data"]["tool_count"] > 0
     assert devices["ok"] and len(devices["data"]) == 1
@@ -381,6 +433,7 @@ def main():
                   "compute-start": lambda: start_compute(case), "bastion-verify": lambda: verify_bastion(case),
                   "engineer": lambda: engineer(case), "compute-denial": lambda: machine_denial("compute"),
                   "gateway-denial": lambda: machine_denial("gateway"),
+                  "stop-engineer-tunnel": stop_engineer_tunnel, "bastion-stopped": verify_bastion_stopped,
                   "local-workstation": local_workstation}[phase]()
     print(json.dumps(result))
 

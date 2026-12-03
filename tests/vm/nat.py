@@ -10,7 +10,7 @@ import harness as h
 from lan import Guest, wait_for_hub
 from nat_guest import BASTION_IP, LINKS, PACKAGE_FILE, PACKAGES, WORKSTATION, accesses, private_links, roles, sha
 
-HOSTS = {"bastion": 2224, "gateway": 2222, "compute": 2223}
+HOSTS = {"bastion": 2224, "gateway": 2222, "compute": 2223, "workstation": 2225}
 PORTS = {"gateway": 19120, "compute": 19130, "workstation": 19140}
 
 
@@ -84,13 +84,14 @@ def provision_network_inputs(guests, case):
 def inside_nat(case):
     h.require_container()
     os.umask(0o077)
-    label = f"NAT-{case[-2:]}"
+    family, number = case[:-2], case[-2:]
+    label = f"{family.upper()}-{number}"
     report = {"ok": False, "phase": "seed", "scope": f"Debian13-TCG-generated-{label}"}
-    hosts = {**HOSTS, "workstation": 2225} if case == "nat03" else HOSTS
+    hosts = {role: port for role, port in HOSTS.items() if role == "bastion" or role in private_links(case)}
     vms = {}
     try:
         guests = {role: NatGuest(role, port, case) for role, port in hosts.items()}
-        bastion, gateway, compute = (guests[role] for role in ("bastion", "gateway", "compute"))
+        bastion, compute = (guests[role] for role in ("bastion", "compute"))
         report["boot"], report["phase"] = {}, "boot"
         for guest in guests.values():
             with (guest.directory / "qemu.log").open("wb") as errors:
@@ -111,30 +112,37 @@ def inside_nat(case):
             guest.provision_files()
             identities[guest.role] = guest.phase(guest.role, report)
         assert len({identity["boot_id"] for identity in identities.values()}) == len(guests)
-        hashes = identities["gateway"]["binary_sha256"]
+        hashes = identities["compute"]["binary_sha256"]
         assert all(hashes == identity["binary_sha256"] for identity in identities.values())
         report["phase"] = "fixture-inputs"
         provision_network_inputs(guests, case)
         packages = send_packages(bastion)
         bastion_status = bastion.phase("bastion-start", report)
         assert bastion_status.pop("offline_packages") == packages
-        gateway_status = gateway.phase("gateway-start", report)
-        token = gateway.directory / "alice.token"
-        gateway.from_guest("/fixture/alice.token", token)
-        compute.to_guest((token,), "/fixture/alice.token")
-        token.unlink()
+        gateway_evidence = {}
+        gateway = guests.get("gateway")
+        if gateway is not None:
+            gateway_evidence["gateway"] = gateway.phase("gateway-start", report)
+            token = gateway.directory / "alice.token"
+            gateway.from_guest("/fixture/alice.token", token)
+            compute.to_guest((token,), "/fixture/alice.token")
+            token.unlink()
         compute_status = compute.phase("compute-start", report)
         negatives = compute.phase("compute-denial", report)
-        negatives.update(gateway.phase("gateway-denial", report))
+        if gateway is not None:
+            negatives.update(gateway.phase("gateway-denial", report))
         if WORKSTATION[case] == "compute":
             engineer = compute.phase("local-workstation", report)
         else:
             engineer = guests[WORKSTATION[case]].phase("engineer", report)
         routes = bastion.phase("bastion-verify", report)
-        report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_nat_{case[-2:]}": {
+        if case == "coloc01":
+            compute_status["after_reverse_ssh_stop"] = compute.phase("stop-engineer-tunnel", report)
+            routes.update(bastion.phase("bastion-stopped", report))
+        report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {
             "verified": True, "distinct_boots": True, "roles": {role: roles(case, role) for role in hosts},
             "generated_units_installed_by_fixture": True, "product_nat_apply": False,
-            "bastion": {**bastion_status, **routes}, "gateway": gateway_status, "compute": compute_status,
+            "bastion": {**bastion_status, **routes}, **gateway_evidence, "compute": compute_status,
             "engineer": {**engineer, **negatives}, "offline_package_sha256": packages,
         }}
         report["phase"], report["ok"] = "complete", True

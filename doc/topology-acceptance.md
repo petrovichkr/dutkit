@@ -15,6 +15,8 @@ CLI `bea29309…` и daemon `7f16cf74…`. Отчёт:
 workstation+compute, generated MCP/API forwarding и отсутствие reverse SSH.
 [NAT-03 в четырёх VM](vm-acceptance.md#generated-nat-03-pass) подтвердил
 одновременную работу инженерского SSH и MCP/API через три независимых NAT.
+[COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
+локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 Docker-матрица ниже использует тестовые конфигурации.
 
 ## Актуальный rerun с diagnostics/native-profile release
