@@ -125,6 +125,8 @@ CLI обратился к gateway в живой инженерской SSH-се�
 и последующий разрыв туннеля проверены при сохранении инженерского SSH.
 [Отзыв ключа workstation jump](vm-acceptance.md#отзыв-ключа-workstation-jump-в-nat-03-pass)
 и отдельный разрыв SSH проверены при сохранении MCP на compute.
+[Отзыв инженерского ключа на compute](vm-acceptance.md#отзыв-инженерского-ключа-на-compute-в-nat-03-pass)
+завершил проверку отзыва и отдельного разрыва для четырёх SSH-ключей NAT-03.
 [COLOC-01](vm-acceptance.md#generated-coloc-01-pass) проверен на трёх VM:
 локальный MCP на compute+gateway работал до и после остановки reverse SSH.
 [COLOC-02](vm-acceptance.md#generated-coloc-02-pass) проверен в одной VM:

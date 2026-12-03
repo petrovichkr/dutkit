@@ -673,14 +673,17 @@ def tmux_state(attached, seed=False):
     return {"pane_pid": int(pane[0]), "client_pid": int(pids[0]) if attached else None, "marker_preserved": True}
 
 
-def drop_bastion_connection(role):
-    peer = LINKS[role][2]
-    match = ["state", "established", "sport", "=", ":22", "dst", peer]
+def drop_ssh_connection(*endpoints):
+    match = ["state", "established", "sport", "=", ":22", *endpoints]
     before = call(["ss", "-Htn", *match]).stdout.splitlines()
     assert len(before) == 1
     call(["ss", "-Ktn", *match])
     assert call(["ss", "-Htn", *match]).stdout == b""
     return {"connection_closed": True}
+
+
+def drop_bastion_connection(role):
+    return drop_ssh_connection("dst", LINKS[role][2])
 
 
 def drop_workstation_jump():
@@ -729,11 +732,13 @@ def verify_policy_listeners():
     return {"unapproved_reverse_listener_absent": True, "authorized_reverse_listeners": [REVERSE_MCP, REVERSE_SSH]}
 
 
-def set_machine_key_authorized(role, authorized):
-    keys = Path(f"/home/{role}_forward/.ssh/authorized_keys")
+def set_ssh_key_authorized(role, authorized):
+    login = "fixture_engineer" if role == "engineer" else f"{role}_forward"
+    access = "engineer-compute" if role == "engineer" else f"{role}-bastion"
+    keys = Path(f"/home/{login}/.ssh/authorized_keys")
     backup = Path(f"/root/{role}-authorized-keys-revoked")
     source, destination = (backup, keys) if authorized else (keys, backup)
-    original = Path(f"/root/{role}-bastion.pub").read_bytes()
+    original = Path(f"/root/{access}.pub").read_bytes()
     assert not destination.exists() and source.read_bytes() == original
     os.replace(source, destination)
     assert not source.exists() and destination.read_bytes() == original
@@ -755,12 +760,14 @@ def probe_revoked_compute_key():
     return {**denied, "existing_mcp_tool_count": result["tool_count"]}
 
 
-def probe_revoked_jump_key():
+def probe_revoked_engineer_login(jump_revoked):
     command, jump = engineer_command("nat03")
     fresh = call([*command, "true"], expected=255, user=True)
-    reason = f"{jump[-1]}: Permission denied (publickey)".encode()
+    rejected_target = jump[-1] if jump_revoked else command[-1]
+    reason = f"{rejected_target}: Permission denied (publickey)".encode()
     assert fresh.stdout == b"" and reason in fresh.stderr
-    return {"new_ssh_exit": fresh.returncode, "jump_publickey_denied": True}
+    field = "jump_publickey_denied" if jump_revoked else "compute_publickey_denied"
+    return {"new_ssh_exit": fresh.returncode, field: True}
 
 
 def compute_mcp_probe():
@@ -848,22 +855,26 @@ def main():
                   "forwarding-policy-gateway": lambda: forwarding_policy_denial("gateway"),
                   "forwarding-policy-compute": lambda: forwarding_policy_denial("compute"),
                   "forwarding-policy-workstation": lambda: forwarding_policy_denial("workstation"),
-                  "revoke-compute-key": lambda: set_machine_key_authorized("compute", False),
+                  "revoke-compute-key": lambda: set_ssh_key_authorized("compute", False),
                   "probe-revoked-compute-key": probe_revoked_compute_key,
                   "drop-compute-ssh": lambda: drop_bastion_connection("compute"),
                   "check-revoked-compute-reconnect": check_revoked_reconnect,
                   "check-listeners-after-compute-drop": check_listeners_after_compute_drop,
-                  "restore-compute-key": lambda: set_machine_key_authorized("compute", True),
+                  "restore-compute-key": lambda: set_ssh_key_authorized("compute", True),
                   "recover-compute-key": recover_compute_key,
-                  "revoke-gateway-key": lambda: set_machine_key_authorized("gateway", False),
+                  "revoke-gateway-key": lambda: set_ssh_key_authorized("gateway", False),
                   "probe-revoked-gateway-key": lambda: probe_revoked_machine_key("gateway"),
                   "drop-gateway-ssh": lambda: drop_bastion_connection("gateway"),
                   "check-revoked-gateway-reconnect": check_revoked_gateway_reconnect,
-                  "restore-gateway-key": lambda: set_machine_key_authorized("gateway", True),
+                  "restore-gateway-key": lambda: set_ssh_key_authorized("gateway", True),
                   "gateway-tunnel-restart": lambda: gateway_tunnel("restart"),
-                  "revoke-workstation-key": lambda: set_machine_key_authorized("workstation", False),
-                  "probe-revoked-workstation-key": probe_revoked_jump_key,
-                  "restore-workstation-key": lambda: set_machine_key_authorized("workstation", True),
+                  "revoke-workstation-key": lambda: set_ssh_key_authorized("workstation", False),
+                  "probe-revoked-workstation-key": lambda: probe_revoked_engineer_login(jump_revoked=True),
+                  "restore-workstation-key": lambda: set_ssh_key_authorized("workstation", True),
+                  "revoke-engineer-key": lambda: set_ssh_key_authorized("engineer", False),
+                  "probe-revoked-engineer-key": lambda: probe_revoked_engineer_login(jump_revoked=False),
+                  "drop-engineer-ssh": lambda: drop_ssh_connection("src", "127.0.0.1", "dst", "127.0.0.1"),
+                  "restore-engineer-key": lambda: set_ssh_key_authorized("engineer", True),
                   "compute-mcp-probe": compute_mcp_probe,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,

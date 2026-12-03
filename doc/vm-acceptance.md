@@ -312,6 +312,29 @@ python3 -B tests/vm/harness.py --nat-03 --workstation-key-revocation \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Отзыв инженерского ключа на compute в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-1paax2sn/report.json`, поле
+`generated_nat_03.engineer.compute_key_revocation`: `phase=complete`. Fixture
+временно удалил `authorized_keys` инженера на compute. Новый SSH через
+рабочий bastion дошёл до compute, где получил `Permission denied (publickey)`
+и код `255`. Уже открытый инженерский shell остался тем же и получил
+**11 MCP-инструментов**.
+
+Fixture отдельно закрыл единственное loopback TCP-соединение к `sshd`
+на compute, принадлежавшее этой сессии. Клиент завершился с кодом `255`,
+новый вход ещё отклонялся. Оба reverse listeners на bastion остались доступны,
+а `dutkit connect` на compute по-прежнему получил **11 MCP-инструментов**.
+После возврата исходного `authorized_keys` новый инженерский SSH получил
+**11 инструментов и 1 объект inventory** без перезапуска туннелей.
+Все четыре QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --engineer-key-revocation \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

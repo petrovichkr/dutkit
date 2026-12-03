@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 engineer key revocation on compute passed
+  (`/tmp/opencode/dutkit-vm-1paax2sn/report.json`). Fresh logins reached compute
+  via bastion and failed public-key authentication; the existing shell still
+  got 11 MCP tools. Closing its loopback SSH socket left both reverse
+  listeners and compute MCP active. Restoring authorization recovered the
+  engineer login. Native Rust 506, Python 157; four-guest cleanup passed.
 - NAT-03 workstation jump key revocation passed
   (`/tmp/opencode/dutkit-vm-_bdx33ix/report.json`). Fresh jump authentication
   failed while the same shell still got 11 MCP tools. Closing the workstation

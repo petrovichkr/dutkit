@@ -230,27 +230,32 @@ def compute_key_revocation(guests, report, expected_unit):
                               "generated_unit_unchanged": True}}
 
 
-def workstation_key_revocation(guests, report):
+def engineer_login_key_revocation(guests, report, key):
     workstation, compute, bastion = (guests[role] for role in ("workstation", "compute", "bastion"))
+    key_host = bastion if key == "workstation" else compute
+    disconnect_phase = "drop-workstation-jump" if key == "workstation" else "drop-engineer-ssh"
+    probe_phase = f"probe-revoked-{key}-key"
     report["phase"] = "engineer-continuity-baseline"
     with engineer_session(workstation) as session:
         try:
             pid, before = engineer_probe(session, 0)
-            removed = bastion.phase("revoke-workstation-key", report)
+            removed = key_host.phase(f"revoke-{key}-key", report)
             try:
-                denied = workstation.phase("probe-revoked-workstation-key", report)
-                report["phase"] = "engineer-continuity-after-jump-key-revocation"
+                denied = workstation.phase(probe_phase, report)
+                report["phase"] = "engineer-continuity-after-key-revocation"
                 existing_pid, existing = engineer_probe(session, 0)
                 assert existing_pid == pid and existing == before
-                dropped = bastion.phase("drop-workstation-jump", report)
-                report["phase"] = "wait-for-revoked-jump-disconnect"
+                dropped = key_host.phase(disconnect_phase, report)
+                report["phase"] = "wait-for-revoked-engineer-disconnect"
                 disconnected_exit = session.wait(timeout=15)
                 assert disconnected_exit == 255
-                still_denied = workstation.phase("probe-revoked-workstation-key", report)
+                still_denied = workstation.phase(probe_phase, report)
                 during = compute.phase("compute-mcp-probe", report)
+                if key == "engineer":
+                    dropped.update(bastion.phase("bastion-mcp-on", report))
             finally:
                 previous_phase = report["phase"]
-                restored = bastion.phase("restore-workstation-key", report)
+                restored = key_host.phase(f"restore-{key}-key", report)
                 report["phase"] = previous_phase
         finally:
             if session.poll() is None:
@@ -350,7 +355,9 @@ def inside_nat(case, nat_fault=None):
         elif nat_fault == "gateway-key-revocation":
             gateway_evidence["gateway"]["key_revocation"] = gateway_outage(guests, report, revoke_key=True)
         elif nat_fault == "workstation-key-revocation":
-            engineer["jump_key_revocation"] = workstation_key_revocation(guests, report)
+            engineer["jump_key_revocation"] = engineer_login_key_revocation(guests, report, "workstation")
+        elif nat_fault == "engineer-key-revocation":
+            engineer["compute_key_revocation"] = engineer_login_key_revocation(guests, report, "engineer")
         elif case == "nat03" and nat_fault is None:
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {
