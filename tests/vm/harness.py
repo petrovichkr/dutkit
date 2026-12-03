@@ -71,7 +71,7 @@ NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
 LAN01_CHECKS = ("reverse-policy", "host-key-mismatch", "wrong-client-key", "local-port-conflict",
                 "tunnel-auth", "engineer-outage", "transport-outage", "sftp-policy", "pty-policy",
                 "agent-forwarding-policy", "x11-forwarding-policy", "tun-forwarding-policy",
-                "mcp-lease-ttl", "mcp-lease-restart")
+                "mcp-lease-ttl", "mcp-lease-restart", "compute-key-revocation")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -462,6 +462,9 @@ def main():
                             help="with --lan-01, verify MCP lease contention and expiry through the installed tunnel")
     lan_checks.add_argument("--lan-mcp-lease-restart", dest="lan_check", action="store_const", const="mcp-lease-restart",
                             help="with --lan-01, verify MCP lease invalidation after a mock daemon restart")
+    lan_checks.add_argument("--lan-compute-key-revocation", dest="lan_check", action="store_const",
+                            const="compute-key-revocation",
+                            help="with --lan-01, verify compute SSH key revocation and tunnel recovery")
     topology.add_argument("--nat-01", action="store_true",
                           help="run generated SSH units and policies behind two isolated guest NATs")
     topology.add_argument("--nat-02", action="store_true",
@@ -634,6 +637,8 @@ def main():
                 raise RuntimeError("required LAN-01 MCP lease and TTL check was not exercised")
             if args.lan_check == "mcp-lease-restart" and not lan01["compute"]["mcp_lease_restart"]["verified"]:
                 raise RuntimeError("required LAN-01 MCP lease restart check was not exercised")
+            if args.lan_check == "compute-key-revocation" and not lan01["compute"]["key_revocation"]["verified"]:
+                raise RuntimeError("required LAN-01 compute key revocation was not exercised")
             for case in ("generated-unit-execution", "compute-os-setup"):
                 report["not_verified"].remove(case)
             report["not_verified"].extend(("product-gateway-provisioning", "distributed-NAT-or-co-location"))

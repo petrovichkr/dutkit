@@ -157,6 +157,24 @@ def verify_transport_outage(workstation, compute, report):
             "during": {**stopped, **during}, "after": {**restarted, **after}}
 
 
+def verify_compute_key_revocation(gateway, compute, report, expected_unit):
+    removed = gateway.phase("revoke-compute-key", report)
+    try:
+        before = compute.phase("probe-revoked-compute-key", report)
+        dropped = gateway.phase("drop-compute-ssh", report)
+        denied = compute.phase("check-revoked-compute-reconnect", report)
+    finally:
+        previous_phase = report["phase"]
+        restored = gateway.phase("restore-compute-key", report)
+        report["phase"] = previous_phase
+    recovered = compute.phase("recover-compute-key", report)
+    assert recovered["unit_sha256"] == expected_unit
+    assert recovered["mcp_tool_count"] == before["mcp_tool_count"]
+    return {"verified": True, **removed, **restored, "before_disconnect": before,
+            "after_disconnect": {**dropped, **denied},
+            "after_restore": {"mcp_tool_count": recovered["mcp_tool_count"], "generated_unit_unchanged": True}}
+
+
 def verify_engineer_tmux(workstation, compute, disconnect_host, disconnect_phase, report):
     def attach(phase):
         return subprocess.Popen(workstation.command(phase), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
@@ -255,6 +273,9 @@ def inside_lan(check=None):
             compute_status["gateway_host_key_mismatch"] = compute.phase("gateway-host-key-mismatch", report)
         elif check == "wrong-client-key":
             compute_status["wrong_client_key"] = compute.phase("wrong-client-key", report)
+        elif check == "compute-key-revocation":
+            compute_status["key_revocation"] = verify_compute_key_revocation(
+                gateway, compute, report, compute_status["generated_unit_sha256"])
         elif check == "local-port-conflict":
             compute_status["local_port_conflict"] = compute.phase("local-port-conflict", report)
         elif check == "tunnel-auth":
@@ -284,6 +305,8 @@ def inside_lan(check=None):
             gateway_status["pty_policy"] = {"verified": True, **policy, **denied}
         else:
             workstation_status = workstation.phase("workstation-connect", report)
+        if check == "compute-key-revocation":
+            assert workstation_status["mcp_tool_count"] == compute_status["key_revocation"]["after_restore"]["mcp_tool_count"]
         if check == "engineer-outage":
             workstation_status["engineer_outage"] = verify_engineer_tmux(
                 workstation, compute, compute, "drop-lan-engineer-ssh", report)

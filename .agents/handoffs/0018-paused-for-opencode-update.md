@@ -7,6 +7,13 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 compute machine key revocation passed
+  (`/tmp/opencode/dutkit-vm-_hh6_wvm/report.json`). A fresh connection got
+  public-key denial while the installed tunnel still exposed 11 MCP tools.
+  Closing that socket caused the unit's retry to fail and MCP connect to
+  exit 5. Restoring the original key and restarting the unchanged unit
+  restored 11 tools; the mock daemon kept its PID. Native Rust 506,
+  Python 157; three-guest cleanup passed.
 - LAN-01 MCP lease recovery after daemon restart passed
   (`/tmp/opencode/dutkit-vm-dfw0dxvn/report.json`). Restarting the mock
   daemon during an active lease kept the SQLite inode and installed SSH PID.

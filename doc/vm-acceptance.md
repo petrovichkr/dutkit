@@ -885,6 +885,27 @@ python3 -B tests/vm/harness.py --lan-01 --lan-mcp-lease-restart \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Отзыв машинного ключа compute в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-_hh6_wvm/report.json`, поле
+`three_guest_lan_01.compute.key_revocation`: `phase=complete`. После удаления
+ключа из `authorized_keys` на gateway новый SSH-вход с тем же ключом получил
+`Permission denied (publickey)` и код `255`. Через уже открытый туннель CLI
+по-прежнему получил 11 MCP-инструментов; PID транспорта не изменился.
+
+Затем fixture закрыл ровно одно соединение `192.0.2.20 → 192.0.2.10:22`.
+Автоматический повторный вход штатного unit был отклонён, локальный listener
+исчез, и `dutkit connect` вернул `5`. После возврата исходного ключа и
+перезапуска того же unit CLI на compute и в инженерской сессии с workstation
+снова получил 11 MCP-инструментов. Содержимое unit и PID mock gateway
+сохранились. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-compute-key-revocation \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase

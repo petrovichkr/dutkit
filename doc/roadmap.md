@@ -128,6 +128,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 проверены MCP-вызовами двух пользователей через установленный local forward.
 [Перезапуск gateway при активной аренде в LAN-01](vm-acceptance.md#аренда-через-mcp-после-перезапуска-gateway-в-lan-01-pass)
 проверен через тот же проброс: прежняя аренда отклонена до TTL, новую можно взять.
+[Отзыв машинного ключа compute в LAN-01](vm-acceptance.md#отзыв-машинного-ключа-compute-в-lan-01-pass)
+проверен отдельно от разрыва туннеля; возврат ключа восстановил доступ к MCP.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным

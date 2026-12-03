@@ -198,6 +198,46 @@ def compute_machine_target():
     return args[:args.index("-N")], target
 
 
+def set_compute_key_authorized(authorized):
+    keys = Path("/home/fixture_forward/.ssh/authorized_keys")
+    backup = Path("/root/lan-compute-authorized-keys-revoked")
+    source, destination = (backup, keys) if authorized else (keys, backup)
+    original = Path("/root/machine.pub").read_bytes()
+    assert not destination.exists() and source.read_bytes() == original
+    os.replace(source, destination)
+    assert not source.exists() and destination.read_bytes() == original
+    return {"original_authorized_key_restored" if authorized else "authorized_key_removed": True}
+
+
+def probe_revoked_compute_key():
+    pid = running_unit_pid(TRANSPORT_UNIT)
+    prefix, target = compute_machine_target()
+    rejected = call(["ssh", "-o", "ControlPath=none", *prefix, target, "true"], expected=255, user=True)
+    assert rejected.stdout == b"" and b"Permission denied (publickey)" in rejected.stderr
+    connected = forwarded_cli("connect")
+    assert connected["mcp_compatible"] and connected["tool_count"] > 0
+    assert running_unit_pid(TRANSPORT_UNIT) == pid
+    return {"new_ssh_exit": rejected.returncode, "new_ssh_publickey_denied": True,
+            "existing_transport_pid_unchanged": True, "mcp_tool_count": connected["tool_count"]}
+
+
+def check_revoked_compute_reconnect():
+    wait_unit_journal(TRANSPORT_UNIT, b"Permission denied (publickey)", b"status=255/")
+    assert call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout == b""
+    forwarded_cli("connect", expected=5)
+    return {"reconnect_denied": True, "local_forward_listener": False, "connect_exit": 5}
+
+
+def recover_compute_key():
+    call(["systemctl", "restart", TRANSPORT_UNIT])
+    wait_forwarded({})
+    listener, = call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout.splitlines()
+    assert listener.split()[3] == b"127.0.0.1:28765"
+    connected = forwarded_cli("connect")
+    assert connected["mcp_compatible"] and connected["tool_count"] > 0
+    return {"mcp_tool_count": connected["tool_count"], "unit_sha256": sha(UNIT_PATH)}
+
+
 def compute_reverse_denial():
     prefix, target = compute_machine_target()
     pid_command = ["systemctl", "show", "-p", "MainPID", "--value", TRANSPORT_UNIT]
@@ -736,6 +776,13 @@ def main():
                   "workstation-pty": lambda: workstation_connect(request_pty=True),
                   "gateway-host-key-mismatch": gateway_host_key_mismatch,
                   "wrong-client-key": compute_wrong_client_key,
+                  "revoke-compute-key": lambda: set_compute_key_authorized(False),
+                  "probe-revoked-compute-key": probe_revoked_compute_key,
+                  "drop-compute-ssh": lambda: drop_ssh_connection(
+                      "src", LAN["gateway"][0], "dst", LAN["compute"][0]),
+                  "check-revoked-compute-reconnect": check_revoked_compute_reconnect,
+                  "restore-compute-key": lambda: set_compute_key_authorized(True),
+                  "recover-compute-key": recover_compute_key,
                   "local-port-conflict": compute_local_port_conflict,
                   "tunnel-auth": tunnel_auth,
                   "issue-second-tester": issue_second_tester,
