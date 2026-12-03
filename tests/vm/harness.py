@@ -265,6 +265,9 @@ def inside():
         options[options.index("-p")] = "-P"
         run(["scp", *options, "/fixture/dutkit", "/fixture/dutkitd", "/opt/vm/guest.py",
              "/opt/vm/lab.toml", "root@127.0.0.1:/fixture/"], timeout=60)
+        if Path("/fixture/release-inputs").is_dir():
+            run(["scp", *options, "-r", "/fixture/release-inputs",
+                 "root@127.0.0.1:/fixture/"], timeout=60)
         packages = fixture_package_files(Path("/opt/vm/packages"))
         index = [{"file": path.name, "size_bytes": path.stat().st_size,
                   "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in packages]
@@ -284,10 +287,14 @@ def inside():
             raise RuntimeError("required product OS setup was not exercised")
         if os.environ.get("DUTKIT_VM_REQUIRE_OS_UNINSTALL") == "1" and not report["guest"].get("product_os_uninstall", {}).get("verified"):
             raise RuntimeError("required product OS uninstall was not exercised")
+        if Path("/fixture/release-inputs").is_dir() and not report["guest"].get("release_switch", {}).get("verified"):
+            raise RuntimeError("required product release switch was not exercised")
         if report["guest"].get("os_setup", {}).get("verified") is True:
             report["scope"] = "Debian13-TCG-product-compute-LAN-setup"
         if report["guest"].get("product_os_uninstall", {}).get("verified") is True:
             report["scope"] = "Debian13-TCG-product-compute-LAN-setup-and-uninstall"
+        if report["guest"].get("release_switch", {}).get("verified") is True:
+            report["scope"] = "Debian13-TCG-private-mock-release-switch"
         installed = report["guest"].get("fixture_packages")
         if installed is not None and installed["sha256"] != {item["file"]: item["sha256"] for item in index}:
             raise RuntimeError("guest fixture package hashes differ from tools image")
@@ -340,6 +347,36 @@ def archive_files(destination, entries):
             archive.addfile(item, io.BytesIO(data))
 
 
+def upgrade_fixture_entries(root):
+    if root.is_symlink():
+        raise ValueError("unsafe frozen upgrade fixture directory")
+    root = root.resolve(strict=True)
+    if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o7777 != 0o700:
+        raise ValueError("unsafe frozen upgrade fixture directory")
+    for subdir in ("baseline", "candidate", "negative"):
+        directory = root / subdir
+        if (directory.is_symlink() or not directory.is_dir()
+                or directory.stat().st_uid != os.getuid()
+                or directory.stat().st_mode & 0o7777 != 0o700):
+            raise ValueError("unsafe frozen upgrade fixture directory")
+    names = ["trust.toml"] + [
+        f"{slot}/{name}" for slot in ("baseline", "candidate")
+        for name in ("manifest.toml", "manifest.ed25519", "dutkit", "dutkitd")
+    ] + [
+        f"negative/{tag}.{extension}" for tag in ("arch", "schema")
+        for extension in ("toml", "ed25519")
+    ]
+    entries = []
+    for name in names:
+        path = root / name
+        limit = 128 * 1024 ** 2 if path.name.startswith("dutkit") else 16_384
+        if not path.is_file() or path.is_symlink() or path.stat().st_nlink != 1 or path.stat().st_size > limit:
+            raise ValueError("unsafe frozen upgrade fixture")
+        entries.append(("fixture/release-inputs/" + name, path,
+                        0o700 if path.name.startswith("dutkit") else 0o600))
+    return entries
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dutkit", type=Path, required=True)
@@ -349,7 +386,11 @@ def main():
                         help="fail rather than accept manual fallback when the new product profile is absent")
     parser.add_argument("--require-os-uninstall", action="store_true",
                         help="fail unless the product uninstall and interruption cases ran")
+    parser.add_argument("--upgrade-fixtures", type=Path,
+                        help="run the private upgrade suite with two independently signed frozen pairs")
     args = parser.parse_args()
+    if args.upgrade_fixtures is not None and (args.require_os_setup or args.require_os_uninstall):
+        parser.error("release switch acceptance uses a separate guest run")
     os.umask(0o077)
     temporary_parent = "/tmp/opencode" if Path("/tmp/opencode").is_dir() else None
     owned = Path(tempfile.mkdtemp(prefix="dutkit-vm-", dir=temporary_parent))
@@ -401,8 +442,10 @@ def main():
             raise RuntimeError("actual container isolation does not match the reviewed policy")
         report["container_isolation_verified"] = True
         payload = owned / "payload.tar"
-        archive_files(payload, [("fixture/" + binary, owned / binary, 0o700)
-                                for binary in ("dutkit", "dutkitd")])
+        entries = [("fixture/" + binary, owned / binary, 0o700) for binary in ("dutkit", "dutkitd")]
+        if args.upgrade_fixtures is not None:
+            entries.extend(upgrade_fixture_entries(args.upgrade_fixtures))
+        archive_files(payload, entries)
         with payload.open("rb") as stream:
             run(["docker", "cp", "--archive", "-", name + ":/"], stdin=stream)
         report["phase"] = "VM-execution"

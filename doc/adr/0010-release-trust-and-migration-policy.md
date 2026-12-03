@@ -3,8 +3,10 @@
 Статус: **частично принято владельцем 2026-12-02**: offline Ed25519 bundle,
 явно закреплённый администратором public key и только verification/review-only
 upgrade plan. Первый срез принимает только runtime schema 3, без автоматической
-миграции и restore старой БД. Host installer, фактическое применение upgrade,
-rotation/retention и дальнейшая migration policy остаются **предложениями**.
+миграции и restore старой БД. Отдельный узкий профиль применения и отката
+пары mock-релизов согласован в [ADR 0013](0013-private-mock-release-switch.md).
+Общий host installer, production trust root, rotation/retention и дальнейшая
+migration policy остаются **предложениями**.
 
 ## Контекст
 

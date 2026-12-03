@@ -85,7 +85,7 @@ fn exact_approval(answer: &[u8], digest: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn confirm(review: &impl serde::Serialize, digest: &str) -> Result<(), Value> {
+pub(crate) fn confirm(review: &impl serde::Serialize, digest: &str) -> Result<(), Value> {
     let declined = || error_value(OsSetupError::Declined);
     {
         let mut tty = std::io::stderr().lock();

@@ -489,7 +489,7 @@ def displayed_setup_digest(terminal):
     return digests[0]
 
 
-def setup_pty(args, approve, timeout=20, before_answer=None, interruption=None):
+def setup_pty(args, approve, timeout=20, before_answer=None, interruption=None, uid=None):
     import errno
     import pty
     import selectors
@@ -507,7 +507,8 @@ def setup_pty(args, approve, timeout=20, before_answer=None, interruption=None):
         attributes[3] &= ~termios.ECHO
         termios.tcsetattr(slave, termios.TCSANOW, attributes)
         process = subprocess.Popen(args, stdin=slave, stderr=slave, stdout=subprocess.PIPE,
-                                   env=ENV, start_new_session=True)
+                                   env=ENV, start_new_session=True,
+                                   **({} if uid is None else {"user": uid, "group": uid, "extra_groups": []}))
         os.close(slave)
         slave = None
         selector.register(master, selectors.EVENT_READ, "terminal")
@@ -635,7 +636,8 @@ def interrupt_uninstall(process, worker, journal, checkpoint, syscall):
                 success = struct.unpack_from("=q", info, 24)[0] == 0
                 if success and journal.exists():
                     records = journal.read_bytes().splitlines()
-                    if records[-1:] == [json.dumps(checkpoint).encode()]:
+                    matched = checkpoint() if callable(checkpoint) else records[-1:] == [json.dumps(checkpoint).encode()]
+                    if matched:
                         os.kill(process, signal.SIGKILL)
                         assert os.WIFSIGNALED(os.waitpid(worker, 0x40000000)[1])
                         reached = True
@@ -1079,6 +1081,269 @@ def product_os_setup(report, topology, unit_bytes, unit_path):
     wait_forwarded(report)
 
 
+def product_release_switch(report):
+    import shutil
+    import signal
+    import tomllib
+
+    require_guest(sys.argv[1] if len(sys.argv) == 2 else "")
+    uid = 10001
+    inputs = FIXTURE / "release-inputs"
+    installation = FIXTURE / "release-under-test"
+    slots = installation / "slots"
+    runtime = installation / "runtime"
+    archives = FIXTURE / "release-test-evidence"
+    for path in (inputs, inputs / "baseline", inputs / "candidate", installation, slots, runtime, archives):
+        path.mkdir(mode=0o700, exist_ok=path.is_relative_to(inputs))
+        path.chmod(0o700)
+        os.chown(path, uid, uid)
+
+    def write(path, data):
+        path.write_bytes(data)
+        path.chmod(0o600)
+        os.chown(path, uid, uid)
+
+    def put(path, data):
+        write(path, json.dumps(data).encode())
+
+    def sha(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    pin = inputs / "trust.toml"
+    base = sha(inputs / "baseline/manifest.toml")
+    candidate = sha(inputs / "candidate/manifest.toml")
+    public = tomllib.loads(pin.read_text())["public_key_ed25519"]
+    key_sha = hashlib.sha256(bytes.fromhex(public)).hexdigest()
+    shutil.copytree(inputs / "baseline", slots / base)
+    call(["chown", "-R", f"{uid}:{uid}", str(slots / base)])
+    pointer = installation / "active.json"
+    pending = installation / "switch.pending"
+    receipt = FIXTURE / "upgrade-backup.json"
+    write(installation / "maintenance.lock", b"")
+    put(pointer, {"schema": 1, "generation": 0, "active": base, "previous": None})
+    policy_path = installation / "compatibility.json"
+    policy = {"schema": 1, "key_sha256": key_sha, "baseline": base, "candidate": candidate}
+    put(policy_path, policy)
+    write(installation / "lab.toml", (FIXTURE / "lab.toml").read_bytes().replace(b"18765", b"19765"))
+    write(installation / "credentials.json", (FIXTURE / "credentials.json").read_bytes())
+    write(installation / "fixtures.json", (FIXTURE / "fixtures.json").read_bytes())
+    original_config = component_logs_fingerprints(
+        (installation / "lab.toml", installation / "credentials.json", installation / "fixtures.json"))
+    instance = [str(FIXTURE / "dutkit"), "--output", "json", "upgrade", "--installation-dir",
+                str(installation), "--trusted-key-file", str(pin)]
+    upgrade = instance + ["--bundle-dir", str(inputs / "candidate"), "--backup-receipt", str(receipt)]
+    rollback = instance + ["--rollback", "--backup-receipt", str(receipt)]
+    recover = instance + ["--recover"]
+    daemon = None
+
+    def state():
+        return json.loads(pointer.read_bytes())
+
+    def job_cli(*args, expected=0):
+        pair_cli = str(slots / state()["active"] / "dutkit")
+        result = call([pair_cli, "--endpoint", "http://127.0.0.1:19765",
+                       "--token-file", str(FIXTURE / "alice.token"), "--timeout", "2",
+                       "--output", "json", *args], expected=expected, user=True)
+        return json.loads(result.stdout)["data"]
+
+    def assert_pair(digest, source):
+        assert state()["active"] == digest
+        location = slots / digest
+        asserted = tomllib.loads((inputs / source / "manifest.toml").read_text())
+        assert sha(location / "manifest.toml") == digest
+        for artifact in asserted["artifacts"]:
+            assert sha(location / artifact["name"]) == artifact["sha256"]
+
+    def start():
+        nonlocal daemon
+        daemon = subprocess.Popen(instance + ["--serve"], env=ENV, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, user=uid, group=uid, extra_groups=[])
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and daemon.poll() is None:
+            try:
+                assert job_cli("health")["backend"] == "mock"
+                assert job_cli("connect")["mcp_compatible"] is True
+                return
+            except CommandFailure:
+                time.sleep(0.1)
+        raise RuntimeError("guarded mock gateway not ready")
+
+    def stop():
+        nonlocal daemon
+        daemon.send_signal(signal.SIGTERM)
+        assert daemon.wait(timeout=10) == 0
+        daemon = None
+        run = json.loads((installation / "gateway.run").read_bytes())
+        assert run["clean"] is True
+        # Offline fixture backup; no product CLI reads or restores these files.
+        for source in (runtime / "runtime.sqlite", installation / "lab.toml"):
+            shutil.copyfile(source, archives / f"backup-{run['serial']}-{source.name}")
+        put(receipt, {"schema": 1, "generation": state()["generation"],
+                      "run_serial": run["serial"], "offline_backup_confirmed": True})
+
+    def unchanged_runtime():
+        return component_logs_fingerprints((runtime / "runtime.sqlite",))
+
+    def perform(args, expected=0, approve=True, **kwargs):
+        result = setup_pty(args + ["--apply"], approve=approve, uid=uid, **kwargs)
+        assert result.returncode == expected
+        return result
+
+    def error(args, code, rc=4):
+        result = call(args, expected=rc, user=True)
+        assert json.loads(result.stdout or result.stderr)["error"]["code"] == code
+
+    def exchange(key):
+        lease = job_cli("lease", "acquire", "bench-uart-01")["lease_id"]
+        args = ["uart", "test-exchange", "bench-uart-01", "--lease-id", lease,
+                "--profile", "mock-loopback-v1", "--idempotency-key", key]
+        job = job_cli(*args)["job_id"]
+        deadline = time.monotonic() + 8
+        while job_cli("jobs", "status", job)["state"] != "succeeded":
+            assert time.monotonic() < deadline
+            time.sleep(0.06)
+        job_cli("lease", "release", lease)
+        return args, job
+
+    try:
+        report["phase"] = "release-switch-baseline-and-maintenance"
+        assert_pair(base, "baseline")
+        start()
+        error(upgrade + ["--plan"], "BUSY")
+        before_job = exchange("before-release-switch")
+        stop()
+        frozen_db = unchanged_runtime()
+        assert (installation / "gateway.run").is_file()
+        error(upgrade + ["--apply"], "INTERACTIVE_REQUIRED", rc=2)
+        assert perform(upgrade, expected=7, approve=False).approval_sent is False
+        assert state()["generation"] == 0 and not pending.exists()
+        raced = perform(upgrade, expected=4, before_answer=start)
+        assert json.loads(raced.stdout)["error"]["code"] == "BUSY"
+        assert state()["generation"] == 0 and not pending.exists()
+        stop()
+        frozen_db = unchanged_runtime()
+        foreign = slots / candidate
+        foreign.mkdir(mode=0o700)
+        os.chown(foreign, uid, uid)
+        write(foreign / "foreign", b"fixture marker")
+        error(upgrade + ["--plan"], "CONFLICT")
+        assert (foreign / "foreign").read_bytes() == b"fixture marker"
+        foreign.rename(archives / "foreign-slot")
+        put(policy_path, {**policy, "candidate": "0" * 64})
+        error(upgrade + ["--plan"], "CONFLICT")
+        put(policy_path, policy)
+        signature = inputs / "candidate/manifest.ed25519"
+        original_signature = signature.read_bytes()
+        write(signature, bytes([original_signature[0] ^ 1]) + original_signature[1:])
+        error(upgrade + ["--plan"], "INVALID_ARGUMENT", rc=2)
+        write(signature, original_signature)
+        original_pin = pin.read_bytes()
+        write(pin, original_pin.replace(public.encode(), b"01" * 32))
+        error(upgrade + ["--plan"], "INVALID_ARGUMENT", rc=2)
+        write(pin, original_pin)
+        candidate_daemon = inputs / "candidate/dutkitd"
+        original_daemon = candidate_daemon.read_bytes()
+        write(candidate_daemon, bytes([original_daemon[0] ^ 1]) + original_daemon[1:])
+        error(upgrade + ["--plan"], "INVALID_ARGUMENT", rc=2)
+        write(candidate_daemon, original_daemon)
+        candidate_manifest = inputs / "candidate/manifest.toml"
+        original_manifest = candidate_manifest.read_bytes()
+        for field in ("arch", "schema"):
+            write(candidate_manifest, (inputs / f"negative/{field}.toml").read_bytes())
+            write(signature, (inputs / f"negative/{field}.ed25519").read_bytes())
+            error(upgrade + ["--plan"], "INVALID_ARGUMENT", rc=2)
+        write(candidate_manifest, original_manifest)
+        write(signature, original_signature)
+        checkpoints = []
+
+        def interrupted(name, ready, active, discard):
+            report["phase"] = "release-switch-interruption-" + name
+            perform(upgrade, expected=-9, interruption=(pending, ready, 74))
+            assert pending.is_file() and state()["active"] == active
+            error(upgrade + ["--plan"], "NEEDS_RECOVERY")
+            error(instance + ["--serve"], "NEEDS_RECOVERY")
+            assert unchanged_runtime() == frozen_db
+            recorded = pending.read_bytes()
+            journal = json.loads(recorded)
+            journal["before"]["generation"] += 50
+            put(pending, journal)
+            refused = pending.read_bytes()
+            error(recover + ["--plan"], "NEEDS_RECOVERY")
+            error(instance + ["--serve"], "NEEDS_RECOVERY")
+            assert pending.read_bytes() == refused
+            write(pending, recorded)
+            observed = json.loads(call(recover + ["--plan"], user=True).stdout)["data"]
+            assert observed["active"] == active and observed["switch_required"] is False
+            perform(recover)
+            assert not pending.exists() and unchanged_runtime() == frozen_db
+            assert_pair(active, "baseline" if active == base else "candidate")
+            for path in discard:
+                path.rename(archives / (name + "-" + path.name))
+            checkpoints.append(name)
+
+        interrupted("partial-pair", lambda: (foreign / "dutkit").is_file()
+                    and not (foreign / "dutkitd").exists(), base, [foreign])
+        next_pointer = installation / "next-1"
+        interrupted("before-pointer", next_pointer.is_file, base, [foreign, next_pointer])
+        report["phase"] = "release-switch-apply"
+        applied = json.loads(perform(upgrade).stdout)
+        assert applied["applied"] and applied["data"]["activation_verified"] is False
+        assert unchanged_runtime() == frozen_db
+        assert_pair(candidate, "candidate")
+        start()
+        assert job_cli("jobs", "status", before_job[1])["state"] == "succeeded"
+        after_job = exchange("after-release-switch")
+        stop()
+        frozen_db = unchanged_runtime()
+        report["phase"] = "release-switch-rollback"
+        perform(rollback)
+        assert_pair(base, "baseline")
+        assert unchanged_runtime() == frozen_db
+        start()
+        for args, job in (before_job, after_job):
+            assert job_cli("jobs", "status", job)["state"] == "succeeded"
+            assert job_cli(*args)["job_id"] == job
+        stop()
+        frozen_db = unchanged_runtime()
+        foreign.rename(archives / "previously-rolled-back-candidate")
+        interrupted("after-pointer", lambda: state()["active"] == candidate, candidate, [])
+        start()
+        children = {int(pid) for task in Path(f"/proc/{daemon.pid}/task").iterdir()
+                    for pid in (task / "children").read_text().split()}
+        assert len(children) == 1
+        child = children.pop()
+        assert Path(f"/proc/{child}/exe").resolve() == slots / candidate / "dutkitd"
+        daemon.kill()
+        assert daemon.wait(timeout=10) == -9
+        daemon = None
+        try:
+            error(rollback + ["--plan"], "BUSY")
+        finally:
+            os.kill(child, signal.SIGKILL)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            refused = call(rollback + ["--plan"], expected=4, user=True)
+            if json.loads(refused.stdout)["error"]["code"] == "NEEDS_RECOVERY":
+                break
+            time.sleep(0.04)
+        else:
+            raise RuntimeError("unclean launcher stop did not fail closed")
+        assert component_logs_fingerprints(
+            (installation / "lab.toml", installation / "credentials.json", installation / "fixtures.json")) == original_config
+        report["release_switch"] = {
+            "verified": True, "pair_hashes_verified": True, "active_gateway_holds_lock": True,
+            "runtime_unchanged_during_switches": True, "health_and_mcp_after_explicit_start": True,
+            "jobs_and_idempotency_survive_rollback": True, "process_exits": checkpoints,
+            "concurrent_launch_and_unclean_stop_blocked": True,
+            "wrong_signer_signature_artifact_arch_schema_rejected": True,
+            "ambiguous_journal_preserved": True, "daemon_retains_lock_after_launcher_exit": True,
+        }
+    finally:
+        if daemon is not None and daemon.poll() is None:
+            daemon.terminate()
+            daemon.wait(timeout=10)
+
+
 def main():
     require_guest(sys.argv[1] if len(sys.argv) == 2 else "")
     os.umask(0o077)
@@ -1210,9 +1475,13 @@ def main():
                    "--cursor", logs["next_cursor"], expected=2)["error"]["code"] == "INVALID_ARGUMENT"
         cli("lease", "release", fresh)
         report["checks"].append("stop-no-autostart-restart-invalidates-lease-cursor-durable-job-key")
-        generated_transport(report)
+        if (FIXTURE / "release-inputs").is_dir():
+            product_release_switch(report)
+        else:
+            generated_transport(report)
         call(["systemctl", "stop", UNIT])
-        component_logs_acceptance(report, help_text)
+        if not (FIXTURE / "release-inputs").is_dir():
+            component_logs_acceptance(report, help_text)
         report["phase"] = "fail-closed-startup"
         original = (FIXTURE / "lab.toml").read_bytes()
         (FIXTURE / "lab.toml").write_bytes(b"not valid TOML !!!!")

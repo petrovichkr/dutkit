@@ -8,7 +8,8 @@ use rustix::{
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
+    os::fd::AsRawFd,
     path::{Component, Path, PathBuf},
 };
 
@@ -18,7 +19,7 @@ const DIR_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-fn absolute(path: &Path) -> Result<PathBuf, ReleaseError> {
+pub(super) fn absolute(path: &Path) -> Result<PathBuf, ReleaseError> {
     let path = if path.is_absolute() {
         path.to_owned()
     } else {
@@ -35,7 +36,7 @@ fn absolute(path: &Path) -> Result<PathBuf, ReleaseError> {
     Ok(path.components().collect())
 }
 
-fn directory(path: &Path) -> Result<OwnedFd, ReleaseError> {
+pub(super) fn directory(path: &Path) -> Result<OwnedFd, ReleaseError> {
     let mut fd = open("/", DIR_FLAGS, Mode::empty()).map_err(|_| ReleaseError::UnsafeInput)?;
     for component in path.components() {
         if let Component::Normal(name) = component {
@@ -52,7 +53,7 @@ fn directory(path: &Path) -> Result<OwnedFd, ReleaseError> {
     Ok(fd)
 }
 
-fn same(a: &Stat, b: &Stat) -> bool {
+pub(super) fn same(a: &Stat, b: &Stat) -> bool {
     a.st_dev == b.st_dev
         && a.st_ino == b.st_ino
         && a.st_mode == b.st_mode
@@ -77,8 +78,14 @@ impl Leaf {
         binary: bool,
         max: u64,
     ) -> Result<Self, ReleaseError> {
-        let stamp = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|_| ReleaseError::UnsafeInput)?;
+        let pinned = openat(
+            parent,
+            name,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| ReleaseError::UnsafeInput)?;
+        let stamp = fstat(&pinned).map_err(|_| ReleaseError::UnsafeInput)?;
         let mode = stamp.st_mode & 0o7777;
         if FileType::from_raw_mode(stamp.st_mode) != FileType::RegularFile
             || stamp.st_uid != geteuid().as_raw()
@@ -89,10 +96,9 @@ impl Leaf {
         {
             return Err(ReleaseError::UnsafeInput);
         }
-        let fd = openat(
-            parent,
-            name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        let fd = open(
+            format!("/proc/self/fd/{}", pinned.as_raw_fd()),
+            OFlags::RDONLY | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .map_err(|_| ReleaseError::UnsafeInput)?;
@@ -143,6 +149,51 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
+    pub(super) fn require_executable_pair(&self) -> Result<(), ReleaseError> {
+        if self.leaves[2..]
+            .iter()
+            .any(|leaf| leaf.stamp.st_mode & 0o7777 != 0o700)
+        {
+            return Err(ReleaseError::UnsafeInput);
+        }
+        Ok(())
+    }
+
+    pub(super) fn daemon_exec_path(&self) -> Result<PathBuf, ReleaseError> {
+        self.finish()?;
+        // The child's exec resolves this retained regular inode before
+        // CLOEXEC closes the descriptor. Only ELF artifacts are accepted.
+        Ok(PathBuf::from(format!(
+            "/proc/self/fd/{}",
+            self.leaves[3].file.as_raw_fd()
+        )))
+    }
+
+    pub(super) fn copy_bundle(&mut self, destination: &OwnedFd) -> Result<(), ReleaseError> {
+        self.finish()?;
+        for (index, (name, leaf)) in NAMES.into_iter().zip(&mut self.leaves).enumerate() {
+            let mode = Mode::from_bits_truncate(if index < 2 { 0o600 } else { 0o700 });
+            let flags =
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let fd =
+                openat(destination, name, flags, mode).map_err(|_| ReleaseError::UnsafeInput)?;
+            rustix::fs::fchmod(&fd, mode).map_err(|_| ReleaseError::UnsafeInput)?;
+            let mut output = File::from(fd);
+            leaf.file
+                .seek(SeekFrom::Start(0))
+                .map_err(|_| ReleaseError::InputChanged)?;
+            let size = leaf.stamp.st_size as u64;
+            let copied = std::io::copy(&mut (&mut leaf.file).take(size + 1), &mut output)
+                .map_err(|_| ReleaseError::UnsafeInput)?;
+            if copied != size {
+                return Err(ReleaseError::InputChanged);
+            }
+            output.sync_all().map_err(|_| ReleaseError::UnsafeInput)?;
+        }
+        rustix::fs::fsync(destination).map_err(|_| ReleaseError::UnsafeInput)?;
+        self.finish()
+    }
+
     pub fn open(root: &Path, key: &Path) -> Result<Self, ReleaseError> {
         let root_path = absolute(root)?;
         let key_path = absolute(key)?;

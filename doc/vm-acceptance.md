@@ -1,5 +1,32 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Private mock upgrade and binary rollback: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-cdqcnzjn/report.json`: `--upgrade-fixtures`,
+Debian 13 x86_64, phase `complete`, readiness **28.02 с**, cleanup **PASS**.
+Две разные пары реальных binaries подписаны временным OpenSSL Ed25519 key;
+это тестовые релизы. SHA-256 проверенных новых binaries:
+`dutkit` `4309e0d2aa21819d0ec10bed1de26d1cafc9385b298895e6eb7d29b7f131e0cb`,
+`dutkitd` `1cfb227beb7faf4bba2cd6fcd76fef3caa8d6511e22e6979b476a2758f57d564`.
+
+- `upgrade --apply` и отдельно подтверждённый rollback переключили оба
+  binaries. Health и MCP прошли после явных запусков. Во время обоих
+  переключений SQLite сохранила inode, метаданные и хеш. Старый daemon
+  после отката прочитал jobs до и после обновления из той же БД и вернул
+  исходные job IDs для повторённых idempotency keys.
+- Отказ без TTY/точного подтверждения, действующий daemon, старт после
+  показа плана, нештатный выход daemon, чужой слот, несовместимая пара,
+  неверный pin, подпись, artifact и подписанные неверные arch/schema
+  не разрешили переключить пару. После `SIGKILL` launcher живой daemon
+  продолжал удерживать блокировку.
+- Три реальных `SIGKILL`: при частичной записи пары, до и после переключения
+  указателя. Обычный apply и launcher заблокированы; отдельно подтверждённое
+  recovery сохранило доказуемо активную пару без повторного переключения.
+  Неоднозначный журнал остался нетронутым и блокировал запуск. Непривязанные
+  файлы сохранились. Fixture подготовил исходную установку и
+  сделал offline backup. Миграция, автоматический restore, production trust
+  root и потеря питания не проверялись.
+
 ## Product compute uninstall apply and recovery: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-x7xed5wl/report.json`: `--require-os-uninstall`,

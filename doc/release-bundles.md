@@ -1,9 +1,9 @@
 # Offline signed release review
 
-Владелец выбрал offline Ed25519 для первого программного среза E2. Реализация
-ограничена проверкой локального bundle и read-only планом; **установка, запуск
-artifacts, DB inspection/migration/restore, остановка операций и rollback binaries
-не разрешены этим срезом**. См. частично принятый [ADR 0010](adr/0010-release-trust-and-migration-policy.md).
+Владелец выбрал offline Ed25519 для первого программного среза E2
+([ADR 0010](adr/0010-release-trust-and-migration-policy.md)). Обычный план
+аутентичности остаётся read-only. Отдельный узкий профиль для выделенной
+mock-установки описан в разделе [локального переключения](#локальное-переключение-mock-релиза).
 
 ```sh
 dutkit --output json upgrade --plan \
@@ -11,8 +11,8 @@ dutkit --output json upgrade --plan \
   --trusted-key-file /private/approved-release-key.toml
 ```
 
-`--plan` обязателен. Нет `--apply`, `--yes`, URL, installation root, DB path или
-migration controls. Глобальные endpoint/bearer options не используются: команда
+Без `--installation-dir` доступен только `--plan`; нет `--yes`, URL, DB path
+или migration controls. Глобальные endpoint/bearer options не используются: команда
 не связывается с gateway и не читает runtime SQLite или устройства.
 
 ## Формат v1
@@ -96,7 +96,7 @@ artifacts и `plan_digest`. `signature_verified`/`release_authenticity_verified`
 `runtime_database_inspected`, `migration_supported`, `installed_state_checked`,
 `active_operations_checked`, `os_compatibility_verified` и `rollback_available`
 остаются **false**. Это наблюдение bounded inputs, не capability для установки.
-Будущий apply должен заново проверить inputs, runtime и активные операции.
+Локальный apply заново проверяет inputs и состояние окна обслуживания.
 
 FD-anchored reads и metadata checks отклоняют небезопасные inputs и обнаруженную
 подмену во время проверки. Они не запрещают последующие edits того же UID после
@@ -112,3 +112,48 @@ artifact bytes или содержимого parser errors. Команда не 
 Повторная проверка после интеграции transport logs: **31 проверка PASS**,
 `/tmp/opencode/dutkit-releases-4d87s727/report.json`. CI повторяет проверку с
 собранными binaries и временным тестовым ключом.
+
+## Локальное переключение mock-релиза
+
+[ADR 0013](adr/0013-private-mock-release-switch.md) разрешает один выделенный
+профиль Debian 13. Нужен **заранее подготовленный** каталог `0700`, принадлежащий
+выделенному непривилегированному UID. Начальная подготовка, package installation,
+запуск системных служб и перемещение runtime не входят в команду.
+
+| Имя в каталоге | Назначение |
+|---|---|
+| `maintenance.lock` | существующий пустой `0600`; не заменять и не удалять |
+| `compatibility.json` | `schema: 1`, `key_sha256`, `baseline`, `candidate`; два последних поля — SHA-256 точных bytes manifest |
+| `active.json` | начальная запись `schema: 1`, `generation: 0`, `active: <baseline>`, `previous: null` |
+| `slots/<manifest-sha256>/` | защищённый четырёхфайловый bundle; установленные binaries имеют `0700` |
+| `lab.toml`, `credentials.json`, `fixtures.json`, `runtime/` | существующие защищённые входы `dutkitd serve`; upgrade их не обновляет |
+| `gateway.run`, `switch.pending` | внутренние записи launcher и транзакции; не редактировать при штатной работе |
+
+`upgrade --serve --installation-dir <root> --trusted-key-file <pin>` явно
+запускает один foreground mock daemon и посылает ему SIGTERM при получении
+SIGTERM или SIGINT. Только
+успешный штатный выход после сигнала фиксирует остановку. Неподтверждённый
+выход блокирует переключение и дальнейшие guarded starts до ручного разбора.
+Прямой запуск `dutkitd` не является поддерживаемой точкой входа этого профиля.
+
+К общей паре `--installation-dir <root> --trusted-key-file <pin>` добавляются:
+
+| Опции | Эффект |
+|---|---|
+| `--plan --bundle-dir <bundle> --backup-receipt <file>` | прочитать локальный план; запись и запуск отсутствуют |
+| `--apply --bundle-dir <bundle> --backup-receipt <file>` | после точного TTY digest переключить пару |
+| `--rollback --plan` / `--rollback --apply` с `--backup-receipt <file>` | проверить или выбрать предыдущую подписанную пару |
+| `--recover --plan` / `--recover --apply` | проверить или зафиксировать доказуемую текущую сторону незавершённой операции; без replay |
+
+Receipt — защищённый файл JSON (`0600`) от оператора: `schema: 1`, `generation`
+текущего `active.json`, `run_serial` последней штатной остановки и
+`offline_backup_confirmed: true`. Это подтверждение выполненной оператором
+offline-копии, а не утверждение, что CLI проверил или восстановил backup.
+
+Переключение заменяет только указатель после полной проверки пары.
+Форматы конфигурации и runtime должны быть совместимы в обе стороны. Ни apply,
+ни rollback не открывают SQLite и не запускают daemon; результат содержит
+`activation_verified: false`. Отдельный запуск проверяет здоровье. После
+отката или прерывания оставшийся непривязанный каталог сохраняется; новую
+публикацию в занятое имя CLI отклоняет вместо принятия чужих файлов.
+См. [приёмку в Debian 13 VM](vm-acceptance.md#private-mock-upgrade-and-binary-rollback-pass).

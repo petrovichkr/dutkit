@@ -7,6 +7,20 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Owner approved the private Debian 13 mock binary switch and rollback without
+  migration ([ADR 0013](../../doc/adr/0013-private-mock-release-switch.md)).
+  `/tmp/opencode/dutkit-vm-cdqcnzjn/report.json` passed signed upgrade,
+  explicit activation, rollback after new jobs, unchanged SQLite during
+  switch, maintenance races, rejected invalid signed inputs and actual CLI
+  kills during partial staging and on either side of the pointer switch.
+  The fixture seeded the installation and made offline backups; production
+  install, key policy and DB migration/restore are outside this result.
+  Native fmt/Clippy and 504 Rust test executions passed with `RUST_TEST_THREADS=1`
+  (`/tmp/opencode/dutkit-upgrade-native-serial.log`); normal parallel attempts
+  hit intermittent existing OS setup tests. Python suites: 152; offline
+  OpenSSL review: 31 checks (`/tmp/opencode/dutkit-releases-a405keh7/report.json`).
+  Isolated Docker gate also passed 504 Rust executions, snapshot
+  `e5d2b2955332be0b6d64368593e751a5b6e2760080d230a6a1c698d53d72a413`.
 - Owner approved narrow compute LAN uninstall and forward recovery
   ([ADR 0012](../../doc/adr/0012-compute-lan-os-uninstall.md)). Product
   uninstall passed `--require-os-uninstall` in disposable Debian 13,
@@ -42,8 +56,8 @@ Published baseline at the pause: a74e929
 - Before the OS-setup changes, isolated Docker commit `4757391` passed 460 Rust
   executions and all seven transport scenarios passed with OpenCode 2.4.3 and
   Codex 0.172.0. See the Docker and topology evidence docs for exact hashes.
-- Further OS apply profiles, interrupted OS setup recovery, binary
-  upgrade/migration policy and hardware remain separate scope decisions.
+- Further OS apply profiles, interrupted OS setup recovery, general production
+  release installation/migration policy and hardware remain separate decisions.
 
 ## Resume instructions
 

@@ -7,6 +7,8 @@ use std::{fmt, path::Path};
 
 #[cfg(target_os = "linux")]
 mod fs;
+#[cfg(target_os = "linux")]
+pub mod switching;
 
 const MANIFEST_DOMAIN: &[u8] = b"DutKit release manifest v1\0";
 const PLAN_DOMAIN: &[u8] = b"DutKit signed release review v1\0";
@@ -191,31 +193,47 @@ pub fn plan_release(
 ) -> Result<ReleaseReview, ReleaseError> {
     #[cfg(target_os = "linux")]
     {
-        let mut inputs = fs::Inputs::open(bundle_root, trusted_key_file)?;
-        let key = crate::protected_file::read_private_file(trusted_key_file, 4096)
-            .map_err(|_| ReleaseError::InvalidTrust)?;
-        inputs.check_key(&key)?;
-        let manifest_bytes = inputs.small_file("manifest.toml", 16 * 1024)?;
-        let signature = inputs.small_file("manifest.ed25519", 64)?;
-        let raw_key = verify_signature(&key, &manifest_bytes, &signature)?;
-        let manifest = parse_manifest(&manifest_bytes, target_arch)?;
-        for artifact in &manifest.artifacts {
-            inputs.verify_artifact(artifact, target_arch)?;
-        }
-        inputs.finish()?;
-        let key_again = crate::protected_file::read_private_file(trusted_key_file, 4096)
-            .map_err(|_| ReleaseError::InputChanged)?;
-        if key_again != key {
-            return Err(ReleaseError::InputChanged);
-        }
-        inputs.finish()?;
-        let key_sha256 = hash(&raw_key);
-        let manifest_sha256 = hash(&manifest_bytes);
-        let mut digest = Sha256::new();
-        digest.update(PLAN_DOMAIN);
-        digest.update(raw_key);
-        digest.update(Sha256::digest(&manifest_bytes));
-        Ok(ReleaseReview {
+        verified_bundle(bundle_root, trusted_key_file, target_arch).map(|(review, _)| review)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (bundle_root, trusted_key_file, target_arch);
+        Err(ReleaseError::UnsupportedPlatform)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn verified_bundle(
+    bundle_root: &Path,
+    trusted_key_file: &Path,
+    target_arch: &str,
+) -> Result<(ReleaseReview, fs::Inputs), ReleaseError> {
+    let mut inputs = fs::Inputs::open(bundle_root, trusted_key_file)?;
+    let key = crate::protected_file::read_private_file(trusted_key_file, 4096)
+        .map_err(|_| ReleaseError::InvalidTrust)?;
+    inputs.check_key(&key)?;
+    let manifest_bytes = inputs.small_file("manifest.toml", 16 * 1024)?;
+    let signature = inputs.small_file("manifest.ed25519", 64)?;
+    let raw_key = verify_signature(&key, &manifest_bytes, &signature)?;
+    let manifest = parse_manifest(&manifest_bytes, target_arch)?;
+    for artifact in &manifest.artifacts {
+        inputs.verify_artifact(artifact, target_arch)?;
+    }
+    inputs.finish()?;
+    let key_again = crate::protected_file::read_private_file(trusted_key_file, 4096)
+        .map_err(|_| ReleaseError::InputChanged)?;
+    if key_again != key {
+        return Err(ReleaseError::InputChanged);
+    }
+    inputs.finish()?;
+    let key_sha256 = hash(&raw_key);
+    let manifest_sha256 = hash(&manifest_bytes);
+    let mut digest = Sha256::new();
+    digest.update(PLAN_DOMAIN);
+    digest.update(raw_key);
+    digest.update(Sha256::digest(&manifest_bytes));
+    Ok((
+        ReleaseReview {
             scope: "signed_release_review",
             operation: "upgrade",
             application_available: false,
@@ -236,13 +254,9 @@ pub fn plan_release(
             manifest_sha256,
             artifacts: manifest.artifacts,
             plan_digest: hex(&digest.finalize()),
-        })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (bundle_root, trusted_key_file, target_arch);
-        Err(ReleaseError::UnsupportedPlatform)
-    }
+        },
+        inputs,
+    ))
 }
 
 #[cfg(test)]
