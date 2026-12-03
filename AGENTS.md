@@ -23,8 +23,9 @@ do not confuse publication with MVP, topology or hardware acceptance.
    `doc/dutkit-spec.md`. Requirements live in the specification;
    `doc/adr/` contains proposals unless explicitly accepted.
 3. Use `.agents/README.md` to load only the workflow needed for the task.
-   For current implementation and verification, read
-   `.agents/handoffs/0018-paused-for-opencode-update.md`; prior progress is in
+   For the current frozen checkpoint and verification evidence, read
+   `.agents/handoffs/0019-frozen-mock-poc.md`; earlier progress is in
+   `.agents/handoffs/0018-paused-for-opencode-update.md` and
    `.agents/handoffs/0017-remaining-software.md`; the verified published baseline is
    `.agents/handoffs/0016-software-roadmap.md`.
    For approved architecture and Docker authorization, read

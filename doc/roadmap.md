@@ -1,10 +1,14 @@
 # План разработки
 
+Ближайшая демонстрация — [передача одного стенда между двумя клиентами](adr/0014-stand-lease.md):
+первый работает штатным инструментом, второй получает стенд только после
+подтверждённого отзыва доступа первого. Эта проверка ещё не выполнена.
+
 Текущий программный результат: **проверенный локальный mock PoC** — TOML-only
 конфигурация, выдача/отзыв credentials, реальные HTTP/MCP/CLI, private UART logs,
 идемпотентные exchange jobs и локальный Unix operator flow. Проверены реальные
 OpenCode/Codex inventory/logs/exchange и общий job key, а не только SDK fixtures.
-См. [quickstart](quickstart.md) и [актуальный handoff](../.agents/handoffs/0018-paused-for-opencode-update.md).
+См. [quickstart](quickstart.md) и [актуальный handoff](../.agents/handoffs/0019-frozen-mock-poc.md).
 
 Продолжения D/E/E2: ambiguity-safe synthetic inventory matching, typed topology,
 review-only systemd/sshd templates и managed-file manifest/backup/recovery ядро.
@@ -20,7 +24,7 @@ release trust/миграции не объявляются завершённы�
 
 Это карта доказательств, **не автоматическая приёмка этапов владельцем**.
 Актуальные commands/hashes/counts находятся в
-[handoff 0018](../.agents/handoffs/0018-paused-for-opencode-update.md).
+[handoff 0019](../.agents/handoffs/0019-frozen-mock-poc.md).
 
 | Этап | Что проверено без физического оборудования | Что ещё не доказано/не согласовано |
 |---|---|---|
