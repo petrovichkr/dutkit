@@ -1,5 +1,34 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Generated COLOC-02: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-4kdf4qve/report.json`: `phase=complete`. Одна
+Debian 13 VM совместила workstation, compute и gateway. QEMU остановлен,
+контейнер без сети и опубликованных портов удалён.
+
+- `setup --plan` выдал два шага: `gateway_runtime` и `agent_endpoint`.
+  Оба привязаны к loopback. План не содержит SSH-шагов, SSH-ограничений или
+  файлов для установки. В госте работал только fixture unit mock gateway;
+  SSH-клиенты и listener для проброса на `28765` отсутствовали. Служебный
+  QEMU SSH использовался для запуска проверки.
+- CLI на `127.0.0.1:18765` вернул `mock`, **11 MCP-инструментов** и **1 объект
+  inventory**. MCP `initialize` без токена и с неверным токеном вернул `401`
+  без создания MCP-сессии.
+- Observer видел inventory, но не мог взять аренду (`FORBIDDEN`). Второй
+  tester получил `BUSY` при попытке взять занятое устройство и `FORBIDDEN`
+  при попытке освободить чужую аренду. Владелец продлил и освободил аренду.
+  Продление просроченной 15-секундной аренды вернуло `LEASE_EXPIRED`;
+  после освобождения и после истечения срока устройство можно было взять снова.
+
+Fixture запустил mock gateway на endpoint из плана; продуктовый apply
+не выполнялся.
+
+```sh
+python3 -B tests/vm/harness.py --coloc-02 \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated COLOC-01: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-mzgn9ec3/report.json`: `phase=complete`. Три

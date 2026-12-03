@@ -63,7 +63,8 @@ def memory_limit_gib(nat):
     return 5 if nat == "nat03" else 3
 
 
-def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None):
+def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
+                      coloc02=False):
     if not valid_name(name):
         raise ValueError("invalid task container name")
     if nat not in (None, "nat01", "nat02", "nat03", "coloc01"):
@@ -79,7 +80,8 @@ def container_command(name, image, require_os_setup=False, require_os_uninstall=
              *(["--env=DUTKIT_VM_REQUIRE_OS_SETUP=1"] if require_os_setup else []),
              *(["--env=DUTKIT_VM_REQUIRE_OS_UNINSTALL=1"] if require_os_uninstall else []), image,
              "python3", "-B", "/opt/vm/harness.py",
-             *(["--inside-nat", nat] if nat else ["--inside-lan" if lan else "--inside"])]
+             *(["--inside-nat", nat] if nat else
+               ["--inside-lan" if lan else "--inside-coloc-02" if coloc02 else "--inside"])]
 
 
 def owned_container(record, name):
@@ -261,11 +263,12 @@ def seed_guest(directory, ssh_port, hostname):
     return fixture_id
 
 
-def inside():
+def inside(coloc02=False):
     require_container()
     os.umask(0o077)
     os.chdir("/fixture")
-    report = {"ok": False, "phase": "seed", "scope": "Debian13-TCG-manual-systemd-mock"}
+    scope = "Debian13-TCG-generated-COLOC-02" if coloc02 else "Debian13-TCG-manual-systemd-mock"
+    report = {"ok": False, "phase": "seed", "scope": scope}
     vm = None
     try:
         fixture_id = seed_guest(Path("/fixture"), 2222, "dutkit-vm")
@@ -284,18 +287,20 @@ def inside():
         if Path("/fixture/release-inputs").is_dir():
             run(["scp", *options, "-r", "/fixture/release-inputs",
                  "root@127.0.0.1:/fixture/"], timeout=60)
-        packages = fixture_package_files(Path("/opt/vm/packages"))
-        index = [{"file": path.name, "size_bytes": path.stat().st_size,
-                  "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in packages]
-        Path("/fixture/package-index.json").write_text(json.dumps(index) + "\n")
-        report["fixture_package_inputs"] = index
-        run(ssh_command() + ["install -d -m 0700 /root/dutkit-vm-packages"])
-        run(["scp", *options, *map(str, packages), "root@127.0.0.1:/root/dutkit-vm-packages/"], timeout=60)
-        run(["scp", *options, "/fixture/package-index.json",
-             "root@127.0.0.1:/root/dutkit-vm-packages/index.json"], timeout=30)
-        run(ssh_command() + ["chmod 0600 /root/dutkit-vm-packages/index.json " +
-                             " ".join("/root/dutkit-vm-packages/" + path.name for path in packages)])
-        result = run(ssh_command() + ["python3 -B /fixture/guest.py " + fixture_id], timeout=240)
+        if not coloc02:
+            packages = fixture_package_files(Path("/opt/vm/packages"))
+            index = [{"file": path.name, "size_bytes": path.stat().st_size,
+                      "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in packages]
+            Path("/fixture/package-index.json").write_text(json.dumps(index) + "\n")
+            report["fixture_package_inputs"] = index
+            run(ssh_command() + ["install -d -m 0700 /root/dutkit-vm-packages"])
+            run(["scp", *options, *map(str, packages), "root@127.0.0.1:/root/dutkit-vm-packages/"], timeout=60)
+            run(["scp", *options, "/fixture/package-index.json",
+                 "root@127.0.0.1:/root/dutkit-vm-packages/index.json"], timeout=30)
+            run(ssh_command() + ["chmod 0600 /root/dutkit-vm-packages/index.json " +
+                                 " ".join("/root/dutkit-vm-packages/" + path.name for path in packages)])
+        command = "python3 -B /fixture/guest.py " + fixture_id
+        result = run(ssh_command() + [command + (" coloc02" if coloc02 else "")], timeout=240)
         report["guest"] = json.loads(result.stdout)
         if not report["guest"].get("ok"):
             raise RuntimeError("guest product assertions failed")
@@ -415,10 +420,14 @@ def main():
                           help="run generated NAT transport with all four roles on separate guests")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
+    topology.add_argument("--coloc-02", action="store_true",
+                          help="verify the generated all-local topology, authentication and leases")
     args = parser.parse_args()
     nat_case = next((case for case, enabled in (("nat01", args.nat_01), ("nat02", args.nat_02),
                                                 ("nat03", args.nat_03), ("coloc01", args.coloc_01)) if enabled), None)
-    if (args.lan_01 or nat_case) and (args.upgrade_fixtures or args.require_os_setup or args.require_os_uninstall):
+    if (args.lan_01 or nat_case or args.coloc_02) and (
+        args.upgrade_fixtures or args.require_os_setup or args.require_os_uninstall
+    ):
         parser.error("topology acceptance uses a separate run")
     if args.upgrade_fixtures is not None and (args.require_os_setup or args.require_os_uninstall):
         parser.error("release switch acceptance uses a separate guest run")
@@ -437,6 +446,7 @@ def main():
               "require_generated_nat_02": args.nat_02,
               "require_generated_nat_03": args.nat_03,
               "require_generated_coloc_01": args.coloc_01,
+              "require_generated_coloc_02": args.coloc_02,
               "not_verified": ["full-os-installer", "compute-os-setup", "generated-unit-execution", "release-trust",
                                "physical-hardware", "udev-device-behavior", "ARM", "full-stage-E"]}
     created = False
@@ -469,7 +479,8 @@ def main():
             raise RuntimeError("tools image build failed; see private build.log")
         report["tools_image"] = json.loads(run(["docker", "image", "inspect", image]).stdout)[0]["Id"]
         command = container_command(name, report["tools_image"], require_os_setup=args.require_os_setup,
-                                    require_os_uninstall=args.require_os_uninstall, lan=args.lan_01, nat=nat_case)
+                                    require_os_uninstall=args.require_os_uninstall, lan=args.lan_01, nat=nat_case,
+                                    coloc02=args.coloc_02)
         report["create_command"] = command
         run(command)
         created = True
@@ -501,6 +512,10 @@ def main():
             for case in ("generated-unit-execution", "compute-os-setup"):
                 report["not_verified"].remove(case)
             report["not_verified"].extend(("product-gateway-provisioning", "distributed-NAT-or-co-location"))
+        if args.coloc_02:
+            if report["vm"]["guest"].get("generated_coloc_02", {}).get("verified") is not True:
+                raise RuntimeError("required generated COLOC-02 acceptance was not exercised")
+            report["not_verified"].extend(("product-gateway-provisioning", "distributed-SSH-transport"))
         if nat_case:
             family, number = nat_case[:-2], nat_case[-2:]
             if report["vm"]["guest"].get(f"generated_{family}_{number}", {}).get("verified") is not True:
@@ -542,6 +557,8 @@ def main():
 if __name__ == "__main__":
     if os.sys.argv[1:] == ["--inside"]:
         raise SystemExit(inside())
+    elif os.sys.argv[1:] == ["--inside-coloc-02"]:
+        raise SystemExit(inside(coloc02=True))
     elif os.sys.argv[1:] == ["--inside-lan"]:
         from lan import inside_lan
         raise SystemExit(inside_lan())

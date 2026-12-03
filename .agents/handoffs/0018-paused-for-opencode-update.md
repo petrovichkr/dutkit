@@ -7,6 +7,14 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Generated COLOC-02 passed in one Debian 13 guest
+  (`/tmp/opencode/dutkit-vm-4kdf4qve/report.json`). The all-local plan contained
+  no SSH steps or files. The fixture started the mock gateway on the planned
+  loopback endpoint. CLI got 11 MCP tools and one inventory item; missing and
+  invalid tokens got MCP HTTP 401. Observer acquire, competing tester acquire,
+  foreign release, owner renewal and release, and actual 15-second expiry
+  behaved as expected. Native Rust 506, Python 157; cleanup passed.
+  Generated COLOC-03 remains.
 - Generated COLOC-01 passed in three Debian 13 guests
   (`/tmp/opencode/dutkit-vm-mzgn9ec3/report.json`). The fixture installed one
   exact reverse-SSH unit and two bastion policies. Co-located compute+gateway

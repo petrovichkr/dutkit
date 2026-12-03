@@ -2,6 +2,7 @@
 """Runs only as root INSIDE the disposable Debian guest, never on the host."""
 import base64
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
@@ -70,9 +71,9 @@ def call(args, expected=0, user=False):
     return result
 
 
-def cli(*args, expected=0):
+def cli(*args, expected=0, token_file="/fixture/alice.token"):
     result = call(["/fixture/dutkit", "--endpoint", "http://127.0.0.1:18765",
-                   "--token-file", "/fixture/alice.token", "--output", "json", *args],
+                   "--token-file", token_file, "--output", "json", *args],
                   expected=expected, user=True)
     data = json.loads(result.stdout)
     assert data.get("ok") == (expected == 0)
@@ -150,13 +151,14 @@ known_hosts_file = "/home/fixture_engineer/.ssh/known_hosts"
             + 'engineer_access = "engineer-compute"\n')
 
 
-def manual_gateway_unit():
+def manual_gateway_unit(forwarded=True):
     # Explicit reviewed forwarding authority, not a wildcard Host-policy bypass.
     return ("[Unit]\nDescription=DutKit manual mock acceptance fixture\n[Service]\n"
             "Type=simple\nUser=dutkit\nGroup=dutkit\nUMask=0077\nRestart=no\n"
             "ExecStart=/fixture/dutkitd serve --config /fixture/lab.toml "
             "--credentials /fixture/credentials.json --mock-fixtures /fixture/fixtures.json "
-            "--runtime-dir /fixture/runtime --listen-port 18765 --allow-host 127.0.0.1:28765\n")
+            "--runtime-dir /fixture/runtime --listen-port 18765"
+            + (" --allow-host 127.0.0.1:28765" if forwarded else "") + "\n")
 
 
 def provision_mock_gateway():
@@ -1361,6 +1363,143 @@ def product_release_switch(report):
             daemon.wait(timeout=10)
 
 
+def prepare_gateway_files():
+    call(["groupadd", "--gid", "10001", "dutkit"])
+    call(["useradd", "--uid", "10001", "--gid", "10001", "--no-create-home",
+          "--shell", "/usr/sbin/nologin", "dutkit"])
+    call(["chown", "-R", "10001:10001", "/fixture"])
+    FIXTURE.chmod(0o700)
+    for binary in ("dutkit", "dutkitd"):
+        (FIXTURE / binary).chmod(0o700)
+    provision_mock_gateway()
+
+
+def coloc02_plan():
+    topology = FIXTURE / "topology.toml"
+    topology.write_text('''schema_version = 1
+ssh_access = []
+[[hosts]]
+id = "local"
+roles = ["workstation", "compute", "gateway"]
+ssh_address = "127.0.0.1"
+ssh_port = 22
+user = "dutkit"
+uid = 10001
+[[routes]]
+id = "coloc02"
+mode = "lan"
+gateway = "local"
+compute = "local"
+workstation = "local"
+mcp_port = 18765
+agent_port = 28765
+''')
+    call(["chown", "10001:10001", str(topology)])
+    reviewed = cli("setup", "--plan", "--topology", str(topology), "--host", "local")["data"]
+    assert set(reviewed["roles"]) == {"workstation", "compute", "gateway"}
+    assert not reviewed["files"] and not reviewed["restrictions"]
+    runtime, endpoint = reviewed["steps"]
+    assert runtime["kind"] == "gateway_runtime" and runtime["bind"] == "127.0.0.1"
+    assert endpoint["kind"] == "agent_endpoint" and endpoint["bind"] == "127.0.0.1" and endpoint["port"] == 18765
+    return {"roles": reviewed["roles"], "steps": [runtime["kind"], endpoint["kind"]],
+            "generated_file_count": 0, "endpoint": "127.0.0.1:18765"}
+
+
+def coloc02_mcp_auth():
+    statuses = {}
+    request = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-03-26", "capabilities": {},
+        "clientInfo": {"name": "dutkit-coloc-fixture", "version": "1"}}}
+    for label, auth in (("missing_token", {}), ("invalid_token", {"Authorization": "Bearer " + "0" * 64})):
+        connection = http.client.HTTPConnection("127.0.0.1", 18765, timeout=5)
+        try:
+            connection.request("POST", "/mcp", json.dumps(request), {
+                "Content-Type": "application/json", "Accept": "application/json, text/event-stream", **auth})
+            response = connection.getresponse()
+            assert response.status == 401 and response.getheader("Mcp-Session-Id") is None
+            statuses[label] = response.status
+        finally:
+            connection.close()
+    return statuses
+
+
+def coloc02_leases():
+    device = "bench-uart-01"
+    bob, observer = "/fixture/bob.token", "/fixture/observer.token"
+    for principal, role, token_file in (("bob", "tester", bob), ("observer", "observer", observer)):
+        call(["/fixture/dutkitd", "credentials", "issue", "--store", "/fixture/credentials.json",
+              "--credential-id", f"{principal}-key", "--principal", principal, "--role", role,
+              "--token-file", token_file], user=True)
+    results = {}
+    assert len(cli("devices", "list", token_file=observer)["data"]) == 1
+    results["observer_acquire"] = cli("lease", "acquire", device, expected=3, token_file=observer)["error"]["code"]
+    assert results["observer_acquire"] == "FORBIDDEN"
+    lease = cli("lease", "acquire", device)["data"]["lease_id"]
+    results["concurrent_acquire"] = cli("lease", "acquire", device, expected=4, token_file=bob)["error"]["code"]
+    results["foreign_release"] = cli("lease", "release", lease, expected=3, token_file=bob)["error"]["code"]
+    assert results["concurrent_acquire"] == "BUSY" and results["foreign_release"] == "FORBIDDEN"
+    assert cli("lease", "renew", lease)["data"]["lease_id"] == lease
+    cli("lease", "release", lease)
+    short_lease = cli("lease", "acquire", device, "--ttl", "15", token_file=bob)["data"]["lease_id"]
+    assert short_lease != lease
+    time.sleep(15.05)
+    results["renew_expired"] = cli("lease", "renew", short_lease, expected=4, token_file=bob)["error"]["code"]
+    assert results["renew_expired"] == "LEASE_EXPIRED"
+    successor = cli("lease", "acquire", device)["data"]["lease_id"]
+    assert successor not in (lease, short_lease)
+    cli("lease", "release", successor)
+    return {**results, "owner_renewed": True, "expiry_ttl_seconds": 15, "reacquired_after_release_and_expiry": True}
+
+
+def coloc02(nonce):
+    require_guest(nonce)
+    os.umask(0o077)
+    report = {"ok": False, "phase": "guest-identity"}
+    installed = False
+    try:
+        assert Path("/etc/debian_version").read_text().strip().split(".")[0] == "13"
+        assert Path("/proc/1/comm").read_text().strip() == "systemd"
+        report["systemd"] = call(["systemctl", "--version"]).stdout.decode().splitlines()[0]
+        report["phase"] = "generated-plan"
+        prepare_gateway_files()
+        reviewed = coloc02_plan()
+        assert no_ssh_clients()
+        report["phase"] = "local-mock"
+        Path("/etc/systemd/system", UNIT).write_text(manual_gateway_unit(forwarded=False))
+        installed = True
+        call(["systemctl", "daemon-reload"])
+        call(["systemctl", "start", UNIT])
+        ready()
+        listener = call(["ss", "-H", "-ltn", "sport", "=", ":18765"]).stdout.decode().splitlines()
+        assert len(listener) == 1 and listener[0].split()[3] == reviewed["endpoint"]
+        report["phase"] = "authentication"
+        auth = coloc02_mcp_auth()
+        assert cli("status")["data"]["backend"] == "mock"
+        mcp = cli("connect")["data"]
+        assert mcp["mcp_compatible"] and mcp["tool_count"] > 0
+        inventory = cli("devices", "list")["data"]
+        assert len(inventory) == 1
+        report["phase"] = "leases"
+        leases = coloc02_leases()
+        assert no_ssh_clients()
+        assert {file.name for file in Path("/etc/systemd/system").glob("dutkit-*.service")} == {UNIT}
+        assert call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout == b""
+        report["generated_coloc_02"] = {"verified": True, **reviewed, "ssh_tunnels": 0,
+                                        "mcp_tool_count": mcp["tool_count"], "inventory_count": len(inventory),
+                                        "mcp_auth_status": auth, "leases": leases}
+        report["binary_sha256"] = {name: hashlib.sha256((FIXTURE / name).read_bytes()).hexdigest()
+                                    for name in ("dutkit", "dutkitd")}
+        report["ok"], report["phase"] = True, "complete"
+    except Exception as error:
+        report["error"] = type(error).__name__ + ": COLOC-02 guest assertion failed"
+        if isinstance(error, CommandFailure):
+            report["command_failure"] = {"executable": error.executable, "exit_code": error.status}
+    finally:
+        if installed:
+            call(["systemctl", "stop", UNIT], expected=None)
+    print(json.dumps(report))
+
+
 def main():
     require_guest(sys.argv[1] if len(sys.argv) == 2 else "")
     os.umask(0o077)
@@ -1373,14 +1512,7 @@ def main():
         report["systemd"] = call(["systemctl", "--version"]).stdout.decode().splitlines()[0]
         report["checks"].append("actual-Debian13-systemd-PID1")
         report["phase"] = "manual-fixture-install"
-        call(["groupadd", "--gid", "10001", "dutkit"])
-        call(["useradd", "--uid", "10001", "--gid", "10001", "--no-create-home",
-              "--shell", "/usr/sbin/nologin", "dutkit"])
-        call(["chown", "-R", "10001:10001", "/fixture"])
-        FIXTURE.chmod(0o700)
-        for binary in ("dutkit", "dutkitd"):
-            (FIXTURE / binary).chmod(0o700)
-        provision_mock_gateway()
+        prepare_gateway_files()
         unit = manual_gateway_unit()
         Path("/etc/systemd/system/" + UNIT).write_text(unit)
         installed = True
@@ -1530,4 +1662,7 @@ def assert_failed():
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3 and sys.argv[2] == "coloc02":
+        coloc02(sys.argv[1])
+    else:
+        main()

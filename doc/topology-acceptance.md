@@ -17,6 +17,8 @@ workstation+compute, generated MCP/API forwarding и отсутствие revers
 одновременную работу инженерского SSH и MCP/API через три независимых NAT.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
+[COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил
+локальный план без SSH, а также аутентификацию и правила аренды.
 Docker-матрица ниже использует тестовые конфигурации.
 
 ## Актуальный rerun с diagnostics/native-profile release
