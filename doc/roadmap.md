@@ -114,6 +114,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 проверен при работающем MCP на compute и переподключении к сохранённой tmux-сессии.
 [Остановка и запуск MCP-туннеля LAN-01](vm-acceptance.md#обрыв-и-восстановление-mcp-туннеля-в-lan-01-pass)
 проверены в одном инженерском SSH-соединении без перезапуска gateway.
+[Запрет SFTP в LAN-01](vm-acceptance.md#запрет-sftp-в-lan-01-pass)
+проверен для машинного аккаунта compute с работающим MCP через local forward.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным

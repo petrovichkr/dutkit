@@ -252,6 +252,10 @@ def inside_lan(check=None):
             compute_status["local_port_conflict"] = compute.phase("local-port-conflict", report)
         elif check == "tunnel-auth":
             compute_status["tunnel_auth"] = compute.phase("tunnel-auth", report)
+        elif check == "sftp-policy":
+            policy = gateway.phase("gateway-sftp-policy", report)
+            denied = compute.phase("compute-sftp-denial", report)
+            gateway_status["sftp_policy"] = {"verified": True, **policy, **denied}
         workstation_status = workstation.phase("workstation-connect", report)
         if check == "engineer-outage":
             workstation_status["engineer_outage"] = verify_engineer_tmux(

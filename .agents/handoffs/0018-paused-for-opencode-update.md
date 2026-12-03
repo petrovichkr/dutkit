@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 SFTP policy passed (`/tmp/opencode/dutkit-vm-7f7ncn9m/report.json`).
+  Gateway had a configured SFTP subsystem and effective `MaxSessions 0`
+  for compute's machine account. The real subsystem attempt was refused
+  at channel open with exit 255. The installed transport kept its PID;
+  compute and the engineer session got 11 MCP tools afterward. Native
+  Rust 506, Python 157; three-guest cleanup passed.
 - LAN-01 transport outage passed (`/tmp/opencode/dutkit-vm-k_93qp_b/report.json`).
   The same engineer SSH shell got 11 MCP tools, then exit 5 with the
   product-installed compute unit stopped, then 11 tools after starting it.
