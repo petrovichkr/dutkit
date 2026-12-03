@@ -36,6 +36,8 @@ SSH-проброс не запустился, чужой listener сохрани
 подтверждён серверным отказом после открытия локального TUN; MCP остался доступен.
 [Конфликт аренды и TTL через MCP в LAN-01](vm-acceptance.md#конфликт-аренды-и-ttl-через-mcp-в-lan-01-pass)
 подтверждены для двух пользователей через штатный SSH-проброс.
+[Перезапуск gateway при активной аренде в LAN-01](vm-acceptance.md#аренда-через-mcp-после-перезапуска-gateway-в-lan-01-pass)
+отклонил прежнюю аренду до её TTL и позволил новый захват той же группы.
 В [отдельной NAT-01 VM-приёмке](vm-acceptance.md#generated-nat-01-pass) уже
 запущены оба generated systemd unit и три generated bastion SSH policies.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный

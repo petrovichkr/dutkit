@@ -126,6 +126,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 проверен по эффективному `PermitTunnel no` и ответу gateway при работающем MCP.
 [Конфликт аренды и TTL в LAN-01](vm-acceptance.md#конфликт-аренды-и-ttl-через-mcp-в-lan-01-pass)
 проверены MCP-вызовами двух пользователей через установленный local forward.
+[Перезапуск gateway при активной аренде в LAN-01](vm-acceptance.md#аренда-через-mcp-после-перезапуска-gateway-в-lan-01-pass)
+проверен через тот же проброс: прежняя аренда отклонена до TTL, новую можно взять.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным

@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 MCP lease recovery after daemon restart passed
+  (`/tmp/opencode/dutkit-vm-dfw0dxvn/report.json`). Restarting the mock
+  daemon during an active lease kept the SQLite inode and installed SSH PID.
+  A new MCP session rejected the old lease before its 120-second TTL and
+  acquired/released a new lease for the same group. Native Rust 506,
+  Python 157; three-guest cleanup passed.
 - LAN-01 MCP lease contention and TTL passed (`/tmp/opencode/dutkit-vm-2bsvr9fm/report.json`).
   Two principals used separate MCP sessions over the product-installed tunnel.
   The second acquire got `BUSY`; after the original lease's 15-second TTL,

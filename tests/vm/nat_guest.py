@@ -9,13 +9,14 @@ import stat
 import sys
 import time
 
-from guest import (FIXTURE, UNIT, call, cli, forwarded_cli, forwarded_mcp_session, forwarded_mcp_tool,
+from guest import (FIXTURE, UNIT, call, cli, forwarded_cli,
                    generated_file, install_fixture_packages, issue_second_tester, manual_gateway_unit,
                    mcp_auth_status, mcp_lease_ttl,
                    provision_mock_gateway, ready, require_guest, tunnel_auth, validate_machine_exec_denial, wait_forwarded)
 from lan_guest import (TMUX_SESSION, allow_user, compute_mcp_during_engineer_outage, drop_ssh_connection,
                        engineer_continuity, engineer_tmux, forwarding_agent_denial, forwarding_tun_denial,
-                       forwarding_x11_denial, own, sha, ssh_ready, tmux_on_compute, tmux_state,
+                       forwarding_x11_denial, mcp_acquire_before_restart, mcp_verify_after_restart, own,
+                       restart_mock_daemon, running_unit_pid, sha, ssh_ready, tmux_on_compute, tmux_state,
                        transport_host_key_mismatch, transport_local_port_conflict, transport_wrong_client_key,
                        user, verify_test_tun_absent, wait_unit_journal, write)
 
@@ -25,7 +26,6 @@ REVERSE_SSH = 28222
 UNAPPROVED_REVERSE = 38866
 NAT03_COMPUTE_UNIT = "dutkit-nat03-compute-bastion.service"
 NAT03_GATEWAY_UNIT = "dutkit-nat03-gateway-bastion.service"
-LEASE_RESTART_STATE = Path("/root/dutkit-nat03-lease-restart.json")
 # Private endpoint, router inside, router public, VM NICs (endpoint and router).
 LINKS = {
     "gateway": ("10.71.1.2", "10.71.1.1", "192.0.2.11", "52:54:00:da:01:02", "52:54:00:da:01:01"),
@@ -606,59 +606,11 @@ def compute_mcp_probe():
     return {"mcp_tool_count": result["tool_count"]}
 
 
-def running_unit_pid(unit):
-    pid = int(call(["systemctl", "show", "-p", "MainPID", "--value", unit]).stdout.strip())
-    assert pid > 0
-    return pid
-
-
-def mcp_acquire_before_restart():
-    assert not LEASE_RESTART_STATE.exists()
-    ttl = 120
-    device = "bench-uart-01"
-    token = (FIXTURE / "alice.token").read_text().strip()
-    compute_pid = running_unit_pid(NAT03_COMPUTE_UNIT)
-    with forwarded_mcp_session(token, close=False) as (_, request):
-        started = time.monotonic()
-        lease = forwarded_mcp_tool(request, "lab_acquire", {"device_id": device, "ttl_seconds": ttl})
-        assert device in lease["members"] and 0 < lease["expires_in_ms"] <= ttl * 1000
-    # Keep the live MCP session and lease for the daemon restart. IDs stay in this guest.
-    state = {"lease": lease, "device": device, "earliest_expiry": started + ttl, "compute_pid": compute_pid}
-    write(LEASE_RESTART_STATE, json.dumps(state).encode(), 0o600)
-    return {"transport": "mcp-tools-call", "original_ttl_seconds": ttl}
-
-
-def restart_mock_daemon():
-    database = FIXTURE / "runtime/runtime.sqlite"
-    original = database.stat()
-    daemon_pid = running_unit_pid(UNIT)
+def restart_mock_gateway():
     gateway_ssh_pid = running_unit_pid(NAT03_GATEWAY_UNIT)
-    call(["systemctl", "restart", UNIT])
-    ready()
-    assert running_unit_pid(UNIT) != daemon_pid
+    restarted = restart_mock_daemon()
     assert running_unit_pid(NAT03_GATEWAY_UNIT) == gateway_ssh_pid
-    current = database.stat()
-    assert (original.st_dev, original.st_ino) == (current.st_dev, current.st_ino)
-    return {"mock_daemon_pid_changed": True, "same_runtime_database_inode": True, "gateway_ssh_pid_unchanged": True}
-
-
-def mcp_verify_after_restart():
-    state = json.loads(LEASE_RESTART_STATE.read_bytes())
-    original = state["lease"]
-    token = (FIXTURE / "alice.token").read_text().strip()
-    assert running_unit_pid(NAT03_COMPUTE_UNIT) == state["compute_pid"]
-    with forwarded_mcp_session(token) as (_, request):
-        rejected = forwarded_mcp_tool(request, "lab_renew", {"lease_id": original["lease_id"], "ttl_seconds": 120},
-                                       error="LEASE_EXPIRED")
-        # The old lease must be rejected before it could have naturally expired.
-        assert time.monotonic() < state["earliest_expiry"]
-        successor = forwarded_mcp_tool(request, "lab_acquire", {"device_id": state["device"]})
-        assert successor["lease_id"] != original["lease_id"] and successor["group_id"] == original["group_id"]
-        assert successor["members"] == original["members"] and successor["expires_in_ms"] > 0
-        forwarded_mcp_tool(request, "lab_release", {"lease_id": successor["lease_id"]})
-    LEASE_RESTART_STATE.unlink()
-    return {"old_lease_renewal": rejected, "rejected_before_original_ttl": True, "compute_ssh_pid_unchanged": True,
-            "successor_is_new_same_group": True, "successor_released": True}
+    return {**restarted, "gateway_ssh_pid_unchanged": True}
 
 
 def check_revoked_gateway_reconnect():
@@ -784,9 +736,9 @@ def main():
                   "compute-mcp-probe": compute_mcp_probe,
                   "issue-second-tester": issue_second_tester,
                   "mcp-lease-ttl": mcp_lease_ttl,
-                  "mcp-acquire-before-restart": mcp_acquire_before_restart,
-                  "mock-daemon-restart": restart_mock_daemon,
-                  "mcp-verify-after-restart": mcp_verify_after_restart,
+                  "mcp-acquire-before-restart": lambda: mcp_acquire_before_restart(NAT03_COMPUTE_UNIT),
+                  "mock-daemon-restart": restart_mock_gateway,
+                  "mcp-verify-after-restart": lambda: mcp_verify_after_restart(NAT03_COMPUTE_UNIT),
                   "tunnel-auth": tunnel_auth,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,

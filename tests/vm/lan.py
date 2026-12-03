@@ -261,6 +261,11 @@ def inside_lan(check=None):
             compute_status["tunnel_auth"] = compute.phase("tunnel-auth", report)
         elif check == "mcp-lease-ttl":
             compute_status["mcp_lease_ttl"] = compute.phase("mcp-lease-ttl", report)
+        elif check == "mcp-lease-restart":
+            before = compute.phase("mcp-acquire-before-restart", report)
+            restarted = gateway.phase("mock-daemon-restart", report)
+            after = compute.phase("mcp-verify-after-restart", report)
+            compute_status["mcp_lease_restart"] = {"verified": True, **before, **restarted, **after}
         elif check == "sftp-policy":
             policy = gateway.phase("gateway-sftp-policy", report)
             denied = compute.phase("compute-sftp-denial", report)
@@ -288,11 +293,12 @@ def inside_lan(check=None):
             stop_evidence["after_manual_stop"] = compute.phase("compute-stop-repeat", report)
             stop_evidence["workstation_after_stop"] = workstation.phase("workstation-after-stop", report)
         final_gateway = gateway.phase("gateway-still-running", report)
-        assert final_gateway["healthy"] and final_gateway["gateway_pid"] == gateway_status.pop("gateway_pid")
+        same_gateway_pid = final_gateway["gateway_pid"] == gateway_status.pop("gateway_pid")
+        assert final_gateway["healthy"] and same_gateway_pid == (check != "mcp-lease-restart")
         report["guest"] = {"ok": True, "binary_sha256": gateway_hashes, "three_guest_lan_01": {
             "verified": True, "distinct_boots": True, "gateway": gateway_status, "compute": compute_status,
             "systemd": {role: identity["systemd"] for role, identity in identities.items()},
-            "workstation": workstation_status, "gateway_stayed_healthy_with_same_pid": True, **stop_evidence,
+            "workstation": workstation_status, "gateway_stayed_healthy_with_same_pid": same_gateway_pid, **stop_evidence,
         }}
         report["phase"] = "complete"
         report["ok"] = True

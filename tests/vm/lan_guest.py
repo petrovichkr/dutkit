@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 from guest import (
-    ENV, FIXTURE, TRANSPORT_UNIT, UNIT, call, cli, forwarded_cli, generated_file,
+    ENV, FIXTURE, TRANSPORT_UNIT, UNIT, call, cli, forwarded_cli, forwarded_mcp_session, forwarded_mcp_tool, generated_file,
     install_fixture_packages, issue_second_tester, local_setup_arguments, manual_gateway_unit, mcp_lease_ttl,
     provision_mock_gateway, ready,
     require_guest, setup_pty, stop_generated_transport, transport_topology, tunnel_auth,
@@ -30,6 +30,7 @@ POLICY_PATH = Path("/etc/ssh/sshd_config.d/50-dutkit-vmlan.conf")
 ROOT_TOPOLOGY = Path("/root/lan-topology.toml")
 REVERSE_PROBE_PORT = 38866
 TUN_TEST_UNIT = 62
+LEASE_RESTART_STATE = Path("/root/dutkit-lease-restart.json")
 
 
 def allow_user(user):
@@ -551,6 +552,59 @@ def compute_transport(action):
     return {"transport_unit_state": state, "local_forward_listener": active}
 
 
+def running_unit_pid(unit):
+    pid = int(call(["systemctl", "show", "-p", "MainPID", "--value", unit]).stdout.strip())
+    assert pid > 0
+    return pid
+
+
+def mcp_acquire_before_restart(compute_unit):
+    assert not LEASE_RESTART_STATE.exists()
+    ttl = 120
+    device = "bench-uart-01"
+    token = (FIXTURE / "alice.token").read_text().strip()
+    compute_pid = running_unit_pid(compute_unit)
+    with forwarded_mcp_session(token, close=False) as (_, request):
+        started = time.monotonic()
+        lease = forwarded_mcp_tool(request, "lab_acquire", {"device_id": device, "ttl_seconds": ttl})
+        assert device in lease["members"] and 0 < lease["expires_in_ms"] <= ttl * 1000
+    # Keep the live MCP session and lease for the daemon restart. IDs stay in this guest.
+    state = {"lease": lease, "device": device, "earliest_expiry": started + ttl, "compute_pid": compute_pid}
+    write(LEASE_RESTART_STATE, json.dumps(state).encode(), 0o600)
+    return {"transport": "mcp-tools-call", "original_ttl_seconds": ttl}
+
+
+def restart_mock_daemon():
+    database = FIXTURE / "runtime/runtime.sqlite"
+    original = database.stat()
+    daemon_pid = running_unit_pid(UNIT)
+    call(["systemctl", "restart", UNIT])
+    ready()
+    assert running_unit_pid(UNIT) != daemon_pid
+    current = database.stat()
+    assert (original.st_dev, original.st_ino) == (current.st_dev, current.st_ino)
+    return {"mock_daemon_pid_changed": True, "same_runtime_database_inode": True}
+
+
+def mcp_verify_after_restart(compute_unit):
+    state = json.loads(LEASE_RESTART_STATE.read_bytes())
+    original = state["lease"]
+    token = (FIXTURE / "alice.token").read_text().strip()
+    assert running_unit_pid(compute_unit) == state["compute_pid"]
+    with forwarded_mcp_session(token) as (_, request):
+        rejected = forwarded_mcp_tool(request, "lab_renew", {"lease_id": original["lease_id"], "ttl_seconds": 120},
+                                       error="LEASE_EXPIRED")
+        # The old lease must be rejected before it could have naturally expired.
+        assert time.monotonic() < state["earliest_expiry"]
+        successor = forwarded_mcp_tool(request, "lab_acquire", {"device_id": state["device"]})
+        assert successor["lease_id"] != original["lease_id"] and successor["group_id"] == original["group_id"]
+        assert successor["members"] == original["members"] and successor["expires_in_ms"] > 0
+        forwarded_mcp_tool(request, "lab_release", {"lease_id": successor["lease_id"]})
+    LEASE_RESTART_STATE.unlink()
+    return {"old_lease_renewal": rejected, "rejected_before_original_ttl": True, "compute_ssh_pid_unchanged": True,
+            "successor_is_new_same_group": True, "successor_released": True}
+
+
 def workstation_connect(stopped=False, request_pty=False):
     host_key = Path("/root/compute-known-hosts")
     known_hosts = Path("/home/fixture_engineer/.ssh/known_hosts")
@@ -686,6 +740,9 @@ def main():
                   "tunnel-auth": tunnel_auth,
                   "issue-second-tester": issue_second_tester,
                   "mcp-lease-ttl": mcp_lease_ttl,
+                  "mcp-acquire-before-restart": lambda: mcp_acquire_before_restart(TRANSPORT_UNIT),
+                  "mock-daemon-restart": restart_mock_daemon,
+                  "mcp-verify-after-restart": lambda: mcp_verify_after_restart(TRANSPORT_UNIT),
                   "compute-transport-stop": lambda: compute_transport("stop"),
                   "compute-transport-start": lambda: compute_transport("start"),
                   "drop-lan-engineer-ssh": drop_lan_engineer_ssh,

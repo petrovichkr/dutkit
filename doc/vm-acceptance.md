@@ -864,6 +864,27 @@ python3 -B tests/vm/harness.py --lan-01 --lan-mcp-lease-ttl \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Аренда через MCP после перезапуска gateway в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-dfw0dxvn/report.json`, поле
+`three_guest_lan_01.compute.mcp_lease_restart`: `phase=complete`. Клиент
+получил аренду на 120 секунд через штатный SSH-проброс, установленный
+`setup --apply`. Ни аренду, ни MCP-сессию перед перезапуском mock gateway
+не закрывали.
+
+PID демона сменился, inode runtime SQLite сохранился. PID compute SSH unit
+не изменился. В новой MCP-сессии `lab_renew` вернул `LEASE_EXPIRED` **до
+исходного TTL**. `lab_acquire` выдал новый ID для той же группы, после
+чего клиент освободил аренду. Все операции с арендой были MCP `tools/call`.
+Инженер на workstation получил **11 MCP-инструментов** после перезапуска.
+Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-mcp-lease-restart \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase
