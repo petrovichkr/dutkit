@@ -52,6 +52,8 @@ SSH-проброс не запустился, чужой listener сохрани
 подтверждены для двух пользователей через оба штатных SSH-проброса.
 [Перезапуск gateway при активной аренде в NAT-01](vm-acceptance.md#аренда-через-mcp-после-перезапуска-gateway-в-nat-01-pass)
 подтвердил отказ старой аренды до TTL и новый захват той же группы через те же SSH-пробросы.
+[Аутентификация MCP и HTTP API в NAT-01](vm-acceptance.md#аутентификация-mcp-и-http-api-через-туннель-nat-01-pass)
+вернула `401` без токена и с неверным токеном; с действительным токеном прошли HTTP health и MCP `lab_health`.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный
 workstation+compute, generated MCP/API forwarding и отсутствие reverse SSH.
 [NAT-03 в четырёх VM](vm-acceptance.md#generated-nat-03-pass) подтвердил

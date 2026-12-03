@@ -677,16 +677,17 @@ def main():
     assert Path("/etc/debian_version").read_text().split(".")[0] == "13"
     assert Path("/proc/1/comm").read_text().strip() == "systemd"
     compute_unit = transport_unit_name(case, "compute")
-    lease_phases = {
+    shared_phases = {
         "issue-second-tester": issue_second_tester,
         "mcp-lease-ttl": mcp_lease_ttl,
         "mcp-acquire-before-restart": lambda: mcp_acquire_before_restart(compute_unit),
         "mock-daemon-restart": lambda: restart_mock_gateway(case),
         "bastion-mcp-on": lambda: verify_gateway_listener(True),
         "mcp-verify-after-restart": lambda: mcp_verify_after_restart(compute_unit),
+        "tunnel-auth": tunnel_auth,
     }
-    if case in ("nat01", "nat03") and phase in lease_phases:
-        print(json.dumps(lease_phases[phase]()))
+    if case in ("nat01", "nat03") and phase in shared_phases:
+        print(json.dumps(shared_phases[phase]()))
         return
     if case == "nat03":
         if phase == "engineer-continuity":
@@ -750,7 +751,6 @@ def main():
                   "drop-engineer-ssh": lambda: drop_ssh_connection("src", "127.0.0.1", "dst", "127.0.0.1"),
                   "restore-engineer-key": lambda: set_ssh_key_authorized("engineer", True),
                   "compute-mcp-probe": compute_mcp_probe,
-                  "tunnel-auth": tunnel_auth,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,
                   "compute-mcp-during-engineer-outage": compute_mcp_during_engineer_outage,

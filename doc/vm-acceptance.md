@@ -600,6 +600,27 @@ python3 -B tests/vm/harness.py --nat-01 --mcp-lease-restart \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Аутентификация MCP и HTTP API через туннель NAT-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-8c75i02w/report.json`, поле
+`generated_nat_01.compute.tunnel_auth`: `phase=complete`. Клиент на compute
+обращался к `127.0.0.1:28765` через штатный local forward и reverse forward
+на bastion. SSH unit-файлы установил fixture.
+
+| Токен | HTTP `GET /api/v1/health` | MCP `initialize` |
+|---|---|---|
+| Отсутствует | `401` | `401`, сессия не создана |
+| Неверный | `401` | `401`, сессия не создана |
+| Действительный | `200`, backend `mock` | `200`, `tools/call lab_health` вернул backend `mock` |
+
+Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-01 --tunnel-auth \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Three-guest LAN-01: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-w07ltrop/report.json`: `--lan-01`, phase `complete`.
