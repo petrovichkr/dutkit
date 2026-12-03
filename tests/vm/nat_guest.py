@@ -755,6 +755,20 @@ def probe_revoked_compute_key():
     return {**denied, "existing_mcp_tool_count": result["tool_count"]}
 
 
+def probe_revoked_jump_key():
+    command, jump = engineer_command("nat03")
+    fresh = call([*command, "true"], expected=255, user=True)
+    reason = f"{jump[-1]}: Permission denied (publickey)".encode()
+    assert fresh.stdout == b"" and reason in fresh.stderr
+    return {"new_ssh_exit": fresh.returncode, "jump_publickey_denied": True}
+
+
+def compute_mcp_probe():
+    result = forwarded_cli("connect")
+    assert result["mcp_compatible"] and result["tool_count"] > 0
+    return {"mcp_tool_count": result["tool_count"]}
+
+
 def check_revoked_gateway_reconnect():
     wait_unit_journal(NAT03_GATEWAY_UNIT, b"Permission denied (publickey)", b"status=255/")
     assert cli("health")["data"]["backend"] == "mock"
@@ -847,6 +861,10 @@ def main():
                   "check-revoked-gateway-reconnect": check_revoked_gateway_reconnect,
                   "restore-gateway-key": lambda: set_machine_key_authorized("gateway", True),
                   "gateway-tunnel-restart": lambda: gateway_tunnel("restart"),
+                  "revoke-workstation-key": lambda: set_machine_key_authorized("workstation", False),
+                  "probe-revoked-workstation-key": probe_revoked_jump_key,
+                  "restore-workstation-key": lambda: set_machine_key_authorized("workstation", True),
+                  "compute-mcp-probe": compute_mcp_probe,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,
                   "compute-mcp-during-jump-outage": compute_mcp_during_jump_outage,

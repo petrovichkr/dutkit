@@ -290,6 +290,28 @@ python3 -B tests/vm/harness.py --nat-03 --gateway-key-revocation \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Отзыв ключа workstation jump в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-_bdx33ix/report.json`, поле
+`generated_nat_03.engineer.jump_key_revocation`: `phase=complete`. Fixture
+временно удалил `authorized_keys` аккаунта `workstation_forward` на bastion.
+Новый SSH-вход через jump получил `Permission denied (publickey)` и код
+`255`, а тот же уже открытый shell на compute получил **11 MCP-инструментов**.
+
+Fixture отдельно закрыл единственное TCP-соединение workstation → bastion.
+Исходный SSH завершился с кодом `255`, новый вход всё ещё отклонялся,
+оба reverse listeners остались активны. На compute напрямую `dutkit connect`
+вернул **11 MCP-инструментов**. После возврата исходного `authorized_keys`
+новый инженерский SSH через сгенерированный jump получил **11 инструментов
+и 1 объект inventory** без перезапуска транспортных unit.
+Все четыре QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --workstation-key-revocation \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

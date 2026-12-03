@@ -110,13 +110,17 @@ def engineer_probe(session, expected):
     return int(pid), evidence
 
 
-def gateway_outage(guests, report, revoke_key=False):
-    workstation, gateway, bastion = (guests[role] for role in ("workstation", "gateway", "bastion"))
+def engineer_session(workstation):
     command = shlex.join(["python3", "-B", f"/fixture/{workstation.script}", workstation.nonce,
                           "engineer-continuity", workstation.case])
+    return subprocess.Popen(workstation.ssh + [command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL)
+
+
+def gateway_outage(guests, report, revoke_key=False):
+    workstation, gateway, bastion = (guests[role] for role in ("workstation", "gateway", "bastion"))
     report["phase"] = "engineer-continuity-baseline"
-    with subprocess.Popen(workstation.ssh + [command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL) as session:
+    with engineer_session(workstation) as session:
         try:
             pid, before = engineer_probe(session, 0)
             revocation = {}
@@ -226,6 +230,41 @@ def compute_key_revocation(guests, report, expected_unit):
                               "generated_unit_unchanged": True}}
 
 
+def workstation_key_revocation(guests, report):
+    workstation, compute, bastion = (guests[role] for role in ("workstation", "compute", "bastion"))
+    report["phase"] = "engineer-continuity-baseline"
+    with engineer_session(workstation) as session:
+        try:
+            pid, before = engineer_probe(session, 0)
+            removed = bastion.phase("revoke-workstation-key", report)
+            try:
+                denied = workstation.phase("probe-revoked-workstation-key", report)
+                report["phase"] = "engineer-continuity-after-jump-key-revocation"
+                existing_pid, existing = engineer_probe(session, 0)
+                assert existing_pid == pid and existing == before
+                dropped = bastion.phase("drop-workstation-jump", report)
+                report["phase"] = "wait-for-revoked-jump-disconnect"
+                disconnected_exit = session.wait(timeout=15)
+                assert disconnected_exit == 255
+                still_denied = workstation.phase("probe-revoked-workstation-key", report)
+                during = compute.phase("compute-mcp-probe", report)
+            finally:
+                previous_phase = report["phase"]
+                restored = bastion.phase("restore-workstation-key", report)
+                report["phase"] = previous_phase
+        finally:
+            if session.poll() is None:
+                session.kill()
+    after = workstation.phase("engineer", report)
+    assert before["mcp_tool_count"] == during["mcp_tool_count"] == after["mcp_tool_count"]
+    return {"verified": True, **removed, **restored,
+            "before_disconnect": {**denied, **existing, "same_engineer_session": True},
+            "after_disconnect": {**dropped, **still_denied, "disconnected_ssh_exit": disconnected_exit,
+                                 "compute_mcp_tool_count": during["mcp_tool_count"]},
+            "after_restore": {"engineer_ssh": after["generated_jump"], "mcp_tool_count": after["mcp_tool_count"],
+                              "inventory_count": after["inventory_count"]}}
+
+
 def inside_nat(case, nat_fault=None):
     h.require_container()
     os.umask(0o077)
@@ -310,6 +349,8 @@ def inside_nat(case, nat_fault=None):
             compute_status["key_revocation"] = compute_key_revocation(guests, report, compute_status["unit_sha256"])
         elif nat_fault == "gateway-key-revocation":
             gateway_evidence["gateway"]["key_revocation"] = gateway_outage(guests, report, revoke_key=True)
+        elif nat_fault == "workstation-key-revocation":
+            engineer["jump_key_revocation"] = workstation_key_revocation(guests, report)
         elif case == "nat03" and nat_fault is None:
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {

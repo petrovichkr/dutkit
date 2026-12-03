@@ -33,6 +33,8 @@ workstation+compute, generated MCP/API forwarding и отсутствие revers
 [Отзыв ключа gateway](vm-acceptance.md#отзыв-ключа-gateway-в-nat-03-pass)
 подтвердил такую же семантику с сохранением инженерского SSH при разрыве
 gateway-туннеля.
+[Отзыв ключа workstation jump](vm-acceptance.md#отзыв-ключа-workstation-jump-в-nat-03-pass)
+заблокировал новые входы; после отдельного разрыва MCP на compute остался доступен.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил

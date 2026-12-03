@@ -7,6 +7,13 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 workstation jump key revocation passed
+  (`/tmp/opencode/dutkit-vm-_bdx33ix/report.json`). Fresh jump authentication
+  failed while the same shell still got 11 MCP tools. Closing the workstation
+  connection left both reverse listeners up and 11 tools reachable on compute.
+  Restoring authorization recovered the generated engineer jump. Python 157;
+  Rust 506 on full rerun after an `AlreadyOwned` operator test failure that
+  passed in isolation. Four-guest cleanup passed.
 - NAT-03 gateway key revocation passed (`/tmp/opencode/dutkit-vm-9fon2bgt/report.json`).
   Fresh authentication failed while the live gateway tunnel still served
   11 tools. Closing the gateway connection denied automatic retries and

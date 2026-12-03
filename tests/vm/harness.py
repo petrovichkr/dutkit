@@ -64,7 +64,8 @@ def memory_limit_gib(nat):
 
 
 NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
-                "wrong-client-key", "forwarding-policy", "compute-key-revocation", "gateway-key-revocation")
+                "wrong-client-key", "forwarding-policy", "compute-key-revocation", "gateway-key-revocation",
+                "workstation-key-revocation")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -440,6 +441,9 @@ def main():
                        help="with --nat-03, verify compute key revocation and separate session termination")
     fault.add_argument("--gateway-key-revocation", dest="nat_fault", action="store_const", const="gateway-key-revocation",
                        help="with --nat-03, verify gateway key revocation and separate session termination")
+    fault.add_argument("--workstation-key-revocation", dest="nat_fault", action="store_const",
+                       const="workstation-key-revocation",
+                       help="with --nat-03, verify jump key revocation and separate session termination")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
@@ -563,6 +567,8 @@ def main():
                 raise RuntimeError("required NAT-03 compute key revocation was not exercised")
             if args.nat_fault == "gateway-key-revocation" and not nat03["gateway"]["key_revocation"]["verified"]:
                 raise RuntimeError("required NAT-03 gateway key revocation was not exercised")
+            if args.nat_fault == "workstation-key-revocation" and not nat03["engineer"]["jump_key_revocation"]["verified"]:
+                raise RuntimeError("required NAT-03 workstation jump key revocation was not exercised")
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("product-nat-apply")
             report["not_verified"].extend(
