@@ -237,6 +237,13 @@ def inside_nat(case, nat_fault=None):
         negatives = compute.phase("compute-denial", report)
         if gateway is not None:
             negatives.update(gateway.phase("gateway-denial", report))
+        if nat_fault == "forwarding-policy":
+            bastion.phase("forwarding-policy-listeners", report)
+            denied = {role: guests[role].phase(f"forwarding-policy-{role}", report)
+                      for role in ("gateway", "compute", "workstation")}
+            bastion_status["forwarding_policy"] = {
+                "verified": True, "accounts": denied, **bastion.phase("forwarding-policy-listeners", report),
+            }
         if WORKSTATION[case] == "compute":
             engineer = compute.phase("local-workstation", report)
         else:
@@ -254,7 +261,7 @@ def inside_nat(case, nat_fault=None):
             compute_status["local_port_conflict"] = compute.phase("local-port-conflict", report)
         elif nat_fault == "wrong-client-key":
             compute_status["wrong_client_key"] = compute.phase("wrong-client-key", report)
-        elif case == "nat03":
+        elif case == "nat03" and nat_fault is None:
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {
             "verified": True, "distinct_boots": True, "roles": {role: roles(case, role) for role in hosts},

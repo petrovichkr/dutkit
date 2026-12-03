@@ -221,6 +221,31 @@ python3 -B tests/vm/harness.py --nat-03 --wrong-client-key \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Ограничения SFTP и пробросов в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-rhbw3sy4/report.json`, поле
+`generated_nat_03.bastion.forwarding_policy`: `phase=complete`. Для каждого
+из трёх forwarding-аккаунтов (gateway, compute и workstation jump)
+проверены те же ключи и закреплённый ключ bastion, что в сгенерированном плане.
+
+| Запрос к bastion | Результат для каждого аккаунта |
+|---|---|
+| Подсистема SFTP | Отказ в открытии session-канала, exit `255` |
+| Direct TCP к `127.0.0.1:22` | `administratively prohibited`, exit `255` |
+| Reverse listener `127.0.0.1:38866` | `remote port forwarding failed`, exit `255` |
+
+Несогласованный listener не появился. Разрешённые reverse listeners
+`38765` и `28222` остались на loopback. После отрицательных проверок
+workstation вошла через штатный jump, а CLI в инженерской сессии получил
+**11 MCP-инструментов и 1 объект inventory**. Все четыре QEMU остановлены,
+контейнер удалён. Проверки PTY, agent/X11/TUN и отзыв ключей не входят в этот прогон.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --forwarding-policy \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 bastion forwarding policy passed (`/tmp/opencode/dutkit-vm-rhbw3sy4/report.json`).
+  All three generated forwarding accounts denied SFTP, direct TCP to the
+  unapproved bastion SSH endpoint, and an unapproved reverse listener
+  (nine exits 255). Both approved listeners stayed on loopback; the
+  engineer jump still reached 11 MCP tools and one inventory item.
+  Native Rust 506, Python 157; four-guest cleanup passed.
 - NAT-03 rejected an unauthorized compute client key
   (`/tmp/opencode/dutkit-vm-x1wwoq1c/report.json`). OpenSSH exited 255 with
   public-key authentication denied, no forward listener opened, and CLI

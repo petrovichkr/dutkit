@@ -20,6 +20,7 @@ from lan_guest import allow_user, own, sha, ssh_ready, user, write
 BASTION_IP = "192.0.2.10"
 REVERSE_MCP = 38765
 REVERSE_SSH = 28222
+UNAPPROVED_REVERSE = 38866
 # Private endpoint, router inside, router public, VM NICs (endpoint and router).
 LINKS = {
     "gateway": ("10.71.1.2", "10.71.1.1", "192.0.2.11", "52:54:00:da:01:02", "52:54:00:da:01:01"),
@@ -694,6 +695,33 @@ def machine_denial(role):
     return {f"{role}_machine_exec_exit": exec_denial(step["arguments"], "-N")}
 
 
+def forwarding_policy_denial(role):
+    if role == "workstation":
+        _, arguments = engineer_command("nat03")
+        prefix = arguments[:arguments.index("-W")]
+    else:
+        step, = [s for s in plan(role)["steps"] if s["kind"] == "ssh" and not s["interactive"]]
+        arguments = step["arguments"]
+        prefix = arguments[:arguments.index("-N")]
+    target = arguments[-1]
+    sftp = call(["ssh", *prefix, "-s", target, "sftp"], expected=255, user=True)
+    validate_machine_exec_denial(sftp)
+    direct = call(["ssh", *prefix, "-W", "127.0.0.1:22", target], expected=255, user=True)
+    assert direct.stdout == b"" and b"administratively prohibited" in direct.stderr
+    reverse = call(["ssh", *prefix, "-N", "-T", "-o", "ExitOnForwardFailure=yes",
+                    "-R", f"127.0.0.1:{UNAPPROVED_REVERSE}:127.0.0.1:22", target], expected=255, user=True)
+    assert reverse.stdout == b"" and b"remote port forwarding failed" in reverse.stderr
+    return {"sftp_exit": sftp.returncode, "unapproved_direct_exit": direct.returncode,
+            "unapproved_reverse_exit": reverse.returncode}
+
+
+def verify_policy_listeners():
+    no_listener(UNAPPROVED_REVERSE)
+    listener(REVERSE_MCP)
+    listener(REVERSE_SSH)
+    return {"unapproved_reverse_listener_absent": True, "authorized_reverse_listeners": [REVERSE_MCP, REVERSE_SSH]}
+
+
 def local_workstation():
     reviewed = plan("compute")
     assert set(reviewed["roles"]) == {"compute", "workstation"}
@@ -739,6 +767,10 @@ def main():
                   "bastion-host-key-mismatch": bastion_host_key_mismatch,
                   "local-port-conflict": local_port_conflict,
                   "wrong-client-key": wrong_client_key,
+                  "forwarding-policy-listeners": verify_policy_listeners,
+                  "forwarding-policy-gateway": lambda: forwarding_policy_denial("gateway"),
+                  "forwarding-policy-compute": lambda: forwarding_policy_denial("compute"),
+                  "forwarding-policy-workstation": lambda: forwarding_policy_denial("workstation"),
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,
                   "compute-mcp-during-jump-outage": compute_mcp_during_jump_outage,

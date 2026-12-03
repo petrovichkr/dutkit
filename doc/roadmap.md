@@ -117,6 +117,8 @@ CLI обратился к gateway в живой инженерской SSH-се�
 подтвердил отказ проброса без вытеснения чужого listener и восстановление MCP.
 [Неподходящий клиентский ключ NAT-03](vm-acceptance.md#неподходящий-клиентский-ключ-в-nat-03-pass)
 не прошёл аутентификацию compute → bastion; возврат штатного ключа восстановил MCP.
+[Сгенерированные политики bastion в NAT-03](vm-acceptance.md#ограничения-sftp-и-пробросов-в-nat-03-pass)
+отклонили SFTP и несогласованные пробросы, сохранив штатные SSH и MCP.
 [COLOC-01](vm-acceptance.md#generated-coloc-01-pass) проверен на трёх VM:
 локальный MCP на compute+gateway работал до и после остановки reverse SSH.
 [COLOC-02](vm-acceptance.md#generated-coloc-02-pass) проверен в одной VM:

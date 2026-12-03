@@ -63,15 +63,16 @@ def memory_limit_gib(nat):
     return 5 if nat == "nat03" else 3
 
 
+NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict", "wrong-client-key", "forwarding-policy")
+
+
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
                       coloc02=False, nat_fault=None):
     if not valid_name(name):
         raise ValueError("invalid task container name")
     if nat not in (None, "nat01", "nat02", "nat03", "coloc01", "coloc03"):
         raise ValueError("unsupported routed topology fixture")
-    if nat_fault not in (None, "engineer-outage", "host-key-mismatch", "local-port-conflict", "wrong-client-key") or (
-        nat_fault and nat != "nat03"
-    ):
+    if nat_fault is not None and (nat_fault not in NAT03_CHECKS or nat != "nat03"):
         raise ValueError("unsupported NAT-03 fault selection")
     memory = memory_limit_gib(nat)
     return ["docker", "create", "--pull=never", "--name", name,
@@ -432,6 +433,8 @@ def main():
                        help="with --nat-03, test compute local port conflict and recovery")
     fault.add_argument("--wrong-client-key", dest="nat_fault", action="store_const", const="wrong-client-key",
                        help="with --nat-03, test rejection of an unauthorized compute key and recovery")
+    fault.add_argument("--forwarding-policy", dest="nat_fault", action="store_const", const="forwarding-policy",
+                       help="with --nat-03, verify that bastion denies SFTP and unauthorized forwards")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
@@ -549,6 +552,8 @@ def main():
                 raise RuntimeError("required NAT-03 local port conflict was not exercised")
             if args.nat_fault == "wrong-client-key" and not nat03["compute"]["wrong_client_key"]["verified"]:
                 raise RuntimeError("required NAT-03 wrong client key was not exercised")
+            if args.nat_fault == "forwarding-policy" and not nat03["bastion"]["forwarding_policy"]["verified"]:
+                raise RuntimeError("required NAT-03 forwarding policy was not exercised")
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("product-nat-apply")
             report["not_verified"].extend(
@@ -593,8 +598,7 @@ if __name__ == "__main__":
         raise SystemExit(inside_lan())
     elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (
         ["nat01"], ["nat02"], ["nat03"], ["coloc01"], ["coloc03"],
-        ["nat03", "--engineer-outage"], ["nat03", "--host-key-mismatch"], ["nat03", "--local-port-conflict"],
-        ["nat03", "--wrong-client-key"]
+        *(["nat03", f"--{check}"] for check in NAT03_CHECKS),
     ):
         from nat import inside_nat
         raise SystemExit(inside_nat(os.sys.argv[2], nat_fault=os.sys.argv[3][2:] if len(os.sys.argv) == 4 else None))
