@@ -131,6 +131,8 @@ CLI обратился к gateway в живой инженерской SSH-се�
 проверена для forwarding-аккаунтов bastion и инженера на compute.
 [Запрет agent forwarding в NAT-03](vm-acceptance.md#запрет-agent-forwarding-в-nat-03-pass)
 проверен для всех трёх forwarding-аккаунтов bastion.
+[Запрет X11 forwarding](vm-acceptance.md#запрет-x11-forwarding-в-nat-03-pass)
+подтверждён для тех же аккаунтов; штатные SSH и MCP сохранились.
 [COLOC-01](vm-acceptance.md#generated-coloc-01-pass) проверен на трёх VM:
 локальный MCP на compute+gateway работал до и после остановки reverse SSH.
 [COLOC-02](vm-acceptance.md#generated-coloc-02-pass) проверен в одной VM:

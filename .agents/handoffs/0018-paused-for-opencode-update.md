@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 X11-forwarding policy passed (`/tmp/opencode/dutkit-vm-jinx9n8o/report.json`).
+  All three forwarding accounts had effective `X11Forwarding no` and
+  `MaxSessions 0`. The forced X11 attempts exited 255 at session channel
+  open; no guest display listener received a connection. The generated
+  engineer jump still reached 11 MCP tools and one inventory item.
+  Native Rust 506, Python 157; four-guest cleanup passed.
 - NAT-03 agent-forwarding policy passed (`/tmp/opencode/dutkit-vm-igzkinbu/report.json`).
   All three bastion forwarding accounts had effective `AllowAgentForwarding no`
   and `MaxSessions 0`. Attempts with a live guest-only agent explicitly

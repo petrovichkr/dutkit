@@ -377,6 +377,28 @@ python3 -B tests/vm/harness.py --nat-03 --agent-forwarding-policy \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Запрет X11 forwarding в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-jinx9n8o/report.json`, поле
+`generated_nat_03.bastion.x11_forwarding_policy`: `phase=complete`.
+Для gateway, compute и workstation jump эффективная конфигурация bastion
+показала `X11Forwarding no` и `MaxSessions 0`. Для каждой попытки `ssh -G`
+подтвердил, что `-X` включил X11 forwarding на клиенте с тестовым `DISPLAY`
+внутри VM. Все три попытки вернули `255`: bastion отказал в открытии
+session-канала до отдельного X11-запроса. Тестовые loopback listeners
+не получили подключений; графическая сессия хоста не использовалась.
+
+После отказов штатный инженерский SSH через сгенерированный jump работал,
+а CLI в этой сессии получил **11 MCP-инструментов и 1 объект inventory**.
+Оба разрешённых reverse listeners остались на loopback. Все четыре QEMU
+остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --x11-forwarding-policy \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

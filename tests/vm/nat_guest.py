@@ -776,6 +776,23 @@ exec ssh -o "$forward" "$@" 'test -S "$SSH_AUTH_SOCK"'
     return {"agent_forwarding_forced": True, "ssh_exit": result.returncode, "session_channel_rejected": True}
 
 
+def forwarding_x11_denial(role):
+    prefix, target = forwarding_account(role)
+    with socket.socket() as display:
+        # A guest-only display endpoint; no workstation or host graphical session.
+        display.bind(("127.0.0.1", 6062))
+        display.listen()
+        client = ["env", "DISPLAY=127.0.0.1:62.0", "ssh"]
+        arguments = ["-X", *prefix, target]
+        effective = call([*client, "-G", *arguments], user=True).stdout.splitlines()
+        assert b"forwardx11 yes" in effective
+        result = call([*client, *arguments, 'test -n "$DISPLAY"'], expected=255, user=True)
+        validate_machine_exec_denial(result)
+        assert not select.select([display], [], [], 0)[0]
+    return {"x11_forwarding_forced": True, "ssh_exit": result.returncode,
+            "session_channel_rejected": True, "display_connection_received": False}
+
+
 def verify_policy_listeners():
     no_listener(UNAPPROVED_REVERSE)
     listener(REVERSE_MCP)
@@ -916,6 +933,10 @@ def main():
                   "agent-gateway": lambda: forwarding_agent_denial("gateway"),
                   "agent-compute": lambda: forwarding_agent_denial("compute"),
                   "agent-workstation": lambda: forwarding_agent_denial("workstation"),
+                  "bastion-x11-policy": lambda: bastion_session_policy(b"x11forwarding no", "x11_forwarding"),
+                  "x11-gateway": lambda: forwarding_x11_denial("gateway"),
+                  "x11-compute": lambda: forwarding_x11_denial("compute"),
+                  "x11-workstation": lambda: forwarding_x11_denial("workstation"),
                   "revoke-compute-key": lambda: set_ssh_key_authorized("compute", False),
                   "probe-revoked-compute-key": probe_revoked_compute_key,
                   "drop-compute-ssh": lambda: drop_bastion_connection("compute"),

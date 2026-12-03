@@ -65,7 +65,8 @@ def memory_limit_gib(nat):
 
 NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
                 "wrong-client-key", "forwarding-policy", "compute-key-revocation", "gateway-key-revocation",
-                "workstation-key-revocation", "engineer-key-revocation", "pty-policy", "agent-forwarding-policy")
+                "workstation-key-revocation", "engineer-key-revocation", "pty-policy",
+                "agent-forwarding-policy", "x11-forwarding-policy")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -451,6 +452,9 @@ def main():
     fault.add_argument("--agent-forwarding-policy", dest="nat_fault", action="store_const",
                        const="agent-forwarding-policy",
                        help="with --nat-03, verify bastion denies agent forwarding for machine accounts")
+    fault.add_argument("--x11-forwarding-policy", dest="nat_fault", action="store_const",
+                       const="x11-forwarding-policy",
+                       help="with --nat-03, verify bastion denies X11 forwarding for machine accounts")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
@@ -582,6 +586,8 @@ def main():
                 raise RuntimeError("required NAT-03 PTY policy was not exercised")
             if args.nat_fault == "agent-forwarding-policy" and not nat03["bastion"]["agent_forwarding_policy"]["verified"]:
                 raise RuntimeError("required NAT-03 agent forwarding policy was not exercised")
+            if args.nat_fault == "x11-forwarding-policy" and not nat03["bastion"]["x11_forwarding_policy"]["verified"]:
+                raise RuntimeError("required NAT-03 X11 forwarding policy was not exercised")
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("product-nat-apply")
             report["not_verified"].extend(
