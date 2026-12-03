@@ -681,6 +681,29 @@ python3 -B tests/vm/harness.py --lan-01 --lan-local-port-conflict \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Аутентификация MCP и HTTP API через туннель LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-lkiacooq/report.json`, поле
+`three_guest_lan_01.compute.tunnel_auth`: `phase=complete`. Compute отправил
+запросы через `127.0.0.1:28765` по SSH-пробросу, установленному штатным
+`setup --apply`.
+
+| Учётные данные | HTTP `GET /api/v1/health` | MCP `initialize` |
+|---|---|---|
+| Нет токена | `401 UNAUTHORIZED` | `401`, сессия не создана |
+| Неверный токен | `401 UNAUTHORIZED` | `401`, сессия не создана |
+| Действительный токен | `200`, backend `mock` | `200`, `lab_health` вернул `mock` |
+
+После проверок инженерский SSH с workstation также получил
+**11 MCP-инструментов** через тот же проброс. Токены и ID MCP-сессии не
+экспортировались. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-tunnel-auth \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase

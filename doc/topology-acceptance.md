@@ -17,6 +17,9 @@ CLI `bea29309…` и daemon `7f16cf74…`. Отчёт:
 отклонён gateway; после возврата штатного ключа local forward восстановился.
 При [конфликте локального порта в LAN-01](vm-acceptance.md#конфликт-локального-порта-в-lan-01-pass)
 SSH-проброс не запустился, чужой listener сохранился, а после освобождения порта MCP восстановился.
+[Аутентификация через туннель LAN-01](vm-acceptance.md#аутентификация-mcp-и-http-api-через-туннель-lan-01-pass)
+вернула `401` без токена и с неверным токеном; с действительным токеном
+прошли HTTP health и MCP `lab_health`.
 В [отдельной NAT-01 VM-приёмке](vm-acceptance.md#generated-nat-01-pass) уже
 запущены оба generated systemd unit и три generated bastion SSH policies.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный

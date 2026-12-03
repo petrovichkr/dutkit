@@ -162,6 +162,8 @@ def inside_lan(check=None):
             compute_status["wrong_client_key"] = compute.phase("wrong-client-key", report)
         elif check == "local-port-conflict":
             compute_status["local_port_conflict"] = compute.phase("local-port-conflict", report)
+        elif check == "tunnel-auth":
+            compute_status["tunnel_auth"] = compute.phase("tunnel-auth", report)
         workstation_status = workstation.phase("workstation-connect", report)
         if check is None:
             stop_evidence["after_manual_stop"] = compute.phase("compute-stop-repeat", report)

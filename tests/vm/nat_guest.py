@@ -1,6 +1,4 @@
 """Generated NAT acceptance; network mutations require a nonce-guarded guest."""
-from contextlib import contextmanager
-import http.client
 import json
 import os
 from pathlib import Path
@@ -12,9 +10,9 @@ import stat
 import sys
 import time
 
-from guest import (ENV, FIXTURE, UNIT, call, cli, forwarded_cli, generated_file, install_fixture_packages,
-                   manual_gateway_unit, mcp_auth_status, provision_mock_gateway, ready, require_guest,
-                   validate_machine_exec_denial, wait_forwarded)
+from guest import (ENV, FIXTURE, UNIT, call, cli, forwarded_cli, forwarded_mcp_session, forwarded_mcp_tool,
+                   generated_file, install_fixture_packages, manual_gateway_unit, mcp_auth_status,
+                   provision_mock_gateway, ready, require_guest, tunnel_auth, validate_machine_exec_denial, wait_forwarded)
 from lan_guest import (allow_user, own, sha, ssh_ready, transport_host_key_mismatch, transport_local_port_conflict,
                        transport_wrong_client_key, user, wait_unit_journal, write)
 
@@ -733,99 +731,6 @@ def issue_second_tester():
           "--credential-id", "bob-key", "--principal", "bob", "--role", "tester",
           "--token-file", "/fixture/bob.token"], user=True)
     return {"second_tester_issued": True}
-
-
-@contextmanager
-def forwarded_mcp_session(token, *, close=True):
-    session = None
-    version = "2025-03-26"
-    request_id = 0
-
-    def request(method=None, params=None, *, status=200):
-        nonlocal session, request_id
-        headers = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {token}"}
-        if session is not None:
-            headers.update({"Mcp-Session-Id": session, "MCP-Protocol-Version": version})
-        body = None
-        if method is not None:
-            payload = {"jsonrpc": "2.0", "method": method}
-            if params is not None:
-                payload["params"] = params
-            if status == 200:
-                request_id += 1
-                payload["id"] = request_id
-            body = json.dumps(payload)
-            headers["Content-Type"] = "application/json"
-        connection = http.client.HTTPConnection("127.0.0.1", 28765, timeout=5)
-        try:
-            connection.request("POST" if method else "DELETE", "/mcp", body, headers)
-            response = connection.getresponse()
-            assert response.status == status
-            session = response.getheader("Mcp-Session-Id") or session
-            raw = response.read(65537)
-        finally:
-            connection.close()
-        assert len(raw) <= 65536
-        if status != 200:
-            assert not raw
-            return None
-        if not raw.lstrip().startswith(b"{"):
-            raw, = [line[5:].strip() for line in raw.splitlines() if line.startswith(b"data:") and line[5:].strip()]
-        reply = json.loads(raw)
-        assert reply["jsonrpc"] == "2.0" and reply["id"] == request_id
-        return reply["result"]
-
-    try:
-        initialized = request("initialize", {"protocolVersion": version, "capabilities": {},
-                                            "clientInfo": {"name": "dutkit-nat03-lease", "version": "1"}})
-        assert session and initialized["serverInfo"]["name"] == "dutkitd"
-        version = initialized["protocolVersion"]
-        request("notifications/initialized", status=202)
-        yield session, request
-    finally:
-        if close and session is not None:
-            request(status=202)
-
-
-def forwarded_mcp_tool(request, tool, arguments, error=None):
-    result = request("tools/call", {"name": tool, "arguments": arguments})
-    envelope = result["structuredContent"]
-    assert result.get("isError", False) is (error is not None)
-    assert envelope["ok"] is (error is None)
-    if error is not None:
-        assert envelope["error"]["code"] == error
-        return envelope["error"]["code"]
-    return envelope["data"]
-
-
-def tunnel_auth():
-    listener(28765)
-    token = (FIXTURE / "alice.token").read_text().strip()
-    invalid = "0" * 64
-    assert token and token != invalid
-    api = {}
-    for label, credential, expected in (("missing_token", None, 401), ("invalid_token", invalid, 401),
-                                        ("valid_token", token, 200)):
-        headers = {"Authorization": f"Bearer {credential}"} if credential is not None else {}
-        connection = http.client.HTTPConnection("127.0.0.1", 28765, timeout=5)
-        try:
-            connection.request("GET", "/api/v1/health", headers=headers)
-            response = connection.getresponse()
-            body = response.read(65537)
-            assert response.status == expected and len(body) <= 65536
-            api[label] = response.status
-        finally:
-            connection.close()
-        envelope = json.loads(body)
-        if expected == 401:
-            assert envelope["ok"] is False and envelope["error"]["code"] == "UNAUTHORIZED"
-        else:
-            assert envelope["ok"] is True and envelope["data"]["backend"] == "mock"
-    mcp = mcp_auth_status(28765)
-    with forwarded_mcp_session(token) as (_, request):
-        assert forwarded_mcp_tool(request, "lab_health", {})["backend"] == "mock"
-    return {"verified": True, "api_health_status": api, "mcp_initialize_status": {**mcp, "valid_token": 200},
-            "unauthenticated_mcp_session_created": False, "authenticated_mcp_health": "mock"}
 
 
 def mcp_lease_ttl():

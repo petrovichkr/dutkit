@@ -13,7 +13,7 @@ from pathlib import Path
 from guest import (
     ENV, FIXTURE, TRANSPORT_UNIT, UNIT, call, cli, forwarded_cli, generated_file,
     install_fixture_packages, local_setup_arguments, manual_gateway_unit, provision_mock_gateway, ready,
-    require_guest, setup_pty, stop_generated_transport, transport_topology,
+    require_guest, setup_pty, stop_generated_transport, transport_topology, tunnel_auth,
     validate_machine_exec_denial, validate_os_setup_review, wait_forwarded,
 )
 
@@ -454,6 +454,7 @@ def main():
                   "gateway-host-key-mismatch": gateway_host_key_mismatch,
                   "wrong-client-key": compute_wrong_client_key,
                   "local-port-conflict": compute_local_port_conflict,
+                  "tunnel-auth": tunnel_auth,
                   "compute-stop-repeat": repeat_stopped,
                   "workstation-connect": workstation_connect,
                   "workstation-after-stop": lambda: workstation_connect(stopped=True),

@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 tunnel authentication passed (`/tmp/opencode/dutkit-vm-lkiacooq/report.json`).
+  HTTP health and MCP initialize both returned 401 for missing and invalid
+  tokens and 200 for a valid token through the product-installed local forward.
+  Rejected requests created no MCP sessions. Authenticated `lab_health`
+  returned mock, and workstation still got 11 tools. Native Rust 506,
+  Python 157; three-guest cleanup passed.
 - LAN-01 local port conflict passed (`/tmp/opencode/dutkit-vm-kw0d0cox/report.json`).
   The product-installed unit's SSH process exited 255 on occupied
   127.0.0.1:28765. The same fixture listener PID kept returning the marker.

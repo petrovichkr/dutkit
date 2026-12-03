@@ -108,6 +108,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 отклонён gateway; возврат штатного ключа восстановил MCP без изменения unit.
 [Конфликт порта LAN-01](vm-acceptance.md#конфликт-локального-порта-в-lan-01-pass)
 проверен на установленном unit: чужой listener сохранился, MCP восстановился после освобождения порта.
+[Аутентификация MCP и HTTP API в LAN-01](vm-acceptance.md#аутентификация-mcp-и-http-api-через-туннель-lan-01-pass)
+проверена через штатный local forward для отсутствующего, неверного и действительного токена.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным
