@@ -123,10 +123,16 @@ def inside_nat(case):
         gateway = guests.get("gateway")
         if gateway is not None:
             gateway_evidence["gateway"] = gateway.phase("gateway-start", report)
-            token = gateway.directory / "alice.token"
-            gateway.from_guest("/fixture/alice.token", token)
-            compute.to_guest((token,), "/fixture/alice.token")
-            token.unlink()
+        source = bastion if case == "coloc03" else gateway
+        if source is not None:
+            tokens = ("alice.token", "observer.token") if case == "coloc03" else ("alice.token",)
+            for name in tokens:
+                token = source.directory / name
+                source.from_guest("/fixture/" + name, token)
+                try:
+                    compute.to_guest((token,), "/fixture/" + name)
+                finally:
+                    token.unlink()
         compute_status = compute.phase("compute-start", report)
         negatives = compute.phase("compute-denial", report)
         if gateway is not None:

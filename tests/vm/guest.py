@@ -71,8 +71,8 @@ def call(args, expected=0, user=False):
     return result
 
 
-def cli(*args, expected=0, token_file="/fixture/alice.token"):
-    result = call(["/fixture/dutkit", "--endpoint", "http://127.0.0.1:18765",
+def cli(*args, expected=0, token_file="/fixture/alice.token", port=18765):
+    result = call(["/fixture/dutkit", "--endpoint", f"http://127.0.0.1:{port}",
                    "--token-file", token_file, "--output", "json", *args],
                   expected=expected, user=True)
     data = json.loads(result.stdout)
@@ -1405,13 +1405,13 @@ agent_port = 28765
             "generated_file_count": 0, "endpoint": "127.0.0.1:18765"}
 
 
-def coloc02_mcp_auth():
+def mcp_auth_status(port):
     statuses = {}
     request = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-03-26", "capabilities": {},
         "clientInfo": {"name": "dutkit-coloc-fixture", "version": "1"}}}
     for label, auth in (("missing_token", {}), ("invalid_token", {"Authorization": "Bearer " + "0" * 64})):
-        connection = http.client.HTTPConnection("127.0.0.1", 18765, timeout=5)
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
             connection.request("POST", "/mcp", json.dumps(request), {
                 "Content-Type": "application/json", "Accept": "application/json, text/event-stream", **auth})
@@ -1473,7 +1473,7 @@ def coloc02(nonce):
         listener = call(["ss", "-H", "-ltn", "sport", "=", ":18765"]).stdout.decode().splitlines()
         assert len(listener) == 1 and listener[0].split()[3] == reviewed["endpoint"]
         report["phase"] = "authentication"
-        auth = coloc02_mcp_auth()
+        auth = mcp_auth_status(18765)
         assert cli("status")["data"]["backend"] == "mock"
         mcp = cli("connect")["data"]
         assert mcp["mcp_compatible"] and mcp["tool_count"] > 0

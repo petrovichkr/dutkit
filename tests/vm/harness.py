@@ -67,7 +67,7 @@ def container_command(name, image, require_os_setup=False, require_os_uninstall=
                       coloc02=False):
     if not valid_name(name):
         raise ValueError("invalid task container name")
-    if nat not in (None, "nat01", "nat02", "nat03", "coloc01"):
+    if nat not in (None, "nat01", "nat02", "nat03", "coloc01", "coloc03"):
         raise ValueError("unsupported routed topology fixture")
     memory = memory_limit_gib(nat)
     return ["docker", "create", "--pull=never", "--name", name,
@@ -422,9 +422,12 @@ def main():
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
                           help="verify the generated all-local topology, authentication and leases")
+    topology.add_argument("--coloc-03", action="store_true",
+                          help="verify generated transport with bastion and gateway co-located")
     args = parser.parse_args()
     nat_case = next((case for case, enabled in (("nat01", args.nat_01), ("nat02", args.nat_02),
-                                                ("nat03", args.nat_03), ("coloc01", args.coloc_01)) if enabled), None)
+                                                ("nat03", args.nat_03), ("coloc01", args.coloc_01),
+                                                ("coloc03", args.coloc_03)) if enabled), None)
     if (args.lan_01 or nat_case or args.coloc_02) and (
         args.upgrade_fixtures or args.require_os_setup or args.require_os_uninstall
     ):
@@ -447,6 +450,7 @@ def main():
               "require_generated_nat_03": args.nat_03,
               "require_generated_coloc_01": args.coloc_01,
               "require_generated_coloc_02": args.coloc_02,
+              "require_generated_coloc_03": args.coloc_03,
               "not_verified": ["full-os-installer", "compute-os-setup", "generated-unit-execution", "release-trust",
                                "physical-hardware", "udev-device-behavior", "ARM", "full-stage-E"]}
     created = False
@@ -562,7 +566,9 @@ if __name__ == "__main__":
     elif os.sys.argv[1:] == ["--inside-lan"]:
         from lan import inside_lan
         raise SystemExit(inside_lan())
-    elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (["nat01"], ["nat02"], ["nat03"], ["coloc01"]):
+    elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (
+        ["nat01"], ["nat02"], ["nat03"], ["coloc01"], ["coloc03"]
+    ):
         from nat import inside_nat
         raise SystemExit(inside_nat(os.sys.argv[2]))
     else:

@@ -27,7 +27,7 @@ release trust/миграции не объявляются завершённы�
 | A/B1/B2 | Strict TOML, DTO/policy, durable groups/leases/jobs/recovery, actual authenticated HTTP/MCP/CLI | Физические adapters; прочие этапы не следуют из этого PASS |
 | C | Private ring/cursors, fixed exchange jobs, background fixed mock ticks, fresh file authority per append/dispatch, graceful drain | Настоящий UART/PTY collector как product backend, открытие порта/DTR/RTS и аппаратные faults |
 | D | Ambiguity-safe snapshots, approved-catalog binding review, mock debug status | Host discovery и утверждённые реальные USB/debug devices; matched не значит ready |
-| E | Typed topology, 7 transport-сценариев, connect/status, native client proposals, local/gateway doctor, [metadata-only transport logs](component-logs.md), [LAN-01 с product setup/apply на compute](vm-acceptance.md#three-guest-lan-01-pass) и generated [NAT-01](vm-acceptance.md#generated-nat-01-pass), [NAT-02](vm-acceptance.md#generated-nat-02-pass), [NAT-03](vm-acceptance.md#generated-nat-03-pass), [COLOC-01](vm-acceptance.md#generated-coloc-01-pass), [COLOC-02](vm-acceptance.md#generated-coloc-02-pass) в Debian 13 VM | Общий installer, product NAT/gateway provisioning, generated COLOC-03 |
+| E | Typed topology, 7 transport-сценариев, connect/status, native client proposals, local/gateway doctor, [metadata-only transport logs](component-logs.md), [LAN-01 с product setup/apply на compute](vm-acceptance.md#three-guest-lan-01-pass) и generated [NAT-01](vm-acceptance.md#generated-nat-01-pass), [NAT-02](vm-acceptance.md#generated-nat-02-pass), [NAT-03](vm-acceptance.md#generated-nat-03-pass), [COLOC-01](vm-acceptance.md#generated-coloc-01-pass), [COLOC-02](vm-acceptance.md#generated-coloc-02-pass), [COLOC-03](vm-acceptance.md#generated-coloc-03-pass) в Debian 13 VM | Общий installer, product NAT/gateway provisioning, полная проверка отказов и восстановления по §2.4 |
 | E2 | Exact-approved private nested files, process-crash recovery, foreign preservation, [offline Ed25519 review](release-bundles.md), [binary upgrade и rollback одной private mock-пары без миграции](vm-acceptance.md#private-mock-upgrade-and-binary-rollback-pass), [удаление compute LAN unit и recovery](vm-acceptance.md#product-compute-uninstall-apply-and-recovery-pass) | Общий installer, production trust root/rotation, migration и rollback DB policy |
 
 Для оставшегося product upgrade нельзя молча выбирать signing key, менять public
@@ -110,6 +110,8 @@ CLI обратился к gateway в живой инженерской SSH-се�
 локальный MCP на compute+gateway работал до и после остановки reverse SSH.
 [COLOC-02](vm-acceptance.md#generated-coloc-02-pass) проверен в одной VM:
 план без SSH, рабочий локальный MCP, аутентификация и аренда.
+[COLOC-03](vm-acceptance.md#generated-coloc-03-pass) проверен на трёх VM:
+на публичном TCP только SSH, один mock runtime и сохранение policy через туннель.
 Полная VM/systemd-приёмка этапа E впереди.
 
 ## Решения до этапа A

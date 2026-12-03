@@ -7,6 +7,14 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Generated COLOC-03 passed in three Debian 13 guests
+  (`/tmp/opencode/dutkit-vm-pjnm873n/report.json`). One exact compute unit,
+  two bastion policies, one gateway process on bastion+gateway, and public
+  TCP port 22 only. The engineer jump returned 11 MCP tools and one inventory
+  item; machine exec was denied. Through the allowed tunnel both invalid and
+  missing tokens got 401 and the observer could not acquire. The fixture
+  stopped the guest-only resolver and installed the files; product apply
+  and full §2.4 fault coverage remain separate. Cleanup passed.
 - Generated COLOC-02 passed in one Debian 13 guest
   (`/tmp/opencode/dutkit-vm-4kdf4qve/report.json`). The all-local plan contained
   no SSH steps or files. The fixture started the mock gateway on the planned

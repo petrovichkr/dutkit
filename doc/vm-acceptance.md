@@ -1,5 +1,35 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Generated COLOC-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-pjnm873n/report.json`: `phase=complete`. Три
+Debian 13 VM с разными boot ID: bastion+gateway, compute и workstation.
+Все QEMU остановлены, контейнер без сети и опубликованных портов удалён.
+
+- Fixture побайтово установил один сгенерированный systemd unit на compute
+  и два `sshd`-фрагмента на bastion. Compute направлял `127.0.0.1:28765`
+  прямо к `127.0.0.1:18765` на bastion+gateway. На bastion был только reverse
+  SSH на `127.0.0.1:28222`; reverse MCP listener `38765` отсутствовал.
+- На публичном интерфейсе гостя bastion единственный TCP listener — SSH `22`.
+  Fixture остановил штатный resolver с wildcard LLMNR: в стенде используются
+  числовые адреса. Единственный процесс `dutkitd` работал на bastion+gateway;
+  в compute и workstation процессов gateway не было.
+- Workstation вошла на compute через сгенерированный SSH jump. В этой сессии
+  CLI получил **11 MCP-инструментов и 1 объект inventory**. Оба машинных
+  аккаунта получили отказ при открытии exec-канала (`255`).
+- Через разрешённый туннель MCP вернул `401` без токена и с неверным токеном.
+  Observer смог прочитать inventory, но его попытка взять аренду вернула
+  `FORBIDDEN`. Оба гостевых NAT заблокировали прямой входящий SSH.
+
+SHA-256 установленных файлов приведены в отчёте. Mock gateway запустил
+fixture; продуктовый apply для COLOC-03 не выполнялся.
+
+```sh
+python3 -B tests/vm/harness.py --coloc-03 \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated COLOC-02: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-4kdf4qve/report.json`: `phase=complete`. Одна

@@ -19,6 +19,9 @@ workstation+compute, generated MCP/API forwarding и отсутствие revers
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил
 локальный план без SSH, а также аутентификацию и правила аренды.
+[COLOC-03 в трёх VM](vm-acceptance.md#generated-coloc-03-pass) подтвердил
+единственный runtime на bastion+gateway, только SSH на публичном TCP и
+соблюдение аутентификации и роли observer через сгенерированный туннель.
 Docker-матрица ниже использует тестовые конфигурации.
 
 ## Актуальный rerun с diagnostics/native-profile release
