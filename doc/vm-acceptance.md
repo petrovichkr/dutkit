@@ -906,6 +906,30 @@ python3 -B tests/vm/harness.py --lan-01 --lan-compute-key-revocation \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Отзыв инженерского ключа в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-y_sc17qt/report.json`, поле
+`three_guest_lan_01.workstation.key_revocation`: `phase=complete`. После
+удаления инженерского ключа из `authorized_keys` на compute новый вход с
+workstation получил `Permission denied (publickey)` и код `255`. Прежний
+клиент tmux оставался подключён к той же панели.
+
+Fixture отдельно закрыл единственное соединение `192.0.2.30 → 192.0.2.20:22`.
+Прежний SSH-клиент завершился с кодом `255`, а новый вход по-прежнему
+отклонялся. Во время обрыва compute получил **11 MCP-инструментов** через
+штатный туннель к gateway с прежним PID.
+
+После возврата исходного ключа новый клиент `tmux 3.5a` присоединился к той же
+сессии: PID панели и контрольная метка сохранились. Инженерский SSH-вход с
+workstation также подтвердил доступ к **11 MCP-инструментам**. Все три QEMU
+остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-engineer-key-revocation \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase

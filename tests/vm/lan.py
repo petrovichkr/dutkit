@@ -1,4 +1,5 @@
 """Three Debian guests on a private QEMU Ethernet LAN."""
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -175,20 +176,40 @@ def verify_compute_key_revocation(gateway, compute, report, expected_unit):
             "after_restore": {"mcp_tool_count": recovered["mcp_tool_count"], "generated_unit_unchanged": True}}
 
 
-def verify_engineer_tmux(workstation, compute, disconnect_host, disconnect_phase, report):
+@contextmanager
+def revoked_engineer_key(compute, report, evidence):
+    evidence.update(compute.phase("revoke-engineer-key", report))
+    try:
+        yield
+    finally:
+        previous_phase = report["phase"]
+        evidence.update(compute.phase("restore-engineer-key", report))
+        report["phase"] = previous_phase
+
+
+def verify_engineer_tmux(workstation, compute, disconnect_host, disconnect_phase, report, *, revoke_key=False):
     def attach(phase):
         return subprocess.Popen(workstation.command(phase), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
 
+    revocation = {}
+    key_scope = revoked_engineer_key(compute, report, revocation) if revoke_key else nullcontext()
     with attach("tmux-new") as session:
         try:
             before = compute.phase("tmux-initial", report)
-            dropped = disconnect_host.phase(disconnect_phase, report)
-            report["phase"] = "wait-for-engineer-disconnect"
-            disconnected_exit = session.wait(timeout=15)
-            assert disconnected_exit == 255
-            during = compute.phase("compute-mcp-during-engineer-outage", report)
-            assert during["pane_pid"] == before["pane_pid"]
+            with key_scope:
+                if revoke_key:
+                    denied = workstation.phase("probe-revoked-engineer-key", report)
+                    assert compute.phase("tmux-still-attached", report) == before and session.poll() is None
+                    revocation["before_disconnect"] = {**denied, "same_tmux_client_and_pane": True}
+                dropped = disconnect_host.phase(disconnect_phase, report)
+                report["phase"] = "wait-for-engineer-disconnect"
+                disconnected_exit = session.wait(timeout=15)
+                assert disconnected_exit == 255
+                during = compute.phase("compute-mcp-during-engineer-outage", report)
+                assert during["pane_pid"] == before["pane_pid"]
+                if revoke_key:
+                    revocation["after_disconnect"] = workstation.phase("probe-revoked-engineer-key", report)
         finally:
             if session.poll() is None:
                 session.kill()
@@ -204,7 +225,7 @@ def verify_engineer_tmux(workstation, compute, disconnect_host, disconnect_phase
                 session.kill()
     return {"verified": True, **dropped, "disconnected_ssh_exit": disconnected_exit,
             "mcp_tool_count_during_outage": during["mcp_tool_count"], "tmux_pane_pid_unchanged": True,
-            "tmux_marker_preserved": after["marker_preserved"], "tmux_new_client": True}
+            "tmux_marker_preserved": after["marker_preserved"], "tmux_new_client": True, **revocation}
 
 
 def inside_lan(check=None):
@@ -310,6 +331,14 @@ def inside_lan(check=None):
         if check == "engineer-outage":
             workstation_status["engineer_outage"] = verify_engineer_tmux(
                 workstation, compute, compute, "drop-lan-engineer-ssh", report)
+        elif check == "engineer-key-revocation":
+            revocation = verify_engineer_tmux(
+                workstation, compute, compute, "drop-lan-engineer-ssh", report, revoke_key=True)
+            recovered = workstation.phase("workstation-connect", report)
+            assert recovered["mcp_tool_count"] == revocation["mcp_tool_count_during_outage"]
+            workstation_status["key_revocation"] = {
+                **revocation, "mcp_tool_count_after_restore": recovered["mcp_tool_count"],
+            }
         elif check == "transport-outage":
             compute_status["transport_outage"] = verify_transport_outage(workstation, compute, report)
         if check is None:

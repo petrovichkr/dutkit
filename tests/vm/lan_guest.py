@@ -198,11 +198,11 @@ def compute_machine_target():
     return args[:args.index("-N")], target
 
 
-def set_compute_key_authorized(authorized):
-    keys = Path("/home/fixture_forward/.ssh/authorized_keys")
-    backup = Path("/root/lan-compute-authorized-keys-revoked")
+def set_fixture_key_authorized(role, login, authorized):
+    keys = Path(f"/home/{login}/.ssh/authorized_keys")
+    backup = Path(f"/root/lan-{role}-authorized-keys-revoked")
     source, destination = (backup, keys) if authorized else (keys, backup)
-    original = Path("/root/machine.pub").read_bytes()
+    original = Path(f"/root/{role}.pub").read_bytes()
     assert not destination.exists() and source.read_bytes() == original
     os.replace(source, destination)
     assert not source.exists() and destination.read_bytes() == original
@@ -563,6 +563,14 @@ def workstation_arguments():
     return args
 
 
+def probe_revoked_engineer_key():
+    rejected = call(["runuser", "-u", "fixture_engineer", "--", "ssh", "-o", "ControlPath=none",
+                     *workstation_arguments(), "true"], expected=255)
+    reason = b"fixture_engineer@192.0.2.20: Permission denied (publickey)"
+    assert rejected.stdout == b"" and reason in rejected.stderr
+    return {"new_ssh_exit": rejected.returncode, "new_ssh_publickey_denied": True}
+
+
 def engineer_continuity(command, user_name):
     remote = r'''set -eu
 host=$(hostname)
@@ -776,13 +784,16 @@ def main():
                   "workstation-pty": lambda: workstation_connect(request_pty=True),
                   "gateway-host-key-mismatch": gateway_host_key_mismatch,
                   "wrong-client-key": compute_wrong_client_key,
-                  "revoke-compute-key": lambda: set_compute_key_authorized(False),
+                  "revoke-compute-key": lambda: set_fixture_key_authorized("machine", "fixture_forward", False),
                   "probe-revoked-compute-key": probe_revoked_compute_key,
                   "drop-compute-ssh": lambda: drop_ssh_connection(
                       "src", LAN["gateway"][0], "dst", LAN["compute"][0]),
                   "check-revoked-compute-reconnect": check_revoked_compute_reconnect,
-                  "restore-compute-key": lambda: set_compute_key_authorized(True),
+                  "restore-compute-key": lambda: set_fixture_key_authorized("machine", "fixture_forward", True),
                   "recover-compute-key": recover_compute_key,
+                  "revoke-engineer-key": lambda: set_fixture_key_authorized("engineer", "fixture_engineer", False),
+                  "restore-engineer-key": lambda: set_fixture_key_authorized("engineer", "fixture_engineer", True),
+                  "probe-revoked-engineer-key": probe_revoked_engineer_key,
                   "local-port-conflict": compute_local_port_conflict,
                   "tunnel-auth": tunnel_auth,
                   "issue-second-tester": issue_second_tester,
@@ -794,6 +805,7 @@ def main():
                   "compute-transport-start": lambda: compute_transport("start"),
                   "drop-lan-engineer-ssh": drop_lan_engineer_ssh,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
+                  "tmux-still-attached": lambda: tmux_state(attached=True),
                   "compute-mcp-during-engineer-outage": compute_mcp_during_engineer_outage,
                   "tmux-reattached": lambda: tmux_state(attached=True),
                   "tmux-detach": lambda: {"detached": tmux_on_compute("detach-client", "-s", TMUX_SESSION).returncode == 0},

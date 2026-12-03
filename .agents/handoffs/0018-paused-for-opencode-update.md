@@ -7,6 +7,13 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 engineer key revocation passed
+  (`/tmp/opencode/dutkit-vm-y_sc17qt/report.json`). New logins were denied
+  both before and after the targeted TCP disconnect. The original tmux
+  client and pane stayed attached until that disconnect. Restoring the key
+  let a new client reach the same pane PID and marker. Compute kept 11 MCP
+  tools during the outage; the engineer reached 11 after recovery. Native
+  Rust 506, Python 157; three-guest cleanup passed.
 - LAN-01 compute machine key revocation passed
   (`/tmp/opencode/dutkit-vm-_hh6_wvm/report.json`). A fresh connection got
   public-key denial while the installed tunnel still exposed 11 MCP tools.
