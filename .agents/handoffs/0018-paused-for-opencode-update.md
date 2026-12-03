@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 compute key revocation passed (`/tmp/opencode/dutkit-vm-8_1rnxr_/report.json`).
+  Removing compute's key denied fresh authentication while the existing
+  tunnel still carried 11 MCP tools. Closing that one TCP connection
+  caused denied unit retries and exit 5 on connect; gateway reverse MCP
+  stayed up. Restoring authorization recovered 11 tools and engineer SSH.
+  Native Rust 506, Python 157; four-guest cleanup passed.
 - NAT-03 bastion forwarding policy passed (`/tmp/opencode/dutkit-vm-rhbw3sy4/report.json`).
   All three generated forwarding accounts denied SFTP, direct TCP to the
   unapproved bastion SSH endpoint, and an unapproved reverse listener

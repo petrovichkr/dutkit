@@ -63,7 +63,8 @@ def memory_limit_gib(nat):
     return 5 if nat == "nat03" else 3
 
 
-NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict", "wrong-client-key", "forwarding-policy")
+NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
+                "wrong-client-key", "forwarding-policy", "compute-key-revocation")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -435,6 +436,8 @@ def main():
                        help="with --nat-03, test rejection of an unauthorized compute key and recovery")
     fault.add_argument("--forwarding-policy", dest="nat_fault", action="store_const", const="forwarding-policy",
                        help="with --nat-03, verify that bastion denies SFTP and unauthorized forwards")
+    fault.add_argument("--compute-key-revocation", dest="nat_fault", action="store_const", const="compute-key-revocation",
+                       help="with --nat-03, verify compute key revocation and separate session termination")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
@@ -554,6 +557,8 @@ def main():
                 raise RuntimeError("required NAT-03 wrong client key was not exercised")
             if args.nat_fault == "forwarding-policy" and not nat03["bastion"]["forwarding_policy"]["verified"]:
                 raise RuntimeError("required NAT-03 forwarding policy was not exercised")
+            if args.nat_fault == "compute-key-revocation" and not nat03["compute"]["key_revocation"]["verified"]:
+                raise RuntimeError("required NAT-03 compute key revocation was not exercised")
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("product-nat-apply")
             report["not_verified"].extend(

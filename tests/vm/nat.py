@@ -181,6 +181,29 @@ def engineer_jump_outage(guests, report):
             "tmux_version": packages["version"], "offline_package_sha256": hashes}
 
 
+def compute_key_revocation(guests, report, expected_unit):
+    bastion, compute, workstation = (guests[role] for role in ("bastion", "compute", "workstation"))
+    removed = bastion.phase("revoke-compute-key", report)
+    try:
+        existing = compute.phase("probe-revoked-compute-key", report)
+        bastion.phase("forwarding-policy-listeners", report)
+        dropped = bastion.phase("drop-compute-ssh", report)
+        denied = compute.phase("check-revoked-compute-reconnect", report)
+        listeners = bastion.phase("check-listeners-after-compute-drop", report)
+    finally:
+        previous_phase = report["phase"]
+        restored = bastion.phase("restore-compute-key", report)
+        report["phase"] = previous_phase
+    recovered = compute.phase("recover-compute-key", report)
+    assert recovered["unit_sha256"] == expected_unit
+    engineer = workstation.phase("engineer", report)
+    assert existing["existing_mcp_tool_count"] == recovered["mcp_tool_count"] == engineer["mcp_tool_count"]
+    return {"verified": True, **removed, **restored, "before_disconnect": existing,
+            "after_disconnect": {**dropped, **denied, **listeners},
+            "after_restore": {"mcp_tool_count": recovered["mcp_tool_count"], "engineer_ssh": engineer["generated_jump"],
+                              "generated_unit_unchanged": True}}
+
+
 def inside_nat(case, nat_fault=None):
     h.require_container()
     os.umask(0o077)
@@ -261,6 +284,8 @@ def inside_nat(case, nat_fault=None):
             compute_status["local_port_conflict"] = compute.phase("local-port-conflict", report)
         elif nat_fault == "wrong-client-key":
             compute_status["wrong_client_key"] = compute.phase("wrong-client-key", report)
+        elif nat_fault == "compute-key-revocation":
+            compute_status["key_revocation"] = compute_key_revocation(guests, report, compute_status["unit_sha256"])
         elif case == "nat03" and nat_fault is None:
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {

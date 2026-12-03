@@ -28,6 +28,8 @@ workstation+compute, generated MCP/API forwarding и отсутствие revers
 отклонён bastion; после возврата штатного ключа MCP снова доступен.
 [Политики bastion в NAT-03](vm-acceptance.md#ограничения-sftp-и-пробросов-в-nat-03-pass)
 отклонили SFTP и несогласованные пробросы у всех трёх forwarding-аккаунтов.
+[Отзыв ключа compute в NAT-03](vm-acceptance.md#отзыв-ключа-compute-в-nat-03-pass)
+заблокировал новые подключения; действующий туннель завершили отдельно.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил

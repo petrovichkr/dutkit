@@ -246,6 +246,29 @@ python3 -B tests/vm/harness.py --nat-03 --forwarding-policy \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Отзыв ключа compute в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-8_1rnxr_/report.json`, поле
+`generated_nat_03.compute.key_revocation`: `phase=complete`. Fixture временно
+удалил единственную запись `authorized_keys` аккаунта compute на bastion.
+Новое соединение с тем же машинным ключом вернуло
+`Permission denied (publickey)` и exit `255`; по уже открытому туннелю
+`dutkit connect` по-прежнему получил **11 MCP-инструментов**.
+
+Затем fixture отдельно закрыл единственное установленное TCP-соединение
+compute → bastion. Автоподключение unit было отвергнуто, reverse SSH
+на bastion исчез, а локальный `dutkit connect` на compute вернул `5`.
+Reverse listener от gateway остался активен. После возврата исходного
+`authorized_keys` и перезапуска неизменённого unit восстановились
+**11 MCP-инструментов** и инженерский SSH. Все четыре QEMU остановлены,
+контейнер удалён. Проверен отзыв ключа compute; другие ключи не отзывались.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --compute-key-revocation \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

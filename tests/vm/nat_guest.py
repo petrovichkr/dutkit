@@ -21,6 +21,9 @@ BASTION_IP = "192.0.2.10"
 REVERSE_MCP = 38765
 REVERSE_SSH = 28222
 UNAPPROVED_REVERSE = 38866
+NAT03_COMPUTE_UNIT = "dutkit-nat03-compute-bastion.service"
+COMPUTE_AUTHORIZED_KEYS = Path("/home/compute_forward/.ssh/authorized_keys")
+COMPUTE_AUTHORIZED_KEYS_BACKUP = Path("/root/compute-authorized-keys-revoked")
 # Private endpoint, router inside, router public, VM NICs (endpoint and router).
 LINKS = {
     "gateway": ("10.71.1.2", "10.71.1.1", "192.0.2.11", "52:54:00:da:01:02", "52:54:00:da:01:01"),
@@ -386,7 +389,7 @@ def wait_unit_journal(unit, *messages):
 
 
 def bastion_host_key_mismatch():
-    unit = "dutkit-nat03-compute-bastion.service"
+    unit = NAT03_COMPUTE_UNIT
     unit_path = Path("/etc/systemd/system", unit)
     pin_path = Path("/home/dutkit/.ssh/known_hosts")
     original_pin = pin_path.read_bytes()
@@ -423,7 +426,7 @@ def bastion_host_key_mismatch():
 
 
 def wrong_client_key():
-    unit = "dutkit-nat03-compute-bastion.service"
+    unit = NAT03_COMPUTE_UNIT
     unit_path = Path("/etc/systemd/system", unit)
     key_path = Path("/home/dutkit/.ssh/compute-bastion")
     pin_path = key_path.with_name("known_hosts")
@@ -478,7 +481,7 @@ def check_conflict_listener(process):
 
 
 def local_port_conflict():
-    unit = "dutkit-nat03-compute-bastion.service"
+    unit = NAT03_COMPUTE_UNIT
     unit_path = Path("/etc/systemd/system", unit)
     unit_digest = sha(unit_path)
     before = forwarded_cli("connect")
@@ -671,13 +674,18 @@ def tmux_state(attached, seed=False):
     return {"pane_pid": int(pane[0]), "client_pid": int(pids[0]) if attached else None, "marker_preserved": True}
 
 
-def drop_workstation_jump():
-    peer = LINKS["workstation"][2]
+def drop_bastion_connection(role):
+    peer = LINKS[role][2]
     match = ["state", "established", "sport", "=", ":22", "dst", peer]
     before = call(["ss", "-Htn", *match]).stdout.splitlines()
     assert len(before) == 1
     call(["ss", "-Ktn", *match])
     assert call(["ss", "-Htn", *match]).stdout == b""
+    return {"connection_closed": True}
+
+
+def drop_workstation_jump():
+    drop_bastion_connection("workstation")
     listener(REVERSE_SSH)
     listener(REVERSE_MCP)
     return {"closed_workstation_connections": 1, "reverse_listeners_preserved": True}
@@ -720,6 +728,53 @@ def verify_policy_listeners():
     listener(REVERSE_MCP)
     listener(REVERSE_SSH)
     return {"unapproved_reverse_listener_absent": True, "authorized_reverse_listeners": [REVERSE_MCP, REVERSE_SSH]}
+
+
+def revoke_compute_key():
+    assert not COMPUTE_AUTHORIZED_KEYS_BACKUP.exists()
+    assert COMPUTE_AUTHORIZED_KEYS.read_bytes() == Path("/root/compute-bastion.pub").read_bytes()
+    os.replace(COMPUTE_AUTHORIZED_KEYS, COMPUTE_AUTHORIZED_KEYS_BACKUP)
+    assert not COMPUTE_AUTHORIZED_KEYS.exists()
+    return {"authorized_key_removed": True}
+
+
+def restore_compute_key():
+    assert not COMPUTE_AUTHORIZED_KEYS.exists()
+    os.replace(COMPUTE_AUTHORIZED_KEYS_BACKUP, COMPUTE_AUTHORIZED_KEYS)
+    assert COMPUTE_AUTHORIZED_KEYS.read_bytes() == Path("/root/compute-bastion.pub").read_bytes()
+    return {"original_authorized_key_restored": True}
+
+
+def probe_revoked_compute_key():
+    step, = [s for s in plan("compute")["steps"] if s["kind"] == "ssh"]
+    args = step["arguments"]
+    fresh = call(["ssh", *args[:args.index("-N")], args[-1], "true"], expected=255, user=True)
+    assert fresh.stdout == b"" and b"Permission denied (publickey)" in fresh.stderr
+    result = forwarded_cli("connect")
+    assert result["mcp_compatible"] and result["tool_count"] > 0
+    return {"new_ssh_exit": fresh.returncode, "existing_mcp_tool_count": result["tool_count"]}
+
+
+def check_revoked_reconnect():
+    wait_unit_journal(NAT03_COMPUTE_UNIT, b"Permission denied (publickey)", b"status=255/")
+    no_listener(28765)
+    forwarded_cli("connect", expected=5)
+    return {"reconnect_denied": True, "connect_exit": 5}
+
+
+def recover_compute_key():
+    call(["systemctl", "restart", NAT03_COMPUTE_UNIT])
+    wait_forwarded({})
+    listener(28765)
+    result = forwarded_cli("connect")
+    assert result["mcp_compatible"] and result["tool_count"] > 0
+    return {"mcp_tool_count": result["tool_count"], "unit_sha256": sha(Path("/etc/systemd/system", NAT03_COMPUTE_UNIT))}
+
+
+def check_listeners_after_compute_drop():
+    no_listener(REVERSE_SSH)
+    listener(REVERSE_MCP)
+    return {"compute_reverse_ssh_absent": True, "gateway_mcp_reverse_preserved": True}
 
 
 def local_workstation():
@@ -771,6 +826,13 @@ def main():
                   "forwarding-policy-gateway": lambda: forwarding_policy_denial("gateway"),
                   "forwarding-policy-compute": lambda: forwarding_policy_denial("compute"),
                   "forwarding-policy-workstation": lambda: forwarding_policy_denial("workstation"),
+                  "revoke-compute-key": revoke_compute_key,
+                  "probe-revoked-compute-key": probe_revoked_compute_key,
+                  "drop-compute-ssh": lambda: drop_bastion_connection("compute"),
+                  "check-revoked-compute-reconnect": check_revoked_reconnect,
+                  "check-listeners-after-compute-drop": check_listeners_after_compute_drop,
+                  "restore-compute-key": restore_compute_key,
+                  "recover-compute-key": recover_compute_key,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,
                   "compute-mcp-during-jump-outage": compute_mcp_during_jump_outage,
