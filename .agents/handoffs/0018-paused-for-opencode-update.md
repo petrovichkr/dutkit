@@ -7,6 +7,13 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 bastion host key mismatch passed
+  (`/tmp/opencode/dutkit-vm-se9fdnqx/report.json`). A different valid key
+  pinned in compute's known_hosts caused the generated unit to reject the
+  bastion host key, open no local forward, and leave the pin unchanged.
+  CLI connect exited 5 and returned 11 MCP tools after the original pin
+  was restored. Generated unit bytes were unchanged. Native Rust 506,
+  Python 157; four-guest cleanup passed.
 - NAT-03 engineer jump outage passed (`/tmp/opencode/dutkit-vm-uc15nckt/report.json`).
   Exactly one workstation-to-bastion TCP connection was closed; both reverse
   listeners stayed up, and compute got 11 MCP tools while tmux was detached.

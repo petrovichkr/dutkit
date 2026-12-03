@@ -181,7 +181,7 @@ def engineer_jump_outage(guests, report):
             "tmux_version": packages["version"], "offline_package_sha256": hashes}
 
 
-def inside_nat(case, engineer_outage=False):
+def inside_nat(case, nat_fault=None):
     h.require_container()
     os.umask(0o077)
     family, number = case[:-2], case[-2:]
@@ -245,8 +245,11 @@ def inside_nat(case, engineer_outage=False):
         if case == "coloc01":
             compute_status["after_reverse_ssh_stop"] = compute.phase("stop-engineer-tunnel", report)
             routes.update(bastion.phase("bastion-stopped", report))
-        if engineer_outage:
+        if nat_fault == "engineer-outage":
             engineer["engineer_jump_outage"] = engineer_jump_outage(guests, report)
+        elif nat_fault == "host-key-mismatch":
+            compute.to_guest((gateway.directory / "host.pub",), "/root/mismatched-bastion.pub")
+            compute_status["bastion_host_key_mismatch"] = compute.phase("bastion-host-key-mismatch", report)
         elif case == "nat03":
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {

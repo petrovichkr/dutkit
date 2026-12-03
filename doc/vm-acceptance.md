@@ -160,6 +160,27 @@ python3 -B tests/vm/harness.py --nat-03 --engineer-outage \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Несовпадение ключа bastion в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-se9fdnqx/report.json`: `phase=complete`,
+`generated_nat_03.compute.bastion_host_key_mismatch`. Fixture подставил другой
+валидный Ed25519 host key для адреса bastion в `known_hosts` на compute.
+Ключ SSH-сервера bastion не менялся.
+
+При запуске неизменённого сгенерированного compute unit журнал OpenSSH
+содержал `REMOTE HOST IDENTIFICATION HAS CHANGED!` и
+`Host key verification failed`. Локальный forward `28765` не открылся,
+`dutkit connect` вернул `5`, подставленная запись не была заменена автоматически.
+После побайтового восстановления исходного `known_hosts` и запуска того же
+unit `dutkit connect` снова получил **11 MCP-инструментов**, как до отказа.
+Все четыре QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --host-key-mismatch \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

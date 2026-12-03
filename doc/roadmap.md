@@ -110,6 +110,9 @@ CLI обратился к gateway в живой инженерской SSH-се�
 без разрыва инженерской сессии.
 [Обрыв SSH workstation](vm-acceptance.md#обрыв-ssh-workstation-и-восстановление-tmux-pass)
 не прервал доступ compute к MCP; инженер переподключился к той же tmux-сессии.
+[Несовпадение ключа bastion](vm-acceptance.md#несовпадение-ключа-bastion-в-nat-03-pass)
+заблокировало compute-туннель NAT-03; после возврата исходного ключа MCP
+восстановился.
 [COLOC-01](vm-acceptance.md#generated-coloc-01-pass) проверен на трёх VM:
 локальный MCP на compute+gateway работал до и после остановки reverse SSH.
 [COLOC-02](vm-acceptance.md#generated-coloc-02-pass) проверен в одной VM:

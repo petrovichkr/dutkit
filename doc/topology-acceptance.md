@@ -19,6 +19,8 @@ workstation+compute, generated MCP/API forwarding и отсутствие revers
 подтвердила потерю и восстановление MCP в одной SSH-сессии.
 [Обрыв SSH workstation](vm-acceptance.md#обрыв-ssh-workstation-и-восстановление-tmux-pass)
 подтвердил доступность MCP и переподключение к сохранённой tmux-сессии.
+[Несовпадение ключа bastion](vm-acceptance.md#несовпадение-ключа-bastion-в-nat-03-pass)
+заблокировало compute-туннель NAT-03 до восстановления исходной записи.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил
