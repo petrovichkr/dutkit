@@ -299,6 +299,24 @@ fn add_stands(document: &mut Value) {
     ] {
         paths[path][method] = operation(name, envelope(data), parameters, body);
     }
+    let mut uart = operation(
+        "uart_attach",
+        Value::Null,
+        ["lease_id", "device_id"]
+            .into_iter()
+            .map(|name| json!({"name":name,"in":"path","required":true,"schema":identifier_schema()}))
+            .collect(),
+        None,
+    );
+    uart["description"] = json!(
+        "Authorized binary WebSocket to the mock UART. No query or request body. Each message is limited to 4096 bytes; failures after upgrade close the connection."
+    );
+    uart["responses"]
+        .as_object_mut()
+        .expect("object responses")
+        .remove("200");
+    uart["responses"]["101"] = json!({"description":"WebSocket Upgrade"});
+    paths["/api/v1/stand-leases/{lease_id}/uart/{device_id}"]["get"] = uart;
     for (path, method) in [
         ("/api/v1/leases", "post"),
         ("/api/v1/leases/{id}/renew", "post"),

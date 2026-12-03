@@ -10,11 +10,13 @@ mod logs;
 mod reconciliation;
 mod stands;
 mod types;
+mod uart;
 pub use authenticated::AuthenticatedClient;
 pub use types::{
     FixtureRead, FixtureReadRequest, MockDebugService, MockDevice, MockLogSource, WorkerError,
     WorkerReport,
 };
+pub(crate) use uart::UartChannel;
 
 use crate::auth::{Authenticator, Credential};
 use crate::auth_file::FileCredentialProvider;
@@ -23,7 +25,10 @@ use dutkit_core::{
     clock::Clock,
     gateway::{AccessContext, DeviceView, LeaseGrant},
     resources::DeviceCatalog,
-    storage::{BlockRecord, JobRecord, JournalContext, JournalError, ReconciliationPlan},
+    storage::{
+        BlockRecord, JobRecord, JournalContext, JournalError, ReconciliationPlan,
+        StandChannelPermit,
+    },
 };
 use dutkit_hardware::MockFault;
 use dutkit_protocol::{
@@ -42,6 +47,7 @@ type Reply<T> = oneshot::Sender<Result<T, WorkerError>>;
 enum Command {
     DebugService(Id, Option<MockDebugService>, Reply<()>),
     Authenticated(authenticated::AuthCommand),
+    UartIo(StandChannelPermit, uart::UartOperation, Reply<Vec<u8>>),
     List(AccessContext, Option<DeviceKind>, Reply<Vec<DeviceView>>),
     Get(AccessContext, Id, Reply<DeviceView>),
     Acquire(AccessContext, AcquireRequest, Reply<LeaseGrant>),
@@ -494,14 +500,22 @@ fn run<C: Clock>(
         if stopping.load(Ordering::Acquire) {
             receiver.close();
             state.stop_collectors();
+            state.stop_uart();
         } else {
-            state.collect_due(auth.as_ref(), std::time::Instant::now());
+            let now = std::time::Instant::now();
+            state.maintain_uart(auth.as_ref(), now);
+            state.collect_due(auth.as_ref(), now);
         }
         // Pending I/O is a separate turn AFTER the queued reply. Prefer mailbox
         // commands (including cancellation), but execute one pending job after
         // at most capacity commands so sustained ingress cannot starve jobs.
         let command = if state.pending_exchanges.is_empty() {
-            if let Some(deadline) = state.next_collection_deadline() {
+            if let Some(deadline) = state
+                .next_collection_deadline()
+                .into_iter()
+                .chain(state.next_uart_check())
+                .min()
+            {
                 runtime.block_on(async {
                     tokio::select! {
                         biased;
@@ -539,13 +553,16 @@ fn run<C: Clock>(
             Command::DebugService(device, service, reply) => {
                 let _ = reply.send(state.set_debug_service(&device, service));
             }
-            Command::Authenticated(command) => match state.refresh_file_credentials() {
+            Command::Authenticated(command) => match state.refresh_uart_credentials() {
                 Err(error) => command.reject(error),
                 Ok(()) => match auth.as_ref() {
                     Some(auth) => command.run(&mut state, auth),
                     None => command.reject(WorkerError::Core(JournalError::Unavailable)),
                 },
             },
+            Command::UartIo(channel, operation, reply) => {
+                let _ = reply.send(state.uart_io(auth.as_ref(), &channel, operation));
+            }
             Command::List(ctx, kind, reply) => {
                 let _ = reply.send(state.core.list_devices(&ctx, kind).map_err(Into::into));
             }

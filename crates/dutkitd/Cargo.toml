@@ -16,7 +16,7 @@ serde_json.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
-axum.workspace = true
+axum = { workspace = true, features = ["ws"] }
 clap.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -28,6 +28,8 @@ tokio = { workspace = true, features = ["rt", "macros", "net", "time"] }
 rusqlite.workspace = true
 rmcp = { workspace = true, features = ["server", "client", "transport-streamable-http-server", "transport-streamable-http-client-reqwest"] }
 reqwest.workspace = true
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
+tokio-tungstenite = { version = "=0.28.0", default-features = false, features = ["connect"] }
 
 [lints]
 workspace = true

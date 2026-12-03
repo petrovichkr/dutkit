@@ -1,4 +1,4 @@
-//! Bounded, noninteractive HTTP client. No DB, adapters, provisioning or replay.
+//! Bounded gateway client. No DB, adapters, provisioning or replay.
 use crate::{Cli, Command, Output};
 use clap::{Subcommand, ValueEnum};
 use dutkit_core::protected_file::read_private_file;
@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 use std::{net::IpAddr, time::Duration};
 
 mod stand;
+#[cfg(target_os = "linux")]
+mod uart_attach;
 pub use stand::{StandCommand, StandsCommand};
 
 const MAX_RESPONSE_BYTES: usize = 1_048_576;
@@ -102,6 +104,14 @@ fn read_limit(value: &str) -> Result<ReadLimit, &'static str> {
 
 #[derive(Subcommand)]
 pub enum UartCommand {
+    /// Open an approved stream and print its private local PTY path to stderr.
+    #[cfg(target_os = "linux")]
+    Attach {
+        #[arg(value_parser = id)]
+        device_id: Id,
+        #[arg(long, value_parser = id)]
+        lease: Id,
+    },
     /// Queue a fixed, explicitly enabled mock exchange. Poll jobs status; never replay with a new key after a lost response.
     TestExchange {
         #[arg(value_parser = id)]
@@ -177,6 +187,10 @@ impl Request {
                 format!("devices/{}/debug-status", device_id.as_str()),
                 Shape::DebugStatus,
             ),
+            #[cfg(target_os = "linux")]
+            Command::Uart {
+                command: UartCommand::Attach { .. },
+            } => unreachable!("UART attach handled before ordinary HTTP requests"),
             Command::Uart {
                 command:
                     UartCommand::TestExchange {
@@ -381,6 +395,20 @@ pub async fn run(cli: &Cli) -> u8 {
             );
         }
     };
+    #[cfg(target_os = "linux")]
+    if let Command::Uart {
+        command: UartCommand::Attach { device_id, lease },
+    } = &cli.command
+    {
+        return uart_attach::run(
+            &base,
+            &token,
+            lease,
+            device_id,
+            Duration::from_secs(cli.timeout),
+        )
+        .await;
+    }
     let doctor_plan = if let Command::Doctor(args) = &cli.command {
         let topology = args.topology.clone();
         let host = args.host.clone();
@@ -461,7 +489,7 @@ pub async fn run(cli: &Cli) -> u8 {
                 println!("{}", value["data"]);
             }
             if let Some(code) = code {
-                diagnostic(exit_code(code), &format!("{}: {code}", json!(code)))
+                api_diagnostic(code)
             } else {
                 0
             }
@@ -774,6 +802,9 @@ fn exit_code(code: ErrorCode) -> u8 {
         ErrorCode::OutcomeUnknown => 8,
         ErrorCode::IdentityChanged | ErrorCode::RateLimited => 1,
     }
+}
+fn api_diagnostic(code: ErrorCode) -> u8 {
+    diagnostic(exit_code(code), &format!("{}: {code}", json!(code)))
 }
 fn diagnostic(code: u8, message: &str) -> u8 {
     eprintln!("dutkit: {message}");

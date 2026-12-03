@@ -746,6 +746,208 @@ fn fixtures() -> Vec<MockDevice> {
         vec![0, 255, 1],
     )]
 }
+
+fn stand_catalog() -> DeviceCatalog {
+    let config = include_str!("../../../../config/lab.example.toml")
+        .replace("schema_version = 1", "schema_version = 2")
+        .replace(
+            "\"read_logs\", \"approved_test_exchange\"",
+            "\"read_logs\", \"approved_test_exchange\", \"uart_stream\"",
+        );
+    DeviceCatalog::from_config(
+        &Config::parse(&format!(
+            "{config}\n\
+             [[stands]]\n\
+             id = \"main\"\n\
+             physical_resource_groups = [\"bench-board-01\", \"bench-usb-01\"]\n\
+             uart_stream_principals = [\"alice\", \"bob\"]\n"
+        ))
+        .unwrap(),
+    )
+}
+
+fn stand_fixtures() -> Vec<MockDevice> {
+    let mut fixtures = fixtures();
+    fixtures.extend([
+        MockDevice::new(id("bench-probe-01"), "mock-probe".into(), vec![]),
+        MockDevice::new(id("bench-usb-01"), "mock-usb".into(), vec![]),
+    ]);
+    fixtures
+}
+
+#[tokio::test]
+async fn uart_timer_checks_current_deadline_and_revokes_without_traffic() {
+    use crate::auth::CredentialAuthority;
+    use dutkit_core::storage::StandLeaseState;
+
+    let (_dir, path) = database();
+    let authority = CredentialAuthority::new();
+    let alice = authority.issue(id("alice"), Role::Tester).unwrap();
+    let bob = authority.issue(id("bob"), Role::Tester).unwrap();
+    let clock = TestClock::default();
+    let worker = MockWorker::start_authenticated(
+        path,
+        stand_catalog(),
+        clock.clone(),
+        stand_fixtures(),
+        8,
+        authority.authenticator(),
+    )
+    .await
+    .unwrap();
+    let alice = worker.authenticated_client(alice).unwrap();
+    let bob = worker.authenticated_client(bob).unwrap();
+    let lease = alice
+        .stand_acquire(id("acquire"), id("main"), TtlSeconds::default())
+        .await
+        .unwrap()
+        .lease_id;
+    let channel = alice
+        .open_uart(id("open"), lease.clone(), id("bench-uart-01"))
+        .await
+        .unwrap();
+    assert_eq!(channel.start().await.unwrap(), b"mock-uart-ready\r\n");
+
+    clock.0.store(59, Ordering::SeqCst);
+    alice
+        .stand_renew(
+            id("renew"),
+            lease.clone(),
+            TtlSeconds::try_from(15).unwrap(),
+        )
+        .await
+        .unwrap();
+    clock.0.store(60, Ordering::SeqCst);
+    assert_eq!(channel.write(vec![1]).await.unwrap(), vec![1]);
+    clock.0.store(74, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(2), channel.closed())
+        .await
+        .unwrap();
+    assert!(channel.write(vec![2]).await.is_err());
+    assert_eq!(
+        alice.stand_get(id("get"), lease).await.unwrap().state,
+        StandLeaseState::Expired,
+    );
+    bob.stand_acquire(id("successor"), id("main"), TtlSeconds::default())
+        .await
+        .unwrap();
+    worker.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn uart_unconfirmed_member_stop_blocks_all_groups_after_restart() {
+    use crate::auth::CredentialAuthority;
+    use dutkit_core::storage::StandLeaseState;
+
+    let (_dir, path) = database();
+    let authority = CredentialAuthority::new();
+    let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+    let worker = MockWorker::start_authenticated(
+        path.clone(),
+        stand_catalog(),
+        TestClock::default(),
+        stand_fixtures(),
+        8,
+        authority.authenticator(),
+    )
+    .await
+    .unwrap();
+    let alice = worker.authenticated_client(credential.clone()).unwrap();
+    let lease = alice
+        .stand_acquire(id("acquire"), id("main"), TtlSeconds::default())
+        .await
+        .unwrap()
+        .lease_id;
+    let channel = alice
+        .open_uart(id("open"), lease.clone(), id("bench-uart-01"))
+        .await
+        .unwrap();
+    worker
+        .control()
+        .set_fault(id("bench-usb-01"), Some(MockFault::OutcomeUnknown))
+        .await
+        .unwrap();
+    assert_eq!(
+        alice.stand_release(id("release"), lease.clone()).await,
+        Err(JournalError::Domain(ErrorCode::OutcomeUnknown).into()),
+    );
+    tokio::time::timeout(Duration::from_secs(2), channel.closed())
+        .await
+        .unwrap();
+    worker.shutdown().await.unwrap();
+
+    let restarted = MockWorker::start_authenticated(
+        path,
+        stand_catalog(),
+        TestClock::default(),
+        stand_fixtures(),
+        8,
+        authority.authenticator(),
+    )
+    .await
+    .unwrap();
+    let alice = restarted.authenticated_client(credential).unwrap();
+    assert_eq!(
+        alice.stand_get(id("check"), lease).await.unwrap().state,
+        StandLeaseState::RecoveryRequired,
+    );
+    assert_eq!(
+        alice
+            .stand_acquire(id("retry"), id("main"), TtlSeconds::default())
+            .await,
+        Err(JournalError::Domain(ErrorCode::OutcomeUnknown).into()),
+    );
+    restarted.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn uart_admission_serializes_with_release_in_both_orders() {
+    use crate::auth::CredentialAuthority;
+    use dutkit_core::storage::StandLeaseState;
+
+    let (_dir, path) = database();
+    let authority = CredentialAuthority::new();
+    let credential = authority.issue(id("alice"), Role::Tester).unwrap();
+    let worker = MockWorker::start_authenticated(
+        path,
+        stand_catalog(),
+        TestClock::default(),
+        stand_fixtures(),
+        8,
+        authority.authenticator(),
+    )
+    .await
+    .unwrap();
+    let alice = worker.authenticated_client(credential).unwrap();
+    let acquire = || alice.stand_acquire(id("acquire"), id("main"), TtlSeconds::default());
+    let lease = acquire().await.unwrap().lease_id;
+    let (open, release) = tokio::join!(
+        biased;
+        alice.open_uart(id("open-first"), lease.clone(), id("bench-uart-01")),
+        alice.stand_release(id("release-second"), lease.clone()),
+    );
+    let channel = open.unwrap();
+    assert_eq!(release.unwrap().state, StandLeaseState::Released);
+    assert!(channel.start().await.is_err());
+    channel.closed().await;
+
+    let lease = acquire().await.unwrap().lease_id;
+    let (release, open) = tokio::join!(
+        biased;
+        alice.stand_release(id("release-first"), lease.clone()),
+        alice.open_uart(id("open-second"), lease, id("bench-uart-01")),
+    );
+    assert_eq!(release.unwrap().state, StandLeaseState::Released);
+    assert!(matches!(
+        open,
+        Err(WorkerError::Core(JournalError::Domain(
+            ErrorCode::LeaseExpired
+        )))
+    ));
+    acquire().await.unwrap();
+    worker.shutdown().await.unwrap();
+}
+
 fn database() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
     let path = dir.path().join("runtime.sqlite");

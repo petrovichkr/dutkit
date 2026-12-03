@@ -32,6 +32,23 @@ impl std::fmt::Debug for AuthenticatedClient {
 }
 
 impl AuthenticatedClient {
+    pub(crate) async fn open_uart(
+        &self,
+        request_id: Id,
+        lease_id: Id,
+        device_id: Id,
+    ) -> Result<super::UartChannel, WorkerError> {
+        let ticket = self.ticket(request_id)?;
+        let endpoint = self.endpoint.clone();
+        self.endpoint
+            .call(|reply| {
+                Command::Authenticated(AuthCommand::OpenUart(
+                    ticket, endpoint, lease_id, device_id, reply,
+                ))
+            })
+            .await
+    }
+
     pub async fn debug_status(
         &self,
         request_id: Id,
@@ -250,6 +267,7 @@ impl AuthenticatedClient {
 
 /// Entirely typed internal commands, never deserialized transport arguments.
 pub(super) enum AuthCommand {
+    OpenUart(AuthTicket, Endpoint, Id, Id, Reply<super::UartChannel>),
     DebugStatus(AuthTicket, Id, Reply<DebugStatusOutput>),
     Exchange(AuthTicket, TestExchangeRequest, Reply<JobRecord>),
     List(AuthTicket, Option<DeviceKind>, Reply<Vec<DeviceView>>),
@@ -274,6 +292,12 @@ impl AuthCommand {
     /// core/read/settlement turn, before even queuing a core job or touching I/O.
     pub(super) fn run<C: Clock>(self, state: &mut State<C>, auth: &Authenticator) {
         match self {
+            Self::OpenUart(ticket, endpoint, lease, device, reply) => {
+                let captured = ticket.clone();
+                dispatch_reply(auth, ticket, reply, |ctx| {
+                    state.register_uart(ctx, captured, endpoint, &lease, &device)
+                })
+            }
             Self::DebugStatus(ticket, device, reply) => {
                 dispatch_reply(auth, ticket, reply, |ctx| state.debug_status(ctx, &device))
             }
@@ -333,13 +357,11 @@ impl AuthCommand {
             }
             Self::StandRenew(ticket, lease, ttl, reply) => {
                 dispatch_reply(auth, ticket, reply, |ctx| {
-                    state.core.stand_renew(ctx, &lease, ttl).map_err(Into::into)
+                    state.renew_stand(ctx, &lease, ttl)
                 })
             }
             Self::StandRelease(ticket, lease, reply) => {
-                dispatch_reply(auth, ticket, reply, |ctx| {
-                    state.core.stand_release(ctx, &lease).map_err(Into::into)
-                })
+                dispatch_reply(auth, ticket, reply, |ctx| state.release_stand(ctx, &lease))
             }
             Self::StandGet(ticket, lease, reply) => dispatch_reply(auth, ticket, reply, |ctx| {
                 state.core.stand_get(ctx, &lease).map_err(Into::into)
@@ -368,6 +390,9 @@ impl AuthCommand {
     /// to caller-provided identity or drop a reply as an uncertain side effect.
     pub(super) fn reject(self, error: WorkerError) {
         match self {
+            Self::OpenUart(_, _, _, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
             Self::DebugStatus(_, _, reply) => {
                 let _ = reply.send(Err(error));
             }
@@ -424,7 +449,7 @@ fn dispatch_reply<T>(
     let _ = reply.send(result);
 }
 
-fn auth_error(error: AuthError) -> WorkerError {
+pub(super) fn auth_error(error: AuthError) -> WorkerError {
     WorkerError::Core(match error {
         AuthError::Unauthorized => JournalError::Domain(ErrorCode::Unauthorized),
         AuthError::Unavailable => JournalError::Unavailable,

@@ -6,6 +6,7 @@ mod mcp;
 mod openapi;
 mod service;
 mod sessions;
+mod uart;
 
 use crate::worker::AuthenticatedClient;
 use axum::{

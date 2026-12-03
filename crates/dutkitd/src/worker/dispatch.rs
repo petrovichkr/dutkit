@@ -133,6 +133,7 @@ pub(super) struct State<C: Clock> {
     pub(super) entries: BTreeMap<String, Entry>,
     pub(super) pending_exchanges: std::collections::VecDeque<super::exchange::PendingExchange>,
     pub(super) pending_capacity: usize,
+    pub(super) uart: super::uart::Streams,
     #[cfg(test)]
     pub hook: Option<TestHook>,
 }
@@ -161,6 +162,7 @@ impl<C: Clock> State<C> {
             entries,
             pending_exchanges: std::collections::VecDeque::with_capacity(capacity),
             pending_capacity: capacity,
+            uart: super::uart::Streams::default(),
             #[cfg(test)]
             hook: None,
         };

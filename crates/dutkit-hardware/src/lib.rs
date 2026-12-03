@@ -2,6 +2,7 @@
 
 pub mod buffer;
 pub mod inventory;
+pub mod virtual_uart;
 
 use dutkit_protocol::ErrorCode;
 
@@ -51,6 +52,16 @@ impl MockAdapter {
 
     pub fn exchange_attempts(&self) -> u64 {
         self.exchange_attempts
+    }
+
+    /// Open a fresh synthetic endpoint under the serialized adapter owner.
+    /// The caller must have registered and authorized the channel first.
+    pub fn open_virtual_uart(
+        &self,
+        expected_identity: &str,
+    ) -> Result<virtual_uart::VirtualUart, ErrorCode> {
+        self.confirm_stopped(expected_identity)?;
+        Ok(virtual_uart::VirtualUart::new())
     }
 
     /// Immediate synthetic transport: fixed PING is transmitted into an

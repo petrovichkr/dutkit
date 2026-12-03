@@ -5,6 +5,7 @@ use dutkitd::{
     server::GatewayServer,
     startup::StartupPaths,
 };
+use futures_util::{SinkExt, StreamExt};
 use reqwest::{Client, StatusCode};
 use rmcp::{
     ServiceExt,
@@ -16,6 +17,10 @@ use rmcp::{
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
 use tokio::sync::oneshot;
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error as WebSocketError, Message, client::IntoClientRequest},
+};
 
 fn id(value: &str) -> Id {
     Id::try_from(value.to_owned()).unwrap()
@@ -159,6 +164,183 @@ fn configure_stands(paths: &StartupPaths) {
     let mut fixtures: Value = serde_json::from_slice(&fs::read(&paths.fixtures).unwrap()).unwrap();
     fixtures["devices"][0]["test_profiles"] = json!(["mock-loopback-v1"]);
     write(&paths.fixtures, &serde_json::to_vec(&fixtures).unwrap());
+}
+
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn attach(base: &str, lease: &Value, token: &str) -> Result<Socket, Box<WebSocketError>> {
+    let lease = lease.as_str().unwrap();
+    let mut request = format!(
+        "{}/api/v1/stand-leases/{lease}/uart/bench-uart-01",
+        base.replacen("http:", "ws:", 1)
+    )
+    .into_client_request()
+    .unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    tokio::time::timeout(Duration::from_secs(3), connect_async(request))
+        .await
+        .expect("bounded WebSocket handshake")
+        .map(|(socket, _)| socket)
+        .map_err(Box::new)
+}
+
+fn assert_upgrade_code(result: Result<Socket, Box<WebSocketError>>, code: &str) {
+    let error = result.expect_err("expected failed upgrade");
+    let WebSocketError::Http(response) = *error else {
+        panic!("expected an HTTP error, got {error}");
+    };
+    let body: Value = serde_json::from_slice(response.body().as_ref().unwrap()).unwrap();
+    assert_eq!(body["error"]["code"], code);
+}
+
+async fn next_message(socket: &mut Socket) -> Option<Result<Message, WebSocketError>> {
+    tokio::time::timeout(Duration::from_secs(3), socket.next())
+        .await
+        .expect("bounded UART output or shutdown")
+}
+
+async fn assert_uart(socket: &mut Socket, marker: &[u8]) {
+    assert_eq!(
+        next_message(socket).await.unwrap().unwrap().into_data(),
+        b"mock-uart-ready\r\n".as_slice()
+    );
+    socket
+        .send(Message::Binary(marker.to_vec().into()))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_message(socket).await.unwrap().unwrap().into_data(),
+        marker
+    );
+}
+
+async fn assert_uart_stopped(socket: &mut Socket) {
+    match next_message(socket).await {
+        None | Some(Err(_)) | Some(Ok(Message::Close(_))) => {}
+        Some(Ok(_)) => panic!("unexpected message after UART stopped"),
+    }
+}
+
+#[tokio::test]
+async fn stand_uart_release_and_quiet_credential_revocation_stop_server_io() {
+    let mut fixture = Fixture::new();
+    configure_stands(&fixture.paths);
+    let config = fs::read_to_string(&fixture.paths.config).unwrap().replace(
+        "uart_stream_principals = [\"alice\"]",
+        "uart_stream_principals = [\"alice\", \"bob\"]",
+    );
+    write(&fixture.paths.config, config.as_bytes());
+    let mut running = Running::start(&fixture).await;
+    let http = client();
+    let leases = format!("{}/api/v1/stand-leases", running.base);
+    let acquire = |token: &str| {
+        http.post(&leases)
+            .bearer_auth(token)
+            .json(&json!({"stand_id":"main","ttl_seconds":15}))
+    };
+    let grant: Value = acquire(&fixture.alice)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let lease = &grant["data"]["lease_id"];
+    assert_upgrade_code(
+        attach(&running.base, lease, &fixture.bob).await,
+        "FORBIDDEN",
+    );
+    let mut alice = attach(&running.base, lease, &fixture.alice).await.unwrap();
+    assert_uart(&mut alice, b"alice\0marker").await;
+    assert_upgrade_code(attach(&running.base, lease, &fixture.alice).await, "BUSY");
+
+    let job: Value = http
+        .post(format!("{}/api/v1/uart/test-exchange", running.base))
+        .bearer_auth(&fixture.alice)
+        .json(&json!({
+            "device_id":"bench-uart-01", "lease_id":lease,
+            "test_profile_id":"mock-loopback-v1", "idempotency_key":"uart-conflict"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(job["error"]["code"], "BUSY");
+    let busy: Value = acquire(&fixture.bob)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(busy["error"]["code"], "BUSY");
+
+    for _ in 0..2 {
+        let release: Value = http
+            .delete(format!("{leases}/{}", lease.as_str().unwrap()))
+            .bearer_auth(&fixture.alice)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(release["data"]["state"], "released");
+    }
+    assert_uart_stopped(&mut alice).await;
+    assert_upgrade_code(
+        attach(&running.base, lease, &fixture.alice).await,
+        "LEASE_EXPIRED",
+    );
+
+    let bob_grant: Value = acquire(&fixture.bob)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bob_lease = &bob_grant["data"]["lease_id"];
+    let mut bob = attach(&running.base, bob_lease, &fixture.bob)
+        .await
+        .unwrap();
+    assert_uart(&mut bob, b"bob\0marker").await;
+    assert!(fixture.store.revoke(&id("bob-key")).unwrap());
+    fixture.persist();
+    // No HTTP requests, client frames, or client close drive this transition.
+    assert_uart_stopped(&mut bob).await;
+    let successor: Value = acquire(&fixture.alice)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let third_lease = &successor["data"]["lease_id"];
+    let mut third = attach(&running.base, third_lease, &fixture.alice)
+        .await
+        .unwrap();
+    assert_uart(&mut third, b"new\0marker").await;
+    third
+        .send(Message::Binary(vec![0; 4097].into()))
+        .await
+        .unwrap();
+    assert_uart_stopped(&mut third).await;
+    let active: Value = http
+        .get(format!("{leases}/{}", third_lease.as_str().unwrap()))
+        .bearer_auth(&fixture.alice)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(active["data"]["state"], "active");
+    running.shutdown().await;
 }
 
 #[tokio::test]

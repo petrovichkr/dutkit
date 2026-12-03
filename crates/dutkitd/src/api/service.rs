@@ -126,6 +126,8 @@ impl Application {
     fn stand_lease(&self, lease: StandLease) -> StandLeaseOutput {
         let state = match lease.state {
             StandLeaseState::Active => StandLeaseStatus::Active,
+            StandLeaseState::Revoking => StandLeaseStatus::Revoking,
+            StandLeaseState::RecoveryRequired => StandLeaseStatus::RecoveryRequired,
             StandLeaseState::Released => StandLeaseStatus::Released,
             StandLeaseState::Expired => StandLeaseStatus::Expired,
             StandLeaseState::Revoked => StandLeaseStatus::Revoked,

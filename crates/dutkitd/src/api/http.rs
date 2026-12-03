@@ -42,6 +42,10 @@ pub(super) fn routes(stand_mode: bool) -> Router<Application> {
             .route("/api/v1/stands/{id}/lease", get(handle))
             .route("/api/v1/stand-leases", post(handle))
             .route("/api/v1/stand-leases/{id}/renew", post(handle))
+            .route(
+                "/api/v1/stand-leases/{lease_id}/uart/{device_id}",
+                get(super::uart::upgrade),
+            )
             .route("/api/v1/stand-leases/{id}", get(handle).delete(handle))
     } else {
         routes
