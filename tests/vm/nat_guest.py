@@ -22,8 +22,7 @@ REVERSE_MCP = 38765
 REVERSE_SSH = 28222
 UNAPPROVED_REVERSE = 38866
 NAT03_COMPUTE_UNIT = "dutkit-nat03-compute-bastion.service"
-COMPUTE_AUTHORIZED_KEYS = Path("/home/compute_forward/.ssh/authorized_keys")
-COMPUTE_AUTHORIZED_KEYS_BACKUP = Path("/root/compute-authorized-keys-revoked")
+NAT03_GATEWAY_UNIT = "dutkit-nat03-gateway-bastion.service"
 # Private endpoint, router inside, router public, VM NICs (endpoint and router).
 LINKS = {
     "gateway": ("10.71.1.2", "10.71.1.1", "192.0.2.11", "52:54:00:da:01:02", "52:54:00:da:01:01"),
@@ -355,7 +354,7 @@ def verify_bastion_stopped():
 
 
 def gateway_tunnel(action):
-    unit = "dutkit-nat03-gateway-bastion.service"
+    unit = NAT03_GATEWAY_UNIT
     pid = call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout.strip()
     assert int(pid) > 0
     call(["systemctl", action, unit])
@@ -730,29 +729,38 @@ def verify_policy_listeners():
     return {"unapproved_reverse_listener_absent": True, "authorized_reverse_listeners": [REVERSE_MCP, REVERSE_SSH]}
 
 
-def revoke_compute_key():
-    assert not COMPUTE_AUTHORIZED_KEYS_BACKUP.exists()
-    assert COMPUTE_AUTHORIZED_KEYS.read_bytes() == Path("/root/compute-bastion.pub").read_bytes()
-    os.replace(COMPUTE_AUTHORIZED_KEYS, COMPUTE_AUTHORIZED_KEYS_BACKUP)
-    assert not COMPUTE_AUTHORIZED_KEYS.exists()
-    return {"authorized_key_removed": True}
+def set_machine_key_authorized(role, authorized):
+    keys = Path(f"/home/{role}_forward/.ssh/authorized_keys")
+    backup = Path(f"/root/{role}-authorized-keys-revoked")
+    source, destination = (backup, keys) if authorized else (keys, backup)
+    original = Path(f"/root/{role}-bastion.pub").read_bytes()
+    assert not destination.exists() and source.read_bytes() == original
+    os.replace(source, destination)
+    assert not source.exists() and destination.read_bytes() == original
+    return {"original_authorized_key_restored" if authorized else "authorized_key_removed": True}
 
 
-def restore_compute_key():
-    assert not COMPUTE_AUTHORIZED_KEYS.exists()
-    os.replace(COMPUTE_AUTHORIZED_KEYS_BACKUP, COMPUTE_AUTHORIZED_KEYS)
-    assert COMPUTE_AUTHORIZED_KEYS.read_bytes() == Path("/root/compute-bastion.pub").read_bytes()
-    return {"original_authorized_key_restored": True}
-
-
-def probe_revoked_compute_key():
-    step, = [s for s in plan("compute")["steps"] if s["kind"] == "ssh"]
+def probe_revoked_machine_key(role):
+    step, = [s for s in plan(role)["steps"] if s["kind"] == "ssh"]
     args = step["arguments"]
     fresh = call(["ssh", *args[:args.index("-N")], args[-1], "true"], expected=255, user=True)
     assert fresh.stdout == b"" and b"Permission denied (publickey)" in fresh.stderr
+    return {"new_ssh_exit": fresh.returncode}
+
+
+def probe_revoked_compute_key():
+    denied = probe_revoked_machine_key("compute")
     result = forwarded_cli("connect")
     assert result["mcp_compatible"] and result["tool_count"] > 0
-    return {"new_ssh_exit": fresh.returncode, "existing_mcp_tool_count": result["tool_count"]}
+    return {**denied, "existing_mcp_tool_count": result["tool_count"]}
+
+
+def check_revoked_gateway_reconnect():
+    wait_unit_journal(NAT03_GATEWAY_UNIT, b"Permission denied (publickey)", b"status=255/")
+    assert cli("health")["data"]["backend"] == "mock"
+    pid = int(call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout.strip())
+    assert pid > 0
+    return {"reconnect_denied": True, "mock_daemon_pid": pid}
 
 
 def check_revoked_reconnect():
@@ -826,13 +834,19 @@ def main():
                   "forwarding-policy-gateway": lambda: forwarding_policy_denial("gateway"),
                   "forwarding-policy-compute": lambda: forwarding_policy_denial("compute"),
                   "forwarding-policy-workstation": lambda: forwarding_policy_denial("workstation"),
-                  "revoke-compute-key": revoke_compute_key,
+                  "revoke-compute-key": lambda: set_machine_key_authorized("compute", False),
                   "probe-revoked-compute-key": probe_revoked_compute_key,
                   "drop-compute-ssh": lambda: drop_bastion_connection("compute"),
                   "check-revoked-compute-reconnect": check_revoked_reconnect,
                   "check-listeners-after-compute-drop": check_listeners_after_compute_drop,
-                  "restore-compute-key": restore_compute_key,
+                  "restore-compute-key": lambda: set_machine_key_authorized("compute", True),
                   "recover-compute-key": recover_compute_key,
+                  "revoke-gateway-key": lambda: set_machine_key_authorized("gateway", False),
+                  "probe-revoked-gateway-key": lambda: probe_revoked_machine_key("gateway"),
+                  "drop-gateway-ssh": lambda: drop_bastion_connection("gateway"),
+                  "check-revoked-gateway-reconnect": check_revoked_gateway_reconnect,
+                  "restore-gateway-key": lambda: set_machine_key_authorized("gateway", True),
+                  "gateway-tunnel-restart": lambda: gateway_tunnel("restart"),
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,
                   "compute-mcp-during-jump-outage": compute_mcp_during_jump_outage,

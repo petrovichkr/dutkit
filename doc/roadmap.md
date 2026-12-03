@@ -121,6 +121,8 @@ CLI обратился к gateway в живой инженерской SSH-се�
 отклонили SFTP и несогласованные пробросы, сохранив штатные SSH и MCP.
 [Отзыв ключа compute в NAT-03](vm-acceptance.md#отзыв-ключа-compute-в-nat-03-pass)
 проверен отдельно от принудительного разрыва уже работающего туннеля.
+[Отзыв ключа gateway](vm-acceptance.md#отзыв-ключа-gateway-в-nat-03-pass)
+и последующий разрыв туннеля проверены при сохранении инженерского SSH.
 [COLOC-01](vm-acceptance.md#generated-coloc-01-pass) проверен на трёх VM:
 локальный MCP на compute+gateway работал до и после остановки reverse SSH.
 [COLOC-02](vm-acceptance.md#generated-coloc-02-pass) проверен в одной VM:

@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 gateway key revocation passed (`/tmp/opencode/dutkit-vm-9fon2bgt/report.json`).
+  Fresh authentication failed while the live gateway tunnel still served
+  11 tools. Closing the gateway connection denied automatic retries and
+  made connect exit 5 without interrupting engineer SSH. Restoring the key
+  recovered 11 tools in the same shell; the mock daemon PID stayed unchanged.
+  Native Rust 506, Python 157; four-guest cleanup passed.
 - NAT-03 compute key revocation passed (`/tmp/opencode/dutkit-vm-8_1rnxr_/report.json`).
   Removing compute's key denied fresh authentication while the existing
   tunnel still carried 11 MCP tools. Closing that one TCP connection

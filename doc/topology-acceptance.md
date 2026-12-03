@@ -30,6 +30,9 @@ workstation+compute, generated MCP/API forwarding и отсутствие revers
 отклонили SFTP и несогласованные пробросы у всех трёх forwarding-аккаунтов.
 [Отзыв ключа compute в NAT-03](vm-acceptance.md#отзыв-ключа-compute-в-nat-03-pass)
 заблокировал новые подключения; действующий туннель завершили отдельно.
+[Отзыв ключа gateway](vm-acceptance.md#отзыв-ключа-gateway-в-nat-03-pass)
+подтвердил такую же семантику с сохранением инженерского SSH при разрыве
+gateway-туннеля.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил

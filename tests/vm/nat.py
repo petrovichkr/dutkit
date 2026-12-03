@@ -110,7 +110,7 @@ def engineer_probe(session, expected):
     return int(pid), evidence
 
 
-def gateway_outage(guests, report):
+def gateway_outage(guests, report, revoke_key=False):
     workstation, gateway, bastion = (guests[role] for role in ("workstation", "gateway", "bastion"))
     command = shlex.join(["python3", "-B", f"/fixture/{workstation.script}", workstation.nonce,
                           "engineer-continuity", workstation.case])
@@ -119,11 +119,33 @@ def gateway_outage(guests, report):
                           stderr=subprocess.DEVNULL) as session:
         try:
             pid, before = engineer_probe(session, 0)
-            stopped = gateway.phase("gateway-tunnel-stop", report)
-            off = bastion.phase("bastion-mcp-off", report)
-            report["phase"] = "engineer-continuity-outage"
-            outage_pid, during = engineer_probe(session, 5)
-            started = gateway.phase("gateway-tunnel-start", report)
+            revocation = {}
+            if revoke_key:
+                removed = bastion.phase("revoke-gateway-key", report)
+                try:
+                    denied = gateway.phase("probe-revoked-gateway-key", report)
+                    report["phase"] = "engineer-continuity-after-revocation"
+                    existing_pid, existing = engineer_probe(session, 0)
+                    assert existing_pid == pid and existing == before
+                    dropped = bastion.phase("drop-gateway-ssh", report)
+                    stopped = gateway.phase("check-revoked-gateway-reconnect", report)
+                    off = bastion.phase("bastion-mcp-off", report)
+                    report["phase"] = "engineer-continuity-outage"
+                    outage_pid, during = engineer_probe(session, 5)
+                finally:
+                    previous_phase = report["phase"]
+                    restored = bastion.phase("restore-gateway-key", report)
+                    report["phase"] = previous_phase
+                revocation = {**removed, **restored, "before_disconnect": {**denied, **existing},
+                              **dropped, "reconnect_denied": stopped["reconnect_denied"]}
+                started = gateway.phase("gateway-tunnel-restart", report)
+            else:
+                stopped = gateway.phase("gateway-tunnel-stop", report)
+                off = bastion.phase("bastion-mcp-off", report)
+                report["phase"] = "engineer-continuity-outage"
+                outage_pid, during = engineer_probe(session, 5)
+                during["gateway_unit"] = stopped["unit_state"]
+                started = gateway.phase("gateway-tunnel-start", report)
             on = bastion.phase("bastion-mcp-on", report)
             report["phase"] = "engineer-continuity-recovery"
             recovered_pid, after = engineer_probe(session, 0)
@@ -136,7 +158,7 @@ def gateway_outage(guests, report):
             if session.poll() is None:
                 session.kill()
     return {"verified": True, "same_engineer_session": True, "mock_daemon_pid_unchanged": True,
-            "before": before, "during": {**during, **off, "gateway_unit": stopped["unit_state"]},
+            **revocation, "before": before, "during": {**during, **off},
             "after": {**after, **on, "gateway_unit": started["unit_state"]}}
 
 
@@ -286,6 +308,8 @@ def inside_nat(case, nat_fault=None):
             compute_status["wrong_client_key"] = compute.phase("wrong-client-key", report)
         elif nat_fault == "compute-key-revocation":
             compute_status["key_revocation"] = compute_key_revocation(guests, report, compute_status["unit_sha256"])
+        elif nat_fault == "gateway-key-revocation":
+            gateway_evidence["gateway"]["key_revocation"] = gateway_outage(guests, report, revoke_key=True)
         elif case == "nat03" and nat_fault is None:
             gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {
