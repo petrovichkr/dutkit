@@ -261,8 +261,12 @@ def start_bastion(case):
     return {**router, "generated_policy_sha256": hashes}
 
 
+def transport_unit_name(case, role):
+    return f"dutkit-{case}-{role}-bastion.service"
+
+
 def start_unit(case, role):
-    name = f"dutkit-{case}-{role}-bastion.service"
+    name = transport_unit_name(case, role)
     unit = Path("/etc/systemd/system") / name
     data = generated_file(plan(role), "systemd/" + name)
     assert not unit.exists()
@@ -606,10 +610,11 @@ def compute_mcp_probe():
     return {"mcp_tool_count": result["tool_count"]}
 
 
-def restart_mock_gateway():
-    gateway_ssh_pid = running_unit_pid(NAT03_GATEWAY_UNIT)
+def restart_mock_gateway(case):
+    unit = transport_unit_name(case, "gateway")
+    gateway_ssh_pid = running_unit_pid(unit)
     restarted = restart_mock_daemon()
-    assert running_unit_pid(NAT03_GATEWAY_UNIT) == gateway_ssh_pid
+    assert running_unit_pid(unit) == gateway_ssh_pid
     return {**restarted, "gateway_ssh_pid_unchanged": True}
 
 
@@ -671,7 +676,15 @@ def main():
     assert case in WORKSTATION
     assert Path("/etc/debian_version").read_text().split(".")[0] == "13"
     assert Path("/proc/1/comm").read_text().strip() == "systemd"
-    lease_phases = {"issue-second-tester": issue_second_tester, "mcp-lease-ttl": mcp_lease_ttl}
+    compute_unit = transport_unit_name(case, "compute")
+    lease_phases = {
+        "issue-second-tester": issue_second_tester,
+        "mcp-lease-ttl": mcp_lease_ttl,
+        "mcp-acquire-before-restart": lambda: mcp_acquire_before_restart(compute_unit),
+        "mock-daemon-restart": lambda: restart_mock_gateway(case),
+        "bastion-mcp-on": lambda: verify_gateway_listener(True),
+        "mcp-verify-after-restart": lambda: mcp_verify_after_restart(compute_unit),
+    }
     if case in ("nat01", "nat03") and phase in lease_phases:
         print(json.dumps(lease_phases[phase]()))
         return
@@ -690,7 +703,6 @@ def main():
         phases = {"gateway-tunnel-stop": lambda: gateway_tunnel("stop"),
                   "gateway-tunnel-start": lambda: gateway_tunnel("start"),
                   "bastion-mcp-off": lambda: verify_gateway_listener(False),
-                  "bastion-mcp-on": lambda: verify_gateway_listener(True),
                   "bastion-host-key-mismatch": bastion_host_key_mismatch,
                   "local-port-conflict": local_port_conflict,
                   "wrong-client-key": wrong_client_key,
@@ -738,9 +750,6 @@ def main():
                   "drop-engineer-ssh": lambda: drop_ssh_connection("src", "127.0.0.1", "dst", "127.0.0.1"),
                   "restore-engineer-key": lambda: set_ssh_key_authorized("engineer", True),
                   "compute-mcp-probe": compute_mcp_probe,
-                  "mcp-acquire-before-restart": lambda: mcp_acquire_before_restart(NAT03_COMPUTE_UNIT),
-                  "mock-daemon-restart": restart_mock_gateway,
-                  "mcp-verify-after-restart": lambda: mcp_verify_after_restart(NAT03_COMPUTE_UNIT),
                   "tunnel-auth": tunnel_auth,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,

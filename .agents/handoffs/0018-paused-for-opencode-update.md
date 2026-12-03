@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-01 MCP lease recovery after daemon restart passed
+  (`/tmp/opencode/dutkit-vm-ww169xpf/report.json`). Restarting the mock daemon
+  kept the SQLite inode, both SSH transport PIDs and both bastion reverse
+  listeners. A new MCP session rejected the old lease before its 120-second
+  TTL and acquired and released a new lease for the same group. Native
+  Rust 506, Python 157; three-guest cleanup passed.
 - NAT-01 MCP lease contention and TTL passed
   (`/tmp/opencode/dutkit-vm-6t7x9jr5/report.json`). Two independent MCP
   sessions over the fixture-installed SSH forwards returned `BUSY`

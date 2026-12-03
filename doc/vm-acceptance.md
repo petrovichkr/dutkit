@@ -580,6 +580,26 @@ python3 -B tests/vm/harness.py --nat-01 --mcp-lease-ttl \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Аренда через MCP после перезапуска gateway в NAT-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-ww169xpf/report.json`, поле
+`generated_nat_01.compute.mcp_lease_restart`: `phase=complete`. Клиент получил
+аренду на 120 секунд через штатный local forward на compute и reverse forward
+на bastion. Перед перезапуском mock-демона аренду и MCP-сессию не закрывали.
+
+PID демона сменился, inode runtime SQLite сохранился. PID обоих SSH unit
+не изменились, оба reverse listener на bastion остались доступны на loopback.
+В новой MCP-сессии `lab_renew` вернул `LEASE_EXPIRED` до исходного срока
+аренды. `lab_acquire` выдал новый ID для той же группы, после чего клиент
+освободил аренду. SSH unit-файлы установил fixture. Все три QEMU остановлены,
+контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-01 --mcp-lease-restart \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Three-guest LAN-01: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-w07ltrop/report.json`: `--lan-01`, phase `complete`.
