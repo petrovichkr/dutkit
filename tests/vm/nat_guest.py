@@ -671,6 +671,10 @@ def main():
     assert case in WORKSTATION
     assert Path("/etc/debian_version").read_text().split(".")[0] == "13"
     assert Path("/proc/1/comm").read_text().strip() == "systemd"
+    lease_phases = {"issue-second-tester": issue_second_tester, "mcp-lease-ttl": mcp_lease_ttl}
+    if case in ("nat01", "nat03") and phase in lease_phases:
+        print(json.dumps(lease_phases[phase]()))
+        return
     if case == "nat03":
         if phase == "engineer-continuity":
             command, _ = engineer_command(case)
@@ -734,8 +738,6 @@ def main():
                   "drop-engineer-ssh": lambda: drop_ssh_connection("src", "127.0.0.1", "dst", "127.0.0.1"),
                   "restore-engineer-key": lambda: set_ssh_key_authorized("engineer", True),
                   "compute-mcp-probe": compute_mcp_probe,
-                  "issue-second-tester": issue_second_tester,
-                  "mcp-lease-ttl": mcp_lease_ttl,
                   "mcp-acquire-before-restart": lambda: mcp_acquire_before_restart(NAT03_COMPUTE_UNIT),
                   "mock-daemon-restart": restart_mock_gateway,
                   "mcp-verify-after-restart": lambda: mcp_verify_after_restart(NAT03_COMPUTE_UNIT),

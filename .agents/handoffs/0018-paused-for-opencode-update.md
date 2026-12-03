@@ -7,6 +7,14 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-01 MCP lease contention and TTL passed
+  (`/tmp/opencode/dutkit-vm-6t7x9jr5/report.json`). Two independent MCP
+  sessions over the fixture-installed SSH forwards returned `BUSY`
+  before the 15-second TTL and `LEASE_EXPIRED` on renewal afterward.
+  The second tester acquired and released a new lease for the same group.
+  The first run exposed NAT-03-only guest dispatch for the two lease phases;
+  enabling them for NAT-01 fixed the run. Native Rust 506, Python 157;
+  three-guest cleanup passed.
 - LAN-01 unapproved local forwarding denial passed
   (`/tmp/opencode/dutkit-vm-p66e8y6r/report.json`). Gateway allowed only
   `PermitOpen 127.0.0.1:18765` for the machine account. The temporary

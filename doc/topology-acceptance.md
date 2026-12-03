@@ -48,6 +48,8 @@ SSH-проброс не запустился, чужой listener сохрани
 подтверждён серверным отказом `direct-tcpip`; штатный MCP-проброс сохранился.
 В [отдельной NAT-01 VM-приёмке](vm-acceptance.md#generated-nat-01-pass) уже
 запущены оба generated systemd unit и три generated bastion SSH policies.
+[Конфликт аренды и TTL в NAT-01](vm-acceptance.md#конфликт-аренды-и-ttl-через-mcp-в-nat-01-pass)
+подтверждены для двух пользователей через оба штатных SSH-проброса.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный
 workstation+compute, generated MCP/API forwarding и отсутствие reverse SSH.
 [NAT-03 в четырёх VM](vm-acceptance.md#generated-nat-03-pass) подтвердил

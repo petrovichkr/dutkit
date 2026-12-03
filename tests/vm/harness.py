@@ -63,11 +63,14 @@ def memory_limit_gib(nat):
     return 5 if nat == "nat03" else 3
 
 
-NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
-                "wrong-client-key", "forwarding-policy", "compute-key-revocation", "gateway-key-revocation",
-                "workstation-key-revocation", "engineer-key-revocation", "pty-policy",
-                "agent-forwarding-policy", "x11-forwarding-policy", "tun-forwarding-policy",
-                "mcp-lease-ttl", "mcp-lease-restart", "tunnel-auth")
+NAT_CHECKS = {
+    "nat01": ("mcp-lease-ttl",),
+    "nat03": ("engineer-outage", "host-key-mismatch", "local-port-conflict",
+              "wrong-client-key", "forwarding-policy", "compute-key-revocation", "gateway-key-revocation",
+              "workstation-key-revocation", "engineer-key-revocation", "pty-policy",
+              "agent-forwarding-policy", "x11-forwarding-policy", "tun-forwarding-policy",
+              "mcp-lease-ttl", "mcp-lease-restart", "tunnel-auth"),
+}
 LAN01_CHECKS = ("reverse-policy", "host-key-mismatch", "wrong-client-key", "local-port-conflict",
                 "tunnel-auth", "engineer-outage", "transport-outage", "sftp-policy", "pty-policy",
                 "agent-forwarding-policy", "x11-forwarding-policy", "tun-forwarding-policy",
@@ -81,8 +84,8 @@ def container_command(name, image, require_os_setup=False, require_os_uninstall=
         raise ValueError("invalid task container name")
     if nat not in (None, "nat01", "nat02", "nat03", "coloc01", "coloc03"):
         raise ValueError("unsupported routed topology fixture")
-    if nat_fault is not None and (nat_fault not in NAT03_CHECKS or nat != "nat03"):
-        raise ValueError("unsupported NAT-03 fault selection")
+    if nat_fault is not None and nat_fault not in NAT_CHECKS.get(nat, ()):
+        raise ValueError("unsupported NAT check selection")
     if lan_check is not None and (lan_check not in LAN01_CHECKS or not lan or nat or coloc02):
         raise ValueError("unsupported LAN-01 check selection")
     memory = memory_limit_gib(nat)
@@ -510,7 +513,7 @@ def main():
                        const="tun-forwarding-policy",
                        help="with --nat-03, verify bastion denies TUN forwarding for machine accounts")
     fault.add_argument("--mcp-lease-ttl", dest="nat_fault", action="store_const", const="mcp-lease-ttl",
-                       help="with --nat-03, verify MCP lease contention and expiry through the generated tunnel")
+                       help="with --nat-01 or --nat-03, verify MCP lease contention and expiry through the generated tunnel")
     fault.add_argument("--mcp-lease-restart", dest="nat_fault", action="store_const", const="mcp-lease-restart",
                        help="with --nat-03, verify MCP lease invalidation after a mock daemon restart")
     fault.add_argument("--tunnel-auth", dest="nat_fault", action="store_const", const="tunnel-auth",
@@ -524,11 +527,12 @@ def main():
     args = parser.parse_args()
     if args.lan_check and not args.lan_01:
         parser.error(f"--lan-{args.lan_check} requires --lan-01")
-    if args.nat_fault and not args.nat_03:
-        parser.error(f"--{args.nat_fault} requires --nat-03")
     nat_case = next((case for case, enabled in (("nat01", args.nat_01), ("nat02", args.nat_02),
                                                 ("nat03", args.nat_03), ("coloc01", args.coloc_01),
                                                 ("coloc03", args.coloc_03)) if enabled), None)
+    if args.nat_fault and args.nat_fault not in NAT_CHECKS.get(nat_case, ()):
+        supported = [f"--{case[:-2]}-{case[-2:]}" for case, checks in NAT_CHECKS.items() if args.nat_fault in checks]
+        parser.error(f"--{args.nat_fault} requires {' or '.join(supported)}")
     if (args.lan_01 or nat_case or args.coloc_02) and (
         args.upgrade_fixtures or args.require_os_setup or args.require_os_uninstall
     ):
@@ -659,7 +663,8 @@ def main():
             report["not_verified"].extend(("product-gateway-provisioning", "distributed-SSH-transport"))
         if nat_case:
             family, number = nat_case[:-2], nat_case[-2:]
-            if report["vm"]["guest"].get(f"generated_{family}_{number}", {}).get("verified") is not True:
+            topology = report["vm"]["guest"].get(f"generated_{family}_{number}", {})
+            if topology.get("verified") is not True:
                 raise RuntimeError("required generated topology acceptance was not exercised")
             nat03 = report["vm"]["guest"].get("generated_nat_03", {})
             if args.nat_fault == "engineer-outage" and not nat03["engineer"]["engineer_jump_outage"]["verified"]:
@@ -688,8 +693,8 @@ def main():
                 raise RuntimeError("required NAT-03 X11 forwarding policy was not exercised")
             if args.nat_fault == "tun-forwarding-policy" and not nat03["bastion"]["tun_forwarding_policy"]["verified"]:
                 raise RuntimeError("required NAT-03 TUN forwarding policy was not exercised")
-            if args.nat_fault == "mcp-lease-ttl" and not nat03["compute"]["mcp_lease_ttl"]["verified"]:
-                raise RuntimeError("required NAT-03 MCP lease and TTL check was not exercised")
+            if args.nat_fault == "mcp-lease-ttl" and not topology["compute"]["mcp_lease_ttl"]["verified"]:
+                raise RuntimeError("required NAT MCP lease and TTL check was not exercised")
             if args.nat_fault == "mcp-lease-restart" and not nat03["compute"]["mcp_lease_restart"]["verified"]:
                 raise RuntimeError("required NAT-03 MCP lease restart check was not exercised")
             if args.nat_fault == "tunnel-auth" and not nat03["compute"]["tunnel_auth"]["verified"]:
@@ -738,7 +743,7 @@ if __name__ == "__main__":
         raise SystemExit(inside_lan(check=os.sys.argv[2][2:] if len(os.sys.argv) == 3 else None))
     elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (
         ["nat01"], ["nat02"], ["nat03"], ["coloc01"], ["coloc03"],
-        *(["nat03", f"--{check}"] for check in NAT03_CHECKS),
+        *([case, f"--{check}"] for case, checks in NAT_CHECKS.items() for check in checks),
     ):
         from nat import inside_nat
         raise SystemExit(inside_nat(os.sys.argv[2], nat_fault=os.sys.argv[3][2:] if len(os.sys.argv) == 4 else None))

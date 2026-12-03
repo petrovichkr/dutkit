@@ -561,6 +561,25 @@ Debian 13 VM с разными boot ID загрузились за **72.66 с** 
 в `generated_nat_01` отчёта. Это проверка двух каналов generated NAT-01;
 все сценарии сбоев §2.4, NAT-02/03 и COLOC здесь не выполнялись.
 
+### Конфликт аренды и TTL через MCP в NAT-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-6t7x9jr5/report.json`, поле
+`generated_nat_01.compute.mcp_lease_ttl`: `phase=complete`. Два тестовых
+пользователя с разными токенами открыли независимые MCP-сессии на compute
+через штатный local forward и reverse forward на bastion.
+
+Первый пользователь получил аренду на 15 секунд и не освобождал её досрочно.
+Второй получил `BUSY`. После TTL попытка продления вернула `LEASE_EXPIRED`,
+а второй пользователь получил новый ID аренды той же группы и освободил её.
+Все операции с арендой прошли через MCP `tools/call`. SSH unit-файлы
+установил fixture. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-01 --mcp-lease-ttl \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Three-guest LAN-01: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-w07ltrop/report.json`: `--lan-01`, phase `complete`.

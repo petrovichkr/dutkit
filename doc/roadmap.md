@@ -136,6 +136,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 проверен с машинным ключом compute при работающем MCP через разрешённый порт.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
+[Конфликт аренды и TTL в NAT-01](vm-acceptance.md#конфликт-аренды-и-ttl-через-mcp-в-nat-01-pass)
+проверены MCP-вызовами двух пользователей через штатные SSH-пробросы.
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным
 workstation+compute и без reverse SSH.
 [NAT-03](vm-acceptance.md#generated-nat-03-pass) проверен на четырёх VM:
