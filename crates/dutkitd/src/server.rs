@@ -86,8 +86,9 @@ impl GatewayServer {
             worker,
             credentials: _,
             clock,
+            stand_mode,
         } = self.prepared;
-        let (router, stop_mcp) = api::router(Application::new(clock));
+        let (router, stop_mcp) = api::router(Application::new(clock).with_stand_mode(stand_mode));
         let app = self.auth.protect(router);
         let (stop_operator, wait_operator) = tokio::sync::oneshot::channel();
         let mut operator = self.operator.map(|operator| {

@@ -3,7 +3,7 @@ use crate::worker::WorkerError;
 use dutkit_core::{
     clock::Clock,
     gateway::{Availability, DeviceView, LeaseGrant},
-    storage::{JobState, JournalError},
+    storage::{JobState, JournalError, StandLease, StandLeaseState},
 };
 use dutkit_protocol::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -55,6 +55,18 @@ struct LeaseInput {
 #[serde(deny_unknown_fields)]
 struct RenewInput {
     lease_id: Id,
+    ttl_seconds: TtlSeconds,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandInput {
+    stand_id: Id,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StandAcquireInput {
+    stand_id: Id,
+    #[serde(default)]
     ttl_seconds: TtlSeconds,
 }
 #[derive(Deserialize)]
@@ -111,6 +123,36 @@ fn job_output(job: dutkit_core::storage::JobRecord) -> JobOutput {
     }
 }
 impl Application {
+    fn stand_lease(&self, lease: StandLease) -> StandLeaseOutput {
+        let state = match lease.state {
+            StandLeaseState::Active => StandLeaseStatus::Active,
+            StandLeaseState::Released => StandLeaseStatus::Released,
+            StandLeaseState::Expired => StandLeaseStatus::Expired,
+            StandLeaseState::Revoked => StandLeaseStatus::Revoked,
+            StandLeaseState::Restarted => StandLeaseStatus::Restarted,
+        };
+        let expires_in_ms = if state == StandLeaseStatus::Active {
+            milliseconds(lease.deadline.saturating_sub(self.clock.elapsed()))
+        } else {
+            0
+        };
+        StandLeaseOutput {
+            lease_id: lease.lease_id,
+            stand_id: lease.stand_id,
+            state,
+            expires_in_ms,
+            interfaces: lease
+                .interfaces
+                .into_iter()
+                .map(|interface| StandInterfaceOutput {
+                    device_id: interface.device_id,
+                    kind: interface.kind,
+                    capabilities: interface.capabilities,
+                })
+                .collect(),
+        }
+    }
+
     fn lease(&self, grant: LeaseGrant) -> LeaseOutput {
         LeaseOutput {
             lease_id: grant.lease_id,
@@ -143,6 +185,64 @@ impl Application {
         let client = &access.client;
         let request_id = access.request_id.clone();
         match name {
+            "lab_list_stands" if self.stand_mode => {
+                let _: EmptyInput = parse(args)?;
+                value(client.list_stands(request_id).await.map_err(worker_error)?)
+            }
+            "lab_stand_acquire" if self.stand_mode => {
+                let input: StandAcquireInput = parse(args)?;
+                value(
+                    self.stand_lease(
+                        client
+                            .stand_acquire(request_id, input.stand_id, input.ttl_seconds)
+                            .await
+                            .map_err(worker_error)?,
+                    ),
+                )
+            }
+            "lab_stand_renew" if self.stand_mode => {
+                let input: RenewInput = parse(args)?;
+                value(
+                    self.stand_lease(
+                        client
+                            .stand_renew(request_id, input.lease_id, input.ttl_seconds)
+                            .await
+                            .map_err(worker_error)?,
+                    ),
+                )
+            }
+            "lab_stand_release" if self.stand_mode => {
+                let input: LeaseInput = parse(args)?;
+                value(
+                    self.stand_lease(
+                        client
+                            .stand_release(request_id, input.lease_id)
+                            .await
+                            .map_err(worker_error)?,
+                    ),
+                )
+            }
+            "lab_stand_lease_get" if self.stand_mode => {
+                let input: LeaseInput = parse(args)?;
+                value(
+                    self.stand_lease(
+                        client
+                            .stand_get(request_id, input.lease_id)
+                            .await
+                            .map_err(worker_error)?,
+                    ),
+                )
+            }
+            "lab_stand_current_lease" if self.stand_mode => {
+                let input: StandInput = parse(args)?;
+                value(CurrentStandLeaseOutput {
+                    lease: client
+                        .stand_current(request_id, input.stand_id)
+                        .await
+                        .map_err(worker_error)?
+                        .map(|lease| self.stand_lease(lease)),
+                })
+            }
             "debug_status" => {
                 let input: DeviceInput = parse(args)?;
                 value(

@@ -204,6 +204,60 @@ pub struct LeaseOutput {
     pub expires_in_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandInterfaceOutput {
+    pub device_id: Id,
+    pub kind: DeviceKind,
+    pub capabilities: Vec<Capability>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StandStatus {
+    Available,
+    Busy,
+    Offline,
+    RecoveryRequired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandOutput {
+    pub stand_id: Id,
+    pub state: StandStatus,
+    pub interfaces: Vec<StandInterfaceOutput>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StandLeaseStatus {
+    Active,
+    Revoking,
+    RecoveryRequired,
+    Released,
+    Expired,
+    Revoked,
+    Restarted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandLeaseOutput {
+    pub lease_id: Id,
+    pub stand_id: Id,
+    pub state: StandLeaseStatus,
+    pub expires_in_ms: u64,
+    pub interfaces: Vec<StandInterfaceOutput>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CurrentStandLeaseOutput {
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub lease: Option<StandLeaseOutput>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {

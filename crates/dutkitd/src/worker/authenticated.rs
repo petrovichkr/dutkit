@@ -9,11 +9,11 @@ use crate::auth::{AuthError, AuthTicket, Authenticator, Credential};
 use dutkit_core::{
     clock::Clock,
     gateway::{AccessContext, DeviceView, LeaseGrant},
-    storage::{JobRecord, JournalError},
+    storage::{JobRecord, JournalError, StandLease},
 };
 use dutkit_protocol::{
     AcquireRequest, DebugStatusOutput, DeviceKind, ErrorCode, Id, ReadLogsOutput, ReadLogsRequest,
-    TestExchangeRequest, TtlSeconds,
+    StandOutput, TestExchangeRequest, TtlSeconds,
 };
 
 /// Bound by trusted worker ownership to its fixed authority and one credential.
@@ -135,6 +135,81 @@ impl AuthenticatedClient {
             .await
     }
 
+    pub(crate) async fn list_stands(
+        &self,
+        request_id: Id,
+    ) -> Result<Vec<StandOutput>, WorkerError> {
+        let ticket = self.ticket(request_id)?;
+        self.endpoint
+            .call(|reply| Command::Authenticated(AuthCommand::ListStands(ticket, reply)))
+            .await
+    }
+
+    pub(crate) async fn stand_acquire(
+        &self,
+        request_id: Id,
+        stand_id: Id,
+        ttl: TtlSeconds,
+    ) -> Result<StandLease, WorkerError> {
+        let ticket = self.ticket(request_id)?;
+        self.endpoint
+            .call(|reply| {
+                Command::Authenticated(AuthCommand::StandAcquire(ticket, stand_id, ttl, reply))
+            })
+            .await
+    }
+
+    pub(crate) async fn stand_renew(
+        &self,
+        request_id: Id,
+        lease_id: Id,
+        ttl: TtlSeconds,
+    ) -> Result<StandLease, WorkerError> {
+        let ticket = self.ticket(request_id)?;
+        self.endpoint
+            .call(|reply| {
+                Command::Authenticated(AuthCommand::StandRenew(ticket, lease_id, ttl, reply))
+            })
+            .await
+    }
+
+    pub(crate) async fn stand_release(
+        &self,
+        request_id: Id,
+        lease_id: Id,
+    ) -> Result<StandLease, WorkerError> {
+        let ticket = self.ticket(request_id)?;
+        self.endpoint
+            .call(|reply| {
+                Command::Authenticated(AuthCommand::StandRelease(ticket, lease_id, reply))
+            })
+            .await
+    }
+
+    pub(crate) async fn stand_get(
+        &self,
+        request_id: Id,
+        lease_id: Id,
+    ) -> Result<StandLease, WorkerError> {
+        let ticket = self.ticket(request_id)?;
+        self.endpoint
+            .call(|reply| Command::Authenticated(AuthCommand::StandGet(ticket, lease_id, reply)))
+            .await
+    }
+
+    pub(crate) async fn stand_current(
+        &self,
+        request_id: Id,
+        stand_id: Id,
+    ) -> Result<Option<StandLease>, WorkerError> {
+        let ticket = self.ticket(request_id)?;
+        self.endpoint
+            .call(|reply| {
+                Command::Authenticated(AuthCommand::StandCurrent(ticket, stand_id, reply))
+            })
+            .await
+    }
+
     /// Nonblocking bounded admission. Dropping the pending reply never cancels,
     /// stops, or replays work; successful admission is not dispatch authority.
     pub fn submit_read(
@@ -182,6 +257,12 @@ pub(super) enum AuthCommand {
     Acquire(AuthTicket, AcquireRequest, Reply<LeaseGrant>),
     Renew(AuthTicket, Id, TtlSeconds, Reply<LeaseGrant>),
     Release(AuthTicket, Id, Reply<()>),
+    ListStands(AuthTicket, Reply<Vec<StandOutput>>),
+    StandAcquire(AuthTicket, Id, TtlSeconds, Reply<StandLease>),
+    StandRenew(AuthTicket, Id, TtlSeconds, Reply<StandLease>),
+    StandRelease(AuthTicket, Id, Reply<StandLease>),
+    StandGet(AuthTicket, Id, Reply<StandLease>),
+    StandCurrent(AuthTicket, Id, Reply<Option<StandLease>>),
     Read(AuthTicket, FixtureReadRequest, Reply<FixtureRead>),
     Logs(AuthTicket, ReadLogsRequest, Reply<ReadLogsOutput>),
     Job(AuthTicket, Id, Reply<JobRecord>),
@@ -238,6 +319,36 @@ impl AuthCommand {
             Self::Release(ticket, lease, reply) => {
                 dispatch_reply(auth, ticket, reply, |ctx| state.release_logs(ctx, &lease))
             }
+            Self::ListStands(ticket, reply) => {
+                dispatch_reply(auth, ticket, reply, |ctx| state.list_stands(ctx))
+            }
+            Self::StandAcquire(ticket, stand, ttl, reply) => {
+                dispatch_reply(auth, ticket, reply, |ctx| {
+                    state.refresh()?;
+                    state
+                        .core
+                        .stand_acquire(ctx, &stand, ttl)
+                        .map_err(Into::into)
+                })
+            }
+            Self::StandRenew(ticket, lease, ttl, reply) => {
+                dispatch_reply(auth, ticket, reply, |ctx| {
+                    state.core.stand_renew(ctx, &lease, ttl).map_err(Into::into)
+                })
+            }
+            Self::StandRelease(ticket, lease, reply) => {
+                dispatch_reply(auth, ticket, reply, |ctx| {
+                    state.core.stand_release(ctx, &lease).map_err(Into::into)
+                })
+            }
+            Self::StandGet(ticket, lease, reply) => dispatch_reply(auth, ticket, reply, |ctx| {
+                state.core.stand_get(ctx, &lease).map_err(Into::into)
+            }),
+            Self::StandCurrent(ticket, stand, reply) => {
+                dispatch_reply(auth, ticket, reply, |ctx| {
+                    state.core.stand_current(ctx, &stand).map_err(Into::into)
+                })
+            }
             Self::Read(ticket, request, reply) => {
                 dispatch_reply(auth, ticket, reply, |ctx| state.read(ctx, request))
             }
@@ -273,6 +384,18 @@ impl AuthCommand {
                 let _ = reply.send(Err(error));
             }
             Self::Release(_, _, reply) | Self::Cancel(_, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::ListStands(_, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::StandAcquire(_, _, _, reply)
+            | Self::StandRenew(_, _, _, reply)
+            | Self::StandRelease(_, _, reply)
+            | Self::StandGet(_, _, reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::StandCurrent(_, _, reply) => {
                 let _ = reply.send(Err(error));
             }
             Self::Read(_, _, reply) => {

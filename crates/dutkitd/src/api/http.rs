@@ -5,7 +5,7 @@ use super::{
 use axum::{
     Json, Router,
     body::to_bytes,
-    extract::{Path, Query, Request, State},
+    extract::{MatchedPath, Path, Query, Request, State},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
@@ -22,8 +22,8 @@ struct LogsQuery {
     limit_bytes: ReadLimit,
 }
 
-pub(super) fn routes() -> Router<Application> {
-    Router::new()
+pub(super) fn routes(stand_mode: bool) -> Router<Application> {
+    let routes = Router::new()
         .route("/api/v1/health", get(handle))
         .route("/api/v1/devices", get(handle))
         .route("/api/v1/devices/{id}", get(handle))
@@ -35,7 +35,17 @@ pub(super) fn routes() -> Router<Application> {
         .route("/api/v1/leases/{id}", delete(handle))
         .route("/api/v1/jobs/{id}", get(handle))
         .route("/api/v1/jobs/{id}/cancel", post(handle))
-        .route("/api/v1/openapi.json", get(handle))
+        .route("/api/v1/openapi.json", get(handle));
+    if stand_mode {
+        routes
+            .route("/api/v1/stands", get(handle))
+            .route("/api/v1/stands/{id}/lease", get(handle))
+            .route("/api/v1/stand-leases", post(handle))
+            .route("/api/v1/stand-leases/{id}/renew", post(handle))
+            .route("/api/v1/stand-leases/{id}", get(handle).delete(handle))
+    } else {
+        routes
+    }
 }
 
 async fn handle(State(app): State<Application>, request: Request) -> Response {
@@ -45,11 +55,15 @@ async fn handle(State(app): State<Application>, request: Request) -> Response {
         .expect("guarded route")
         .clone();
     let request_id = access.request_id.clone();
-    let path = request.uri().path().to_owned();
-    let list = path == "/api/v1/devices";
-    let query = if path.ends_with("/logs") {
+    let path = request
+        .extensions()
+        .get::<MatchedPath>()
+        .expect("registered route")
+        .clone();
+    let path = path.as_str();
+    let query = if path == "/api/v1/devices/{id}/logs" {
         Query::<LogsQuery>::try_from_uri(request.uri()).map(|q| json!(q.0))
-    } else if list {
+    } else if path == "/api/v1/devices" {
         Query::<ListInput>::try_from_uri(request.uri()).map(|q| json!({"kind":q.kind}))
     } else {
         Query::<EmptyInput>::try_from_uri(request.uri()).map(|_| json!({}))
@@ -70,9 +84,14 @@ async fn handle(State(app): State<Application>, request: Request) -> Response {
         Ok(b) => b,
         Err(_) => return error_response(ErrorCode::InvalidArgument, request_id),
     };
-    let is_body_route = path == "/api/v1/leases"
-        || path.ends_with("/renew")
-        || path == "/api/v1/uart/test-exchange";
+    let is_body_route = matches!(
+        path,
+        "/api/v1/leases"
+            | "/api/v1/stand-leases"
+            | "/api/v1/leases/{id}/renew"
+            | "/api/v1/stand-leases/{id}/renew"
+            | "/api/v1/uart/test-exchange"
+    );
     let mut args = if is_body_route {
         let json_content = parts
             .headers
@@ -96,30 +115,35 @@ async fn handle(State(app): State<Application>, request: Request) -> Response {
         }
         query
     };
-    let operation = match path.as_str() {
-        "/api/v1/openapi.json" => return Json(super::openapi::document()).into_response(),
+    let operation = match path {
+        "/api/v1/openapi.json" => {
+            return Json(super::openapi::document(app.stand_mode)).into_response();
+        }
         "/api/v1/health" => "lab_health",
         "/api/v1/devices" => "lab_list_devices",
         "/api/v1/leases" => "lab_acquire",
+        "/api/v1/stands" => "lab_list_stands",
+        "/api/v1/stand-leases" => "lab_stand_acquire",
         "/api/v1/uart/test-exchange" => "uart_test_exchange",
         _ => {
             let Some(id) = params.get("id") else {
                 return error_response(ErrorCode::InvalidArgument, request_id);
             };
-            let (operation, key) = if path.ends_with("/debug-status") {
-                ("debug_status", "device_id")
-            } else if path.ends_with("/logs") {
-                ("uart_read_logs", "device_id")
-            } else if path.starts_with("/api/v1/devices/") {
-                ("lab_get_device", "device_id")
-            } else if path.ends_with("/renew") {
-                ("lab_renew", "lease_id")
-            } else if path.starts_with("/api/v1/leases/") {
-                ("lab_release", "lease_id")
-            } else if path.ends_with("/cancel") {
-                ("job_cancel", "job_id")
-            } else {
-                ("job_status", "job_id")
+            let (operation, key) = match path {
+                "/api/v1/devices/{id}/debug-status" => ("debug_status", "device_id"),
+                "/api/v1/devices/{id}/logs" => ("uart_read_logs", "device_id"),
+                "/api/v1/devices/{id}" => ("lab_get_device", "device_id"),
+                "/api/v1/stands/{id}/lease" => ("lab_stand_current_lease", "stand_id"),
+                "/api/v1/stand-leases/{id}/renew" => ("lab_stand_renew", "lease_id"),
+                "/api/v1/stand-leases/{id}" if parts.method == axum::http::Method::DELETE => {
+                    ("lab_stand_release", "lease_id")
+                }
+                "/api/v1/stand-leases/{id}" => ("lab_stand_lease_get", "lease_id"),
+                "/api/v1/leases/{id}/renew" => ("lab_renew", "lease_id"),
+                "/api/v1/leases/{id}" => ("lab_release", "lease_id"),
+                "/api/v1/jobs/{id}/cancel" => ("job_cancel", "job_id"),
+                "/api/v1/jobs/{id}" => ("job_status", "job_id"),
+                _ => return error_response(ErrorCode::NotFound, request_id),
             };
             // A body cannot assert a different path id (nor silently be overwritten).
             if args.get(key).is_some() {

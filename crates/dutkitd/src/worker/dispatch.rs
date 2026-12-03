@@ -128,6 +128,7 @@ pub(super) fn validate_devices(
 
 pub(super) struct State<C: Clock> {
     pub core: GatewayCore<C>,
+    pub(super) stand_members: Vec<(Id, Vec<Id>)>,
     pub(super) file_credentials: Option<std::sync::Arc<crate::auth_file::FileCredentialProvider>>,
     pub(super) entries: BTreeMap<String, Entry>,
     pub(super) pending_exchanges: std::collections::VecDeque<super::exchange::PendingExchange>,
@@ -144,9 +145,18 @@ impl<C: Clock> State<C> {
         entries: BTreeMap<String, Entry>,
         capacity: usize,
     ) -> Result<Self, WorkerError> {
-        let core = GatewayCore::open(&path, catalog, clock)?;
+        let stand_members: Vec<_> = catalog
+            .stands()
+            .map(|stand| (stand.id().clone(), stand.members().to_vec()))
+            .collect();
+        let core = if stand_members.is_empty() {
+            GatewayCore::open(&path, catalog, clock)?
+        } else {
+            GatewayCore::open_stand(&path, catalog, clock)?
+        };
         let mut state = Self {
             core,
+            stand_members,
             file_credentials: None,
             entries,
             pending_exchanges: std::collections::VecDeque::with_capacity(capacity),

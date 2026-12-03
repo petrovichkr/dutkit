@@ -70,6 +70,7 @@ struct Fixture {
 
 struct Loaded {
     address: SocketAddr,
+    stand_mode: bool,
     catalog: DeviceCatalog,
     devices: Vec<MockDevice>,
     runtime: Arc<RuntimeDir>,
@@ -132,6 +133,7 @@ impl Loaded {
         );
         Ok(Self {
             address,
+            stand_mode: config.schema_version() == 2,
             catalog,
             devices,
             runtime,
@@ -158,6 +160,7 @@ pub struct PreparedGateway {
     pub(crate) worker: MockWorker,
     pub(crate) credentials: Arc<FileCredentialProvider>,
     pub(crate) clock: MonotonicClock,
+    pub(crate) stand_mode: bool,
 }
 
 impl PreparedGateway {
@@ -195,6 +198,7 @@ impl PreparedGateway {
             worker,
             credentials: loaded.credentials,
             clock,
+            stand_mode: loaded.stand_mode,
         })
     }
 

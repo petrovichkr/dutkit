@@ -66,7 +66,9 @@ impl ServerHandler for Mcp {
     ) -> Result<ListToolsResult, ErrorData> {
         catalog_access(&context).await?;
         reject_cursor(request)?;
-        Ok(ListToolsResult::with_all_items(tool_definitions()))
+        Ok(ListToolsResult::with_all_items(tool_definitions(
+            self.0.stand_mode,
+        )))
     }
     async fn call_tool(
         &self,
@@ -157,7 +159,7 @@ fn reject_cursor(request: Option<PaginatedRequestParams>) -> Result<(), ErrorDat
     }
 }
 
-pub(super) fn tool_definitions() -> Vec<Tool> {
+pub(super) fn tool_definitions(stand_mode: bool) -> Vec<Tool> {
     let id = super::openapi::identifier_schema();
     let ttl = json!({"type":"integer","minimum":15,"maximum":600,"default":60});
     [
@@ -172,5 +174,13 @@ pub(super) fn tool_definitions() -> Vec<Tool> {
         ("uart_test_exchange", "Queue one explicitly enabled fixed mock UART exchange; same principal/key/exact parameters return the original job, never replay I/O", json!({"device_id":id,"lease_id":id,"test_profile_id":id,"idempotency_key":id,"timeout_ms":{"type":"integer","minimum":100,"maximum":5000,"default":1000}}), json!(["device_id","lease_id","test_profile_id","idempotency_key"])),
         ("job_status", "Read an owned job's safe status", json!({"job_id":id}), json!(["job_id"])),
         ("job_cancel", "Request safe cancellation of an owned job", json!({"job_id":id}), json!(["job_id"])),
-    ].into_iter().map(|(name, description, properties, required)| Tool::new(name, description, json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}).as_object().expect("object schema").clone())).collect()
+    ].into_iter().chain([
+        ("lab_list_stands", "List stands with current state and authorized interface capabilities", json!({}), json!([])),
+        ("lab_stand_acquire", "Acquire every physical group of one stand atomically", json!({"stand_id":id,"ttl_seconds":ttl}), json!(["stand_id"])),
+        ("lab_stand_renew", "Renew an owned stand lease", json!({"lease_id":id,"ttl_seconds":{"type":"integer","minimum":15,"maximum":600}}), json!(["lease_id","ttl_seconds"])),
+        ("lab_stand_release", "Release an owned stand lease idempotently", json!({"lease_id":id}), json!(["lease_id"])),
+        ("lab_stand_lease_get", "Read the state of an owned stand lease", json!({"lease_id":id}), json!(["lease_id"])),
+        ("lab_stand_current_lease", "Find the caller's current lease of a stand", json!({"stand_id":id}), json!(["stand_id"])),
+    ].into_iter().filter(|_| stand_mode))
+        .map(|(name, description, properties, required)| Tool::new(name, description, json!({"type":"object","properties":properties,"required":required,"additionalProperties":false}).as_object().expect("object schema").clone())).collect()
 }

@@ -8,6 +8,7 @@ mod dispatch;
 mod exchange;
 mod logs;
 mod reconciliation;
+mod stands;
 mod types;
 pub use authenticated::AuthenticatedClient;
 pub use types::{

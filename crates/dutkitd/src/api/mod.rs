@@ -32,11 +32,20 @@ pub struct RequestAccess {
 #[derive(Clone)]
 pub struct Application {
     clock: MonotonicClock,
+    stand_mode: bool,
 }
 impl Application {
     /// Must be cloned from the same clock passed to the owning worker.
     pub fn new(clock: MonotonicClock) -> Self {
-        Self { clock }
+        Self {
+            clock,
+            stand_mode: false,
+        }
+    }
+
+    pub(crate) fn with_stand_mode(mut self, stand_mode: bool) -> Self {
+        self.stand_mode = stand_mode;
+        self
     }
 }
 
@@ -51,7 +60,7 @@ pub fn router(application: Application) -> (Router, impl FnOnce() + Send + 'stat
         sessions,
         concurrent: Arc::new(Semaphore::new(64)),
     };
-    let router = http::routes()
+    let router = http::routes(application.stand_mode)
         .route_service("/mcp", mcp)
         .fallback(http::not_found)
         .method_not_allowed_fallback(http::method_not_allowed)
