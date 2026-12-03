@@ -124,6 +124,16 @@ struct Anchors<'a> {
     state: Option<File>,
 }
 
+impl Drop for Anchors<'_> {
+    fn drop(&mut self) {
+        if let Some(state) = &self.state {
+            // End the lock with the transaction, even if a concurrent fork
+            // has not yet closed an inherited CLOEXEC descriptor.
+            let _ = fs::flock(state, FlockOperation::Unlock);
+        }
+    }
+}
+
 fn io<T>(result: std::result::Result<T, impl fmt::Debug>) -> Result<T> {
     result.map_err(|_| OsSetupError::Preconditions)
 }
@@ -172,14 +182,14 @@ impl<'a> Anchors<'a> {
         anchors.varlib = anchors
             .directory("/var/lib")?
             .ok_or(OsSetupError::Preconditions)?;
-        anchors.state = open_at(&anchors.varlib, "dutkit-os-setup", FLAGS)?;
-        if let Some(state) = &anchors.state {
-            trusted_dir(state, paths.admin)?;
+        if let Some(state) = open_at(&anchors.varlib, "dutkit-os-setup", FLAGS)? {
+            trusted_dir(&state, paths.admin)?;
             if io(state.metadata())?.mode() & 0o7777 != 0o700 {
                 return Err(OsSetupError::Conflict);
             }
-            fs::flock(state, FlockOperation::NonBlockingLockExclusive)
+            fs::flock(&state, FlockOperation::NonBlockingLockExclusive)
                 .map_err(|_| OsSetupError::NeedsRecovery)?;
+            anchors.state = Some(state);
         }
         Ok(anchors)
     }

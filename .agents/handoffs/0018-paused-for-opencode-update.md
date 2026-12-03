@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Managed-file and compute OS lifecycle locks now release on normal drop,
+  even while a duplicate of their directory descriptor remains open. Both
+  focused tests reproduced spurious `NeedsRecovery` before the fix. The
+  parallel core stress check also exposed a pre-existing privacy-test false
+  positive: UID digits in a hex digest. The test validates digest syntax
+  separately; 100 parallel runs of 42 core tests passed after both fixes.
 - Owner approved the private Debian 13 mock binary switch and rollback without
   migration ([ADR 0013](../../doc/adr/0013-private-mock-release-switch.md)).
   `/tmp/opencode/dutkit-vm-cdqcnzjn/report.json` passed signed upgrade,

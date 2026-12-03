@@ -244,7 +244,7 @@ mod platform {
         process::geteuid,
     };
     use std::{
-        cell::RefCell,
+        cell::{Cell, RefCell},
         collections::BTreeSet,
         fs::File,
         io::{Read, Write},
@@ -254,6 +254,7 @@ mod platform {
 
     pub(super) struct Root {
         pub file: File,
+        locked: Cell<bool>,
         path: std::path::PathBuf,
         directories: RefCell<Option<BTreeMap<String, File>>>,
         reviewed_stamps: RefCell<Option<BTreeMap<String, Stamp>>>,
@@ -277,6 +278,17 @@ mod platform {
         pub snapshot: String,
         pub directories: BTreeSet<String>,
         stamps: BTreeMap<String, Stamp>,
+    }
+
+    impl Drop for Root {
+        fn drop(&mut self) {
+            if self.locked.get() {
+                // A concurrent fork can still hold a CLOEXEC descriptor
+                // until exec. Closing only our descriptor would leave its
+                // shared open-file description locked in that interval.
+                let _ = fs::flock(&self.file, fs::FlockOperation::Unlock);
+            }
+        }
     }
     #[derive(Default)]
     struct Walk {
@@ -324,11 +336,13 @@ mod platform {
         }
     }
     impl Root {
-        /// Linux flock follows this retained directory open description. Drop
-        /// releases it; no sidecar, unlink, root mtime change or blocking wait.
+        /// Linux flock follows this retained directory open description. The
+        /// root explicitly unlocks it on normal drop; there is no sidecar.
         pub fn lock_exclusive(&self) -> Result<()> {
             fs::flock(&self.file, fs::FlockOperation::NonBlockingLockExclusive)
-                .map_err(|_| LifecycleError::NeedsRecovery)
+                .map_err(|_| LifecycleError::NeedsRecovery)?;
+            self.locked.set(true);
+            Ok(())
         }
         pub fn open(path: &Path) -> Result<Self> {
             let path = if path.is_absolute() {
@@ -378,6 +392,7 @@ mod platform {
             }
             Ok(Self {
                 file: File::from(fd),
+                locked: Cell::new(false),
                 path,
                 directories: RefCell::new(None),
                 reviewed_stamps: RefCell::new(None),
@@ -1075,6 +1090,26 @@ mod tests {
                 callback(path);
             }
         });
+    }
+
+    #[test]
+    fn managed_root_releases_lock_while_inherited_descriptor_remains_open() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let root = Root::open(directory.path()).unwrap();
+        let inherited = root.file.try_clone().unwrap();
+        root.lock_exclusive().unwrap();
+        let contender = Root::open(directory.path()).unwrap();
+        assert_eq!(
+            contender.lock_exclusive(),
+            Err(LifecycleError::NeedsRecovery)
+        );
+        drop(contender);
+        drop(root);
+
+        let successor = Root::open(directory.path()).unwrap();
+        successor.lock_exclusive().unwrap();
+        drop(inherited);
     }
 
     fn crash_files(version: &[u8]) -> Vec<DesiredFile> {

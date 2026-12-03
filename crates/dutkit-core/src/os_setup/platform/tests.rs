@@ -533,10 +533,23 @@ fn missing_tmux_is_not_ignored_and_keys_are_only_metadata() {
     assert!(!f.path(STATE_ROOT).exists());
     driver.missing = None;
     let p = f.plan(false, &mut driver).unwrap();
-    let review = p.review().to_string();
-    assert!(!review.contains("NEVER READ"));
-    assert!(!review.contains("dutkit/.ssh"));
-    assert!(!review.contains("1000"));
+    let mut review = p.review();
+    let serialized = review.to_string();
+    assert!(!serialized.contains("NEVER READ"));
+    assert!(!serialized.contains("dutkit/.ssh"));
+    // Decimal UID digits can legitimately occur inside a hexadecimal digest.
+    let fields = review.as_object_mut().unwrap();
+    for key in ["plan_digest", "unit_sha256"] {
+        let value = fields.remove(key).unwrap();
+        let digest = value.as_str().unwrap();
+        assert_eq!(digest.len(), 64);
+        assert!(
+            digest
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+    }
+    assert!(!review.to_string().contains("1000"));
 }
 
 #[test]
@@ -700,6 +713,24 @@ fn directory_lock_blocks_live_writer_without_creating_a_lock_file() {
         Err(OsSetupError::NeedsRecovery)
     ));
     assert_eq!(std::fs::read_dir(f.path(STATE_ROOT)).unwrap().count(), 1);
+}
+
+#[test]
+fn directory_lock_releases_while_inherited_descriptor_remains_open() {
+    let f = Fixture::new();
+    let mut driver = Fake::default();
+    let plan = f.plan(false, &mut driver).unwrap();
+    f.apply(&plan, &mut driver).unwrap();
+    let held = Anchors::open(&f.paths).unwrap();
+    let inherited = held.state.as_ref().unwrap().try_clone().unwrap();
+    assert!(matches!(
+        f.plan(false, &mut driver),
+        Err(OsSetupError::NeedsRecovery)
+    ));
+    drop(held);
+
+    f.plan(false, &mut driver).unwrap();
+    drop(inherited);
 }
 
 #[test]

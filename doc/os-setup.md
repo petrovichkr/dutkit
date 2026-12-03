@@ -99,6 +99,8 @@ Output не утверждает SSH forwarding, API/MCP или physical hardwar
 manifest и чужие файлы блокируют применение; upgrade/adoption не выполняются.
 
 Nonblocking kernel flock удерживает private state directory на весь apply.
+При штатном завершении lock снимается явно, даже если временная копия FD
+ещё остаётся у процесса между `fork` и `exec`.
 До unit publication записывается и fsync-ится pending intent; до каждого service
 dispatch добавляется fsync-нутый schema-1 intent record. `pending.json` —
 внутренний журнал JSON records, не публичный импортируемый план.
