@@ -81,8 +81,8 @@ def provision_network_inputs(guests, case):
         h.run(guest.ssh + ["install -m 0600 -o dutkit -g dutkit /root/nat-known-hosts /home/dutkit/.ssh/known_hosts"])
 
 
-def gateway_outage(guests, report, revoke_key=False):
-    workstation, gateway, bastion = (guests[role] for role in ("workstation", "gateway", "bastion"))
+def gateway_outage(guests, case, report, revoke_key=False):
+    workstation, gateway, bastion = (guests[role] for role in (WORKSTATION[case], "gateway", "bastion"))
     report["phase"] = "engineer-continuity-baseline"
     with engineer_session(workstation) as session:
         try:
@@ -303,7 +303,7 @@ def inside_nat(case, nat_fault=None):
         elif nat_fault == "compute-key-revocation":
             compute_status["key_revocation"] = compute_key_revocation(guests, report, compute_status["unit_sha256"])
         elif nat_fault == "gateway-key-revocation":
-            gateway_evidence["gateway"]["key_revocation"] = gateway_outage(guests, report, revoke_key=True)
+            gateway_evidence["gateway"]["key_revocation"] = gateway_outage(guests, case, report, revoke_key=True)
         elif nat_fault == "workstation-key-revocation":
             engineer["jump_key_revocation"] = engineer_login_key_revocation(guests, report, "workstation")
         elif nat_fault == "engineer-key-revocation":
@@ -318,8 +318,8 @@ def inside_nat(case, nat_fault=None):
             compute_status["mcp_lease_restart"] = {"verified": True, **before, **restarted, **listeners, **after}
         elif nat_fault == "tunnel-auth":
             compute_status["tunnel_auth"] = compute.phase("tunnel-auth", report)
-        elif case == "nat03" and nat_fault is None:
-            gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, report)
+        elif nat_fault == "gateway-outage" or (case == "nat03" and nat_fault is None):
+            gateway_evidence["gateway_tunnel_outage"] = gateway_outage(guests, case, report)
         report["guest"] = {"ok": True, "binary_sha256": hashes, f"generated_{family}_{number}": {
             "verified": True, "distinct_boots": True, "roles": {role: roles(case, role) for role in hosts},
             "generated_units_installed_by_fixture": True, "product_nat_apply": False,

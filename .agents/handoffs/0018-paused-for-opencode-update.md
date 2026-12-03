@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-01 gateway tunnel outage passed
+  (`/tmp/opencode/dutkit-vm-k3uzf6_p/report.json`). The same engineer SSH
+  shell got 11 MCP tools, exit 5 with the gateway SSH unit stopped, and
+  11 tools after starting it. The MCP reverse listener disappeared and
+  returned; the engineer reverse listener and mock daemon PID stayed
+  stable. Native Rust 506, Python 157; three-guest cleanup passed.
 - NAT-01 tunnel authentication passed
   (`/tmp/opencode/dutkit-vm-8c75i02w/report.json`). HTTP health and MCP
   initialize returned 401/401/200 over the generated forwards for missing,

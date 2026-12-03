@@ -360,8 +360,8 @@ def verify_bastion_stopped():
     return {"reverse_listeners_after_stop": []}
 
 
-def gateway_tunnel(action):
-    unit = NAT03_GATEWAY_UNIT
+def gateway_tunnel(case, action):
+    unit = transport_unit_name(case, "gateway")
     pid = call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout.strip()
     assert int(pid) > 0
     call(["systemctl", action, unit])
@@ -683,16 +683,20 @@ def main():
         "mcp-acquire-before-restart": lambda: mcp_acquire_before_restart(compute_unit),
         "mock-daemon-restart": lambda: restart_mock_gateway(case),
         "bastion-mcp-on": lambda: verify_gateway_listener(True),
+        "bastion-mcp-off": lambda: verify_gateway_listener(False),
+        "gateway-tunnel-stop": lambda: gateway_tunnel(case, "stop"),
+        "gateway-tunnel-start": lambda: gateway_tunnel(case, "start"),
         "mcp-verify-after-restart": lambda: mcp_verify_after_restart(compute_unit),
         "tunnel-auth": tunnel_auth,
     }
-    if case in ("nat01", "nat03") and phase in shared_phases:
-        print(json.dumps(shared_phases[phase]()))
-        return
-    if case == "nat03":
+    if case in ("nat01", "nat03"):
         if phase == "engineer-continuity":
             command, _ = engineer_command(case)
             engineer_continuity(command, "dutkit")
+        if phase in shared_phases:
+            print(json.dumps(shared_phases[phase]()))
+            return
+    if case == "nat03":
         if phase in ("tmux-new", "tmux-attach"):
             command, _ = engineer_command(case)
             engineer_tmux(command, "dutkit", "new-session" if phase == "tmux-new" else "attach-session")
@@ -701,10 +705,7 @@ def main():
             install_fixture_packages(report, nonce)
             print(json.dumps({**report["fixture_packages"], "version": call(["tmux", "-V"]).stdout.decode().strip()}))
             return
-        phases = {"gateway-tunnel-stop": lambda: gateway_tunnel("stop"),
-                  "gateway-tunnel-start": lambda: gateway_tunnel("start"),
-                  "bastion-mcp-off": lambda: verify_gateway_listener(False),
-                  "bastion-host-key-mismatch": bastion_host_key_mismatch,
+        phases = {"bastion-host-key-mismatch": bastion_host_key_mismatch,
                   "local-port-conflict": local_port_conflict,
                   "wrong-client-key": wrong_client_key,
                   "forwarding-policy-listeners": verify_policy_listeners,
@@ -742,7 +743,7 @@ def main():
                   "drop-gateway-ssh": lambda: drop_bastion_connection("gateway"),
                   "check-revoked-gateway-reconnect": check_revoked_gateway_reconnect,
                   "restore-gateway-key": lambda: set_ssh_key_authorized("gateway", True),
-                  "gateway-tunnel-restart": lambda: gateway_tunnel("restart"),
+                  "gateway-tunnel-restart": lambda: gateway_tunnel(case, "restart"),
                   "revoke-workstation-key": lambda: set_ssh_key_authorized("workstation", False),
                   "probe-revoked-workstation-key": lambda: probe_revoked_engineer_login(jump_revoked=True),
                   "restore-workstation-key": lambda: set_ssh_key_authorized("workstation", True),

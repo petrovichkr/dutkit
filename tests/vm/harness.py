@@ -64,7 +64,7 @@ def memory_limit_gib(nat):
 
 
 NAT_CHECKS = {
-    "nat01": ("mcp-lease-ttl", "mcp-lease-restart", "tunnel-auth"),
+    "nat01": ("mcp-lease-ttl", "mcp-lease-restart", "tunnel-auth", "gateway-outage"),
     "nat03": ("engineer-outage", "host-key-mismatch", "local-port-conflict",
               "wrong-client-key", "forwarding-policy", "compute-key-revocation", "gateway-key-revocation",
               "workstation-key-revocation", "engineer-key-revocation", "pty-policy",
@@ -518,6 +518,8 @@ def main():
                        help="with --nat-01 or --nat-03, verify MCP lease invalidation after a mock daemon restart")
     fault.add_argument("--tunnel-auth", dest="nat_fault", action="store_const", const="tunnel-auth",
                        help="with --nat-01 or --nat-03, verify MCP and HTTP authentication through the generated tunnel")
+    fault.add_argument("--gateway-outage", dest="nat_fault", action="store_const", const="gateway-outage",
+                       help="with --nat-01, verify MCP recovery within one engineer SSH session")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
@@ -699,6 +701,8 @@ def main():
                 raise RuntimeError("required NAT MCP lease restart check was not exercised")
             if args.nat_fault == "tunnel-auth" and not topology["compute"]["tunnel_auth"]["verified"]:
                 raise RuntimeError("required NAT tunnel authentication check was not exercised")
+            if args.nat_fault == "gateway-outage" and not topology["gateway_tunnel_outage"]["verified"]:
+                raise RuntimeError("required NAT gateway tunnel outage was not exercised")
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("product-nat-apply")
             report["not_verified"].extend(

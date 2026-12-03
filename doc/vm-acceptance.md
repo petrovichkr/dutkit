@@ -621,6 +621,29 @@ python3 -B tests/vm/harness.py --nat-01 --tunnel-auth \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Обрыв и восстановление gateway-туннеля в NAT-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-k3uzf6_p/report.json`, поле
+`generated_nat_01.gateway_tunnel_outage`: `phase=complete`. Fixture остановил
+только SSH unit gateway → bastion. Инженер, вошедший с gateway+workstation
+на compute через bastion, выполнил три вызова `dutkit connect` в одном
+SSH-соединении с неизменным PID удалённого shell.
+
+| Состояние gateway SSH unit | Reverse MCP listener на bastion | `dutkit connect` |
+|---|---|---|
+| До остановки | Доступен | Exit `0`, 11 MCP-инструментов |
+| После остановки | Отсутствует | Exit `5`, пустой stdout |
+| После запуска | Восстановлен | Exit `0`, 11 MCP-инструментов |
+
+Reverse SSH listener для инженерского входа оставался доступен, PID mock
+gateway не изменился. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-01 --gateway-outage \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Three-guest LAN-01: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-w07ltrop/report.json`: `--lan-01`, phase `complete`.

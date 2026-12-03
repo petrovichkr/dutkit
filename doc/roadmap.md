@@ -142,6 +142,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 проверен через штатный проброс: прежняя аренда отклонена до TTL, выдана новая аренда той же группы.
 [Аутентификация MCP и HTTP API в NAT-01](vm-acceptance.md#аутентификация-mcp-и-http-api-через-туннель-nat-01-pass)
 проверена через штатный проброс для отсутствующего, неверного и действительного токена.
+[Остановка и запуск gateway-туннеля в NAT-01](vm-acceptance.md#обрыв-и-восстановление-gateway-туннеля-в-nat-01-pass)
+подтвердили потерю и восстановление MCP без переподключения инженера.
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным
 workstation+compute и без reverse SSH.
 [NAT-03](vm-acceptance.md#generated-nat-03-pass) проверен на четырёх VM:
