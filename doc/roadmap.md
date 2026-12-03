@@ -1,16 +1,16 @@
 # План разработки
 
-Ближайшая демонстрация — [передача одного стенда между двумя клиентами](adr/0014-stand-lease.md):
-первый работает штатным инструментом, второй получает стенд только после
-подтверждённого отзыва доступа первого. Эта проверка ещё не выполнена.
-Предложенный [план переработки и задачи](stand-lease-plan.md) начинается
-с проверки отзыва открытого соединения на виртуальном UART.
+[Передача именованного стенда между двумя клиентами](adr/0014-stand-lease.md)
+проверена на виртуальном UART через штатные CLI/MCP и GNU Screen: при release и
+при серверном TTL старый сеанс прекращается, следующий клиент работает.
+См. [воспроизводимую демонстрацию](../tests/stand_demo/README.md) и
+[границы реализации](../.agents/handoffs/0020-stand-demo.md).
 
 Текущий программный результат: **проверенный локальный mock PoC** — TOML-only
 конфигурация, выдача/отзыв credentials, реальные HTTP/MCP/CLI, private UART logs,
 идемпотентные exchange jobs и локальный Unix operator flow. Проверены реальные
 OpenCode/Codex inventory/logs/exchange и общий job key, а не только SDK fixtures.
-См. [quickstart](quickstart.md) и [актуальный handoff](../.agents/handoffs/0019-frozen-mock-poc.md).
+См. [quickstart](quickstart.md) и [замороженный срез v1](../.agents/handoffs/0019-frozen-mock-poc.md).
 
 Продолжения D/E/E2: ambiguity-safe synthetic inventory matching, typed topology,
 review-only systemd/sshd templates и managed-file manifest/backup/recovery ядро.
