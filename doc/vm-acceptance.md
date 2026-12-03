@@ -640,6 +640,26 @@ python3 -B tests/vm/harness.py --lan-01 --lan-host-key-mismatch \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Неавторизованный клиентский ключ в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-xyi91i1p/report.json`, поле
+`three_guest_lan_01.compute.wrong_client_key`: `phase=complete`. Fixture
+создал новый Ed25519-ключ только на compute и временно заменил файл штатного
+ключа, указанного в unit, установленном через `setup --apply`. Gateway
+отклонил аутентификацию (`Permission denied (publickey)`, exit `255`).
+Local forward не открылся, `dutkit connect` вернул `5`.
+
+После возврата исходного файла ключа и запуска того же unit CLI на compute
+и в инженерской сессии с workstation получил **11 MCP-инструментов**.
+Unit, манифест установки и `known_hosts` остались прежними, как и PID
+mock gateway. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-wrong-client-key \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase

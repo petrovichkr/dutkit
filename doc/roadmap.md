@@ -104,6 +104,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 при работающем MCP через local forward.
 [Несовпадение ключа gateway в LAN-01](vm-acceptance.md#несовпадение-ключа-gateway-в-lan-01-pass)
 проверено на product-installed compute unit; возврат исходного pin восстановил MCP.
+[Неавторизованный клиентский ключ в LAN-01](vm-acceptance.md#неавторизованный-клиентский-ключ-в-lan-01-pass)
+отклонён gateway; возврат штатного ключа восстановил MCP без изменения unit.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным

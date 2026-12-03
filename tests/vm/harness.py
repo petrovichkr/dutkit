@@ -68,6 +68,7 @@ NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
                 "workstation-key-revocation", "engineer-key-revocation", "pty-policy",
                 "agent-forwarding-policy", "x11-forwarding-policy", "tun-forwarding-policy",
                 "mcp-lease-ttl", "mcp-lease-restart", "tunnel-auth")
+LAN01_CHECKS = ("reverse-policy", "host-key-mismatch", "wrong-client-key")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -78,7 +79,7 @@ def container_command(name, image, require_os_setup=False, require_os_uninstall=
         raise ValueError("unsupported routed topology fixture")
     if nat_fault is not None and (nat_fault not in NAT03_CHECKS or nat != "nat03"):
         raise ValueError("unsupported NAT-03 fault selection")
-    if lan_check is not None and (lan_check not in ("reverse-policy", "host-key-mismatch") or not lan or nat or coloc02):
+    if lan_check is not None and (lan_check not in LAN01_CHECKS or not lan or nat or coloc02):
         raise ValueError("unsupported LAN-01 check selection")
     memory = memory_limit_gib(nat)
     return ["docker", "create", "--pull=never", "--name", name,
@@ -430,6 +431,8 @@ def main():
                             help="with --lan-01, verify gateway rejects reverse forwarding")
     lan_checks.add_argument("--lan-host-key-mismatch", dest="lan_check", action="store_const", const="host-key-mismatch",
                             help="with --lan-01, verify gateway host key rejection and recovery")
+    lan_checks.add_argument("--lan-wrong-client-key", dest="lan_check", action="store_const", const="wrong-client-key",
+                            help="with --lan-01, verify compute client key rejection and recovery")
     topology.add_argument("--nat-01", action="store_true",
                           help="run generated SSH units and policies behind two isolated guest NATs")
     topology.add_argument("--nat-02", action="store_true",
@@ -578,6 +581,8 @@ def main():
                 raise RuntimeError("required LAN-01 reverse forwarding check was not exercised")
             if args.lan_check == "host-key-mismatch" and not lan01["compute"]["gateway_host_key_mismatch"]["verified"]:
                 raise RuntimeError("required LAN-01 host key mismatch was not exercised")
+            if args.lan_check == "wrong-client-key" and not lan01["compute"]["wrong_client_key"]["verified"]:
+                raise RuntimeError("required LAN-01 wrong client key was not exercised")
             for case in ("generated-unit-execution", "compute-os-setup"):
                 report["not_verified"].remove(case)
             report["not_verified"].extend(("product-gateway-provisioning", "distributed-NAT-or-co-location"))
@@ -661,8 +666,7 @@ if __name__ == "__main__":
         raise SystemExit(inside())
     elif os.sys.argv[1:] == ["--inside-coloc-02"]:
         raise SystemExit(inside(coloc02=True))
-    elif os.sys.argv[1:] in (["--inside-lan"], ["--inside-lan", "--reverse-policy"],
-                             ["--inside-lan", "--host-key-mismatch"]):
+    elif os.sys.argv[1:] in (["--inside-lan"], *(["--inside-lan", f"--{check}"] for check in LAN01_CHECKS)):
         from lan import inside_lan
         raise SystemExit(inside_lan(check=os.sys.argv[2][2:] if len(os.sys.argv) == 3 else None))
     elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (

@@ -158,6 +158,8 @@ def inside_lan(check=None):
         elif check == "host-key-mismatch":
             compute.to_guest((workstation.directory / "host.pub",), "/root/mismatched-gateway.pub")
             compute_status["gateway_host_key_mismatch"] = compute.phase("gateway-host-key-mismatch", report)
+        elif check == "wrong-client-key":
+            compute_status["wrong_client_key"] = compute.phase("wrong-client-key", report)
         workstation_status = workstation.phase("workstation-connect", report)
         if check is None:
             stop_evidence["after_manual_stop"] = compute.phase("compute-stop-repeat", report)

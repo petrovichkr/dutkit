@@ -1,7 +1,9 @@
 """Fixture phases for the isolated three-guest LAN. Run only inside a marked VM."""
 import hashlib
 import json
+import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -253,6 +255,60 @@ def gateway_host_key_mismatch():
     return {**evidence, "ownership_manifest_unchanged": True}
 
 
+def transport_wrong_client_key(unit, key_path):
+    unit_path = Path("/etc/systemd/system", unit)
+    pin_path = key_path.with_name("known_hosts")
+    sockets = ["ss", "-H", "-ltn", "sport", "=", ":28765"]
+    unit_digest, pin_digest = sha(unit_path), sha(pin_path)
+    original_public = call(["ssh-keygen", "-y", "-f", str(key_path)], user=True).stdout.split()[:2]
+    original_inode = key_path.stat().st_ino
+    before = forwarded_cli("connect")
+    assert before["mcp_compatible"] and before["tool_count"] > 0
+    with tempfile.TemporaryDirectory(prefix="wrong-key-", dir=key_path.parent) as directory:
+        backup = Path(directory, "original")
+        alternate = Path(directory, "alternate")
+        call(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-unauthorized", "-f", str(alternate)])
+        alternate_public = alternate.with_suffix(".pub").read_bytes().split()[:2]
+        assert original_public[0] == alternate_public[0] == b"ssh-ed25519" and original_public != alternate_public
+        own(alternate, 0o600)
+        call(["systemctl", "stop", unit])
+        os.replace(key_path, backup)
+        try:
+            os.replace(alternate, key_path)
+            assert call(["ssh-keygen", "-y", "-f", str(key_path)], user=True).stdout.split()[:2] == alternate_public
+            call(["systemctl", "start", unit])
+            wait_unit_journal(unit, b"Permission denied (publickey)", b"status=255/")
+            assert call(sockets).stdout == b""
+            forwarded_cli("connect", expected=5)
+        finally:
+            try:
+                # Prevent a pending retry from racing the identity replacement.
+                call(["systemctl", "stop", unit])
+            finally:
+                os.replace(backup, key_path)
+    assert key_path.stat().st_ino == original_inode
+    assert call(["ssh-keygen", "-y", "-f", str(key_path)], user=True).stdout.split()[:2] == original_public
+    call(["systemctl", "start", unit])
+    wait_forwarded({})
+    listener, = call(sockets).stdout.splitlines()
+    assert listener.split()[3] == b"127.0.0.1:28765"
+    after = forwarded_cli("connect")
+    assert after["mcp_compatible"] and after["tool_count"] == before["tool_count"]
+    assert sha(unit_path) == unit_digest and sha(pin_path) == pin_digest
+    return {"verified": True, "ssh_rejection": "publickey-authentication", "ssh_exit": 255,
+            "local_forward_with_wrong_key": False, "connect_exit_with_wrong_key": 5,
+            "original_identity_restored": True, "generated_unit_and_host_pin_unchanged": True,
+            "mcp_tool_count_before": before["tool_count"], "mcp_tool_count_after": after["tool_count"]}
+
+
+def compute_wrong_client_key():
+    manifest = Path("/var/lib/dutkit-os-setup/manifest.json")
+    digest = sha(manifest)
+    evidence = transport_wrong_client_key(TRANSPORT_UNIT, Path("/home/dutkit/.ssh/vm_transport"))
+    assert sha(manifest) == digest
+    return {**evidence, "ownership_manifest_unchanged": True}
+
+
 def repeat_stopped():
     unit = UNIT_PATH.read_bytes()
     paths = (UNIT_PATH, Path("/var/lib/dutkit-os-setup/manifest.json"))
@@ -313,7 +369,6 @@ def workstation_connect(stopped=False):
 
 
 def main():
-    import os
     os.umask(0o077)
     nonce, phase = sys.argv[1:]
     require_guest(nonce)
@@ -326,6 +381,7 @@ def main():
                   "gateway-reverse-policy": gateway_reverse_policy,
                   "compute-reverse-denial": compute_reverse_denial,
                   "gateway-host-key-mismatch": gateway_host_key_mismatch,
+                  "wrong-client-key": compute_wrong_client_key,
                   "compute-stop-repeat": repeat_stopped,
                   "workstation-connect": workstation_connect,
                   "workstation-after-stop": lambda: workstation_connect(stopped=True),
