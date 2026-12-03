@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-01 engineer jump outage passed
+  (`/tmp/opencode/dutkit-vm-9qzz5b2k/report.json`). Bastion closed only
+  the new peer port from the shared gateway/workstation NAT address.
+  The gateway socket and both reverse listeners survived; compute still
+  reached 11 MCP tools. A new tmux client reached the original pane PID
+  and marker. Native Rust 506, Python 157; three-guest cleanup passed.
 - NAT-01 gateway tunnel outage passed
   (`/tmp/opencode/dutkit-vm-k3uzf6_p/report.json`). The same engineer SSH
   shell got 11 MCP tools, exit 5 with the gateway SSH unit stopped, and

@@ -64,7 +64,7 @@ def memory_limit_gib(nat):
 
 
 NAT_CHECKS = {
-    "nat01": ("mcp-lease-ttl", "mcp-lease-restart", "tunnel-auth", "gateway-outage"),
+    "nat01": ("mcp-lease-ttl", "mcp-lease-restart", "tunnel-auth", "gateway-outage", "engineer-outage"),
     "nat03": ("engineer-outage", "host-key-mismatch", "local-port-conflict",
               "wrong-client-key", "forwarding-policy", "compute-key-revocation", "gateway-key-revocation",
               "workstation-key-revocation", "engineer-key-revocation", "pty-policy",
@@ -483,7 +483,7 @@ def main():
                           help="run generated NAT transport with all four roles on separate guests")
     fault = parser.add_mutually_exclusive_group()
     fault.add_argument("--engineer-outage", dest="nat_fault", action="store_const", const="engineer-outage",
-                       help="with --nat-03, test loss and recovery of the engineer jump")
+                       help="with --nat-01 or --nat-03, test loss and recovery of the engineer jump")
     fault.add_argument("--host-key-mismatch", dest="nat_fault", action="store_const", const="host-key-mismatch",
                        help="with --nat-03, test bastion host key rejection and recovery")
     fault.add_argument("--local-port-conflict", dest="nat_fault", action="store_const", const="local-port-conflict",
@@ -669,8 +669,8 @@ def main():
             if topology.get("verified") is not True:
                 raise RuntimeError("required generated topology acceptance was not exercised")
             nat03 = report["vm"]["guest"].get("generated_nat_03", {})
-            if args.nat_fault == "engineer-outage" and not nat03["engineer"]["engineer_jump_outage"]["verified"]:
-                raise RuntimeError("required NAT-03 engineer outage was not exercised")
+            if args.nat_fault == "engineer-outage" and not topology["engineer"]["engineer_jump_outage"]["verified"]:
+                raise RuntimeError("required NAT engineer outage was not exercised")
             if args.nat_fault == "host-key-mismatch" and not nat03["compute"]["bastion_host_key_mismatch"]["verified"]:
                 raise RuntimeError("required NAT-03 host key mismatch was not exercised")
             if args.nat_fault == "local-port-conflict" and not nat03["compute"]["local_port_conflict"]["verified"]:

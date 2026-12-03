@@ -56,6 +56,8 @@ SSH-проброс не запустился, чужой listener сохрани
 вернула `401` без токена и с неверным токеном; с действительным токеном прошли HTTP health и MCP `lab_health`.
 [Обрыв и восстановление gateway-туннеля в NAT-01](vm-acceptance.md#обрыв-и-восстановление-gateway-туннеля-в-nat-01-pass)
 подтверждены в одной инженерской SSH-сессии.
+[Обрыв инженерского SSH в NAT-01](vm-acceptance.md#обрыв-инженерского-ssh-и-восстановление-tmux-в-nat-01-pass)
+не прервал доступ compute к MCP; повторный вход вернул инженера в ту же tmux-сессию.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный
 workstation+compute, generated MCP/API forwarding и отсутствие reverse SSH.
 [NAT-03 в четырёх VM](vm-acceptance.md#generated-nat-03-pass) подтвердил

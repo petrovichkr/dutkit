@@ -644,6 +644,26 @@ python3 -B tests/vm/harness.py --nat-01 --gateway-outage \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Обрыв инженерского SSH и восстановление tmux в NAT-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-9qzz5b2k/report.json`, поле
+`generated_nat_01.engineer.engineer_jump_outage`: `phase=complete`. Инженер
+вошёл на compute с gateway+workstation через bastion. Туннель gateway и
+инженерский jump используют один NAT-адрес. Fixture сравнил список TCP-соединений
+на bastion до и после входа и закрыл только новое соединение по его порту.
+Исходный сокет gateway и оба обратных проброса сохранились.
+
+Прежний SSH-клиент вернул `255`. Пока инженер был отключён, `dutkit connect`
+на compute получил **11 MCP-инструментов**. После повторного входа новый клиент
+`tmux 3.5a` подключился к той же сессии: PID панели и контрольная метка
+сохранились. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-01 --engineer-outage \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Three-guest LAN-01: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-w07ltrop/report.json`: `--lan-01`, phase `complete`.

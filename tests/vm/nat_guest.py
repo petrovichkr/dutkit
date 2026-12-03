@@ -40,6 +40,7 @@ WORKSTATION = {"nat01": "gateway", "nat02": "compute", "nat03": "workstation",
                "coloc01": "workstation", "coloc03": "workstation"}
 GATEWAY = {"coloc01": "compute", "coloc03": "bastion"}
 PACKAGES = Path("/root/dutkit-vm-nat-packages")
+GATEWAY_PEER_BASELINE = Path("/root/dutkit-nat01-gateway-peer")
 PACKAGE_FILE = re.compile(r"([a-z0-9][a-z0-9+.-]+)_[a-zA-Z0-9.+~:%-]{1,120}_(amd64|all)\.deb")
 
 
@@ -509,6 +510,33 @@ def drop_workstation_jump():
     return {"closed_workstation_connections": 1, "reverse_listeners_preserved": True}
 
 
+def gateway_peer_ports():
+    address = LINKS["gateway"][2]
+    rows = call(["ss", "-Htn", "state", "established", "sport", "=", ":22",
+                 "src", BASTION_IP, "dst", address]).stdout.decode().splitlines()
+    return {int(row.split()[-1].removeprefix(address + ":")) for row in rows}
+
+
+def record_gateway_peer():
+    assert not GATEWAY_PEER_BASELINE.exists()
+    port, = gateway_peer_ports()
+    write(GATEWAY_PEER_BASELINE, str(port).encode(), 0o600)
+    return {"gateway_peer_recorded": True}
+
+
+def drop_nat01_workstation_jump():
+    # Gateway and workstation share one NAT address. Only the new peer port belongs to the jump.
+    baseline = {int(GATEWAY_PEER_BASELINE.read_text())}
+    current = gateway_peer_ports()
+    assert baseline < current
+    port, = current - baseline
+    drop_ssh_connection("src", BASTION_IP, "dst", LINKS["gateway"][2], "dport", "=", f":{port}")
+    assert gateway_peer_ports() == baseline
+    verify_gateway_listener(True)
+    return {"closed_workstation_connections": 1, "gateway_transport_socket_preserved": True,
+            "reverse_listeners_preserved": True}
+
+
 def machine_denial(role):
     step, = [s for s in plan(role)["steps"] if s["kind"] == "ssh" and not s["interactive"]]
     return {f"{role}_machine_exec_exit": exec_denial(step["arguments"], "-N")}
@@ -688,15 +716,16 @@ def main():
         "gateway-tunnel-start": lambda: gateway_tunnel(case, "start"),
         "mcp-verify-after-restart": lambda: mcp_verify_after_restart(compute_unit),
         "tunnel-auth": tunnel_auth,
+        "tmux-initial": lambda: tmux_state(attached=True, seed=True),
+        "drop-workstation-jump": drop_nat01_workstation_jump if case == "nat01" else drop_workstation_jump,
+        "compute-mcp-during-engineer-outage": compute_mcp_during_engineer_outage,
+        "tmux-reattached": lambda: tmux_state(attached=True),
+        "tmux-detach": lambda: {"detached": tmux_on_compute("detach-client", "-s", TMUX_SESSION).returncode == 0},
     }
     if case in ("nat01", "nat03"):
         if phase == "engineer-continuity":
             command, _ = engineer_command(case)
             engineer_continuity(command, "dutkit")
-        if phase in shared_phases:
-            print(json.dumps(shared_phases[phase]()))
-            return
-    if case == "nat03":
         if phase in ("tmux-new", "tmux-attach"):
             command, _ = engineer_command(case)
             engineer_tmux(command, "dutkit", "new-session" if phase == "tmux-new" else "attach-session")
@@ -705,6 +734,13 @@ def main():
             install_fixture_packages(report, nonce)
             print(json.dumps({**report["fixture_packages"], "version": call(["tmux", "-V"]).stdout.decode().strip()}))
             return
+        if phase in shared_phases:
+            print(json.dumps(shared_phases[phase]()))
+            return
+    if case == "nat01" and phase == "record-gateway-peer":
+        print(json.dumps(record_gateway_peer()))
+        return
+    if case == "nat03":
         phases = {"bastion-host-key-mismatch": bastion_host_key_mismatch,
                   "local-port-conflict": local_port_conflict,
                   "wrong-client-key": wrong_client_key,
@@ -751,12 +787,7 @@ def main():
                   "probe-revoked-engineer-key": lambda: probe_revoked_engineer_login(jump_revoked=False),
                   "drop-engineer-ssh": lambda: drop_ssh_connection("src", "127.0.0.1", "dst", "127.0.0.1"),
                   "restore-engineer-key": lambda: set_ssh_key_authorized("engineer", True),
-                  "compute-mcp-probe": compute_mcp_probe,
-                  "tmux-initial": lambda: tmux_state(attached=True, seed=True),
-                  "drop-workstation-jump": drop_workstation_jump,
-                  "compute-mcp-during-engineer-outage": compute_mcp_during_engineer_outage,
-                  "tmux-reattached": lambda: tmux_state(attached=True),
-                  "tmux-detach": lambda: {"detached": tmux_on_compute("detach-client", "-s", TMUX_SESSION).returncode == 0}}
+                  "compute-mcp-probe": compute_mcp_probe}
         if phase in phases:
             print(json.dumps(phases[phase]()))
             return

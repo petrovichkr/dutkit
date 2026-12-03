@@ -130,12 +130,14 @@ def gateway_outage(guests, case, report, revoke_key=False):
             "after": {**after, **on, "gateway_unit": started["unit_state"]}}
 
 
-def engineer_jump_outage(guests, report):
-    workstation, compute, bastion = (guests[role] for role in ("workstation", "compute", "bastion"))
+def engineer_jump_outage(guests, case, report):
+    workstation, compute, bastion = (guests[role] for role in (WORKSTATION[case], "compute", "bastion"))
     report["phase"] = "tmux-fixture-inputs"
     hashes = install_package_inputs(compute)
     packages = compute.phase("tmux-install", report)
     assert packages["sha256"] == hashes
+    if case == "nat01":
+        bastion.phase("record-gateway-peer", report)
     evidence = verify_engineer_tmux(workstation, compute, bastion, "drop-workstation-jump", report)
     return {**evidence, "tmux_version": packages["version"], "offline_package_sha256": hashes}
 
@@ -292,7 +294,7 @@ def inside_nat(case, nat_fault=None):
             compute_status["after_reverse_ssh_stop"] = compute.phase("stop-engineer-tunnel", report)
             routes.update(bastion.phase("bastion-stopped", report))
         if nat_fault == "engineer-outage":
-            engineer["engineer_jump_outage"] = engineer_jump_outage(guests, report)
+            engineer["engineer_jump_outage"] = engineer_jump_outage(guests, case, report)
         elif nat_fault == "host-key-mismatch":
             compute.to_guest((gateway.directory / "host.pub",), "/root/mismatched-bastion.pub")
             compute_status["bastion_host_key_mismatch"] = compute.phase("bastion-host-key-mismatch", report)
