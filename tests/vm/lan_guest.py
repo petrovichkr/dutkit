@@ -2,13 +2,16 @@
 import hashlib
 import json
 import os
+import select
+import socket
+import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
 
 from guest import (
-    FIXTURE, TRANSPORT_UNIT, UNIT, call, cli, forwarded_cli, generated_file,
+    ENV, FIXTURE, TRANSPORT_UNIT, UNIT, call, cli, forwarded_cli, generated_file,
     install_fixture_packages, local_setup_arguments, manual_gateway_unit, provision_mock_gateway, ready,
     require_guest, setup_pty, stop_generated_transport, transport_topology,
     validate_machine_exec_denial, validate_os_setup_review, wait_forwarded,
@@ -309,6 +312,74 @@ def compute_wrong_client_key():
     return {**evidence, "ownership_manifest_unchanged": True}
 
 
+def check_conflict_listener(process):
+    assert process.poll() is None
+    with socket.create_connection(("127.0.0.1", 28765), timeout=2) as connection:
+        with connection.makefile("rb") as stream:
+            assert stream.readline(64) == b"dutkit-port-fixture\n"
+    row, = call(["ss", "-H", "-ltnp", "sport", "=", ":28765"]).stdout.splitlines()
+    assert row.split()[3] == b"127.0.0.1:28765" and f"pid={process.pid},".encode() in row
+
+
+def transport_local_port_conflict(unit):
+    unit_path = Path("/etc/systemd/system", unit)
+    unit_digest = sha(unit_path)
+    sockets = ["ss", "-H", "-ltn", "sport", "=", ":28765"]
+    before = forwarded_cli("connect")
+    assert before["mcp_compatible"] and before["tool_count"] > 0
+    call(["systemctl", "stop", unit])
+    assert call(sockets).stdout == b""
+    serve = '''import socket
+with socket.socket() as listener:
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 28765))
+    listener.listen()
+    print("ready", flush=True)
+    while True:
+        client, _ = listener.accept()
+        with client:
+            client.sendall(b"dutkit-port-fixture\\n")
+'''
+    with subprocess.Popen([sys.executable, "-c", serve], user=10001, group=10001, extra_groups=[],
+                          env=ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as foreign:
+        try:
+            assert select.select([foreign.stdout], [], [], 5)[0] and foreign.stdout.readline() == b"ready\n"
+            check_conflict_listener(foreign)
+            call(["systemctl", "start", unit])
+            wait_unit_journal(unit, b"Address already in use", b"Could not request local forwarding", b"status=255/")
+            check_conflict_listener(foreign)
+        finally:
+            try:
+                # Prevent a pending automatic restart from claiming the port as it is released.
+                call(["systemctl", "stop", unit])
+            finally:
+                foreign.terminate()
+                try:
+                    foreign.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    foreign.kill()
+                    foreign.wait(timeout=5)
+    assert call(sockets).stdout == b""
+    call(["systemctl", "start", unit])
+    wait_forwarded({})
+    listener, = call(sockets).stdout.splitlines()
+    assert listener.split()[3] == b"127.0.0.1:28765"
+    after = forwarded_cli("connect")
+    assert after["mcp_compatible"] and after["tool_count"] == before["tool_count"]
+    assert sha(unit_path) == unit_digest
+    return {"verified": True, "ssh_failure": "address-in-use", "ssh_exit": 255,
+            "foreign_listener_preserved": True, "generated_unit_unchanged": True,
+            "mcp_tool_count_before": before["tool_count"], "mcp_tool_count_after": after["tool_count"]}
+
+
+def compute_local_port_conflict():
+    manifest = Path("/var/lib/dutkit-os-setup/manifest.json")
+    digest = sha(manifest)
+    evidence = transport_local_port_conflict(TRANSPORT_UNIT)
+    assert sha(manifest) == digest
+    return {**evidence, "ownership_manifest_unchanged": True}
+
+
 def repeat_stopped():
     unit = UNIT_PATH.read_bytes()
     paths = (UNIT_PATH, Path("/var/lib/dutkit-os-setup/manifest.json"))
@@ -382,6 +453,7 @@ def main():
                   "compute-reverse-denial": compute_reverse_denial,
                   "gateway-host-key-mismatch": gateway_host_key_mismatch,
                   "wrong-client-key": compute_wrong_client_key,
+                  "local-port-conflict": compute_local_port_conflict,
                   "compute-stop-repeat": repeat_stopped,
                   "workstation-connect": workstation_connect,
                   "workstation-after-stop": lambda: workstation_connect(stopped=True),

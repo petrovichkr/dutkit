@@ -9,15 +9,14 @@ import select
 import shlex
 import socket
 import stat
-import subprocess
 import sys
 import time
 
 from guest import (ENV, FIXTURE, UNIT, call, cli, forwarded_cli, generated_file, install_fixture_packages,
                    manual_gateway_unit, mcp_auth_status, provision_mock_gateway, ready, require_guest,
                    validate_machine_exec_denial, wait_forwarded)
-from lan_guest import (allow_user, own, sha, ssh_ready, transport_host_key_mismatch, transport_wrong_client_key,
-                       user, wait_unit_journal, write)
+from lan_guest import (allow_user, own, sha, ssh_ready, transport_host_key_mismatch, transport_local_port_conflict,
+                       transport_wrong_client_key, user, wait_unit_journal, write)
 
 BASTION_IP = "192.0.2.10"
 REVERSE_MCP = 38765
@@ -389,63 +388,8 @@ def wrong_client_key():
     return transport_wrong_client_key(NAT03_COMPUTE_UNIT, Path("/home/dutkit/.ssh/compute-bastion"))
 
 
-def check_conflict_listener(process):
-    assert process.poll() is None
-    with socket.create_connection(("127.0.0.1", 28765), timeout=2) as connection:
-        with connection.makefile("rb") as stream:
-            assert stream.readline(64) == b"dutkit-port-fixture\n"
-    row, = call(["ss", "-H", "-ltnp", "sport", "=", ":28765"]).stdout.splitlines()
-    assert row.split()[3] == b"127.0.0.1:28765" and f"pid={process.pid},".encode() in row
-
-
 def local_port_conflict():
-    unit = NAT03_COMPUTE_UNIT
-    unit_path = Path("/etc/systemd/system", unit)
-    unit_digest = sha(unit_path)
-    before = forwarded_cli("connect")
-    assert before["mcp_compatible"] and before["tool_count"] > 0
-    call(["systemctl", "stop", unit])
-    no_listener(28765)
-    serve = '''import socket
-with socket.socket() as listener:
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(("127.0.0.1", 28765))
-    listener.listen()
-    print("ready", flush=True)
-    while True:
-        client, _ = listener.accept()
-        with client:
-            client.sendall(b"dutkit-port-fixture\\n")
-'''
-    with subprocess.Popen([sys.executable, "-c", serve], user=10001, group=10001, extra_groups=[],
-                          env=ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as foreign:
-        try:
-            assert select.select([foreign.stdout], [], [], 5)[0] and foreign.stdout.readline() == b"ready\n"
-            check_conflict_listener(foreign)
-            call(["systemctl", "start", unit])
-            wait_unit_journal(unit, b"Address already in use", b"Could not request local forwarding", b"status=255/")
-            check_conflict_listener(foreign)
-        finally:
-            try:
-                # Prevent a pending automatic restart from claiming the port as it is released.
-                call(["systemctl", "stop", unit])
-            finally:
-                foreign.terminate()
-                try:
-                    foreign.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    foreign.kill()
-                    foreign.wait(timeout=5)
-    no_listener(28765)
-    call(["systemctl", "start", unit])
-    wait_forwarded({})
-    listener(28765)
-    after = forwarded_cli("connect")
-    assert after["mcp_compatible"] and after["tool_count"] == before["tool_count"]
-    assert sha(unit_path) == unit_digest
-    return {"verified": True, "ssh_failure": "address-in-use", "ssh_exit": 255,
-            "foreign_listener_preserved": True, "generated_unit_unchanged": True,
-            "mcp_tool_count_before": before["tool_count"], "mcp_tool_count_after": after["tool_count"]}
+    return transport_local_port_conflict(NAT03_COMPUTE_UNIT)
 
 
 def counters(role):

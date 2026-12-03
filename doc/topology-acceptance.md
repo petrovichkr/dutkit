@@ -15,6 +15,8 @@ CLI `bea29309…` и daemon `7f16cf74…`. Отчёт:
 заблокировало MCP до возврата исходной записи в `known_hosts`.
 [Неавторизованный клиентский ключ в LAN-01](vm-acceptance.md#неавторизованный-клиентский-ключ-в-lan-01-pass)
 отклонён gateway; после возврата штатного ключа local forward восстановился.
+При [конфликте локального порта в LAN-01](vm-acceptance.md#конфликт-локального-порта-в-lan-01-pass)
+SSH-проброс не запустился, чужой listener сохранился, а после освобождения порта MCP восстановился.
 В [отдельной NAT-01 VM-приёмке](vm-acceptance.md#generated-nat-01-pass) уже
 запущены оба generated systemd unit и три generated bastion SSH policies.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный

@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 local port conflict passed (`/tmp/opencode/dutkit-vm-kw0d0cox/report.json`).
+  The product-installed unit's SSH process exited 255 on occupied
+  127.0.0.1:28765. The same fixture listener PID kept returning the marker.
+  Releasing the port restored 11 MCP tools on compute and workstation;
+  unit, ownership manifest and gateway PID stayed unchanged.
+  Native Rust 506, Python 157; three-guest cleanup passed.
 - LAN-01 rejected an unauthorized compute client key
   (`/tmp/opencode/dutkit-vm-xyi91i1p/report.json`). The product-installed unit
   got public-key denial and exit 255, opened no forward, and connect exited 5.

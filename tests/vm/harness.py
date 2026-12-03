@@ -68,7 +68,7 @@ NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
                 "workstation-key-revocation", "engineer-key-revocation", "pty-policy",
                 "agent-forwarding-policy", "x11-forwarding-policy", "tun-forwarding-policy",
                 "mcp-lease-ttl", "mcp-lease-restart", "tunnel-auth")
-LAN01_CHECKS = ("reverse-policy", "host-key-mismatch", "wrong-client-key")
+LAN01_CHECKS = ("reverse-policy", "host-key-mismatch", "wrong-client-key", "local-port-conflict")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -433,6 +433,9 @@ def main():
                             help="with --lan-01, verify gateway host key rejection and recovery")
     lan_checks.add_argument("--lan-wrong-client-key", dest="lan_check", action="store_const", const="wrong-client-key",
                             help="with --lan-01, verify compute client key rejection and recovery")
+    lan_checks.add_argument("--lan-local-port-conflict", dest="lan_check", action="store_const",
+                            const="local-port-conflict",
+                            help="with --lan-01, verify the installed unit fails on an occupied local port")
     topology.add_argument("--nat-01", action="store_true",
                           help="run generated SSH units and policies behind two isolated guest NATs")
     topology.add_argument("--nat-02", action="store_true",
@@ -583,6 +586,8 @@ def main():
                 raise RuntimeError("required LAN-01 host key mismatch was not exercised")
             if args.lan_check == "wrong-client-key" and not lan01["compute"]["wrong_client_key"]["verified"]:
                 raise RuntimeError("required LAN-01 wrong client key was not exercised")
+            if args.lan_check == "local-port-conflict" and not lan01["compute"]["local_port_conflict"]["verified"]:
+                raise RuntimeError("required LAN-01 local port conflict was not exercised")
             for case in ("generated-unit-execution", "compute-os-setup"):
                 report["not_verified"].remove(case)
             report["not_verified"].extend(("product-gateway-provisioning", "distributed-NAT-or-co-location"))

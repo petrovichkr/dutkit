@@ -660,6 +660,27 @@ python3 -B tests/vm/harness.py --lan-01 --lan-wrong-client-key \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Конфликт локального порта в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-kw0d0cox/report.json`, поле
+`three_guest_lan_01.compute.local_port_conflict`: `phase=complete`. После
+остановки compute unit, установленного штатным `setup --apply`, отдельный
+непривилегированный процесс занял `127.0.0.1:28765`. При запуске того же
+unit OpenSSH завершился с кодом `255`, а журнал показал
+`Address already in use` и `Could not request local forwarding`. До и после отказа тот же
+PID владел портом и отвечал контрольным маркером.
+
+После освобождения порта тот же unit запустился без изменений. CLI на
+compute и в инженерской сессии с workstation получил **11 MCP-инструментов**.
+Манифест установки и PID mock gateway не изменились. Все три QEMU
+остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-local-port-conflict \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase
