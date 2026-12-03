@@ -9,6 +9,8 @@ CLI `bea29309…` и daemon `7f16cf74…`. Отчёт:
 Отдельная [приёмка LAN-01 между тремя Debian 13 VM](vm-acceptance.md#three-guest-lan-01-pass)
 проверяет исполнение generated compute unit через product apply и инженерский
 вход с отдельной workstation по гостевой LAN.
+[Запрет reverse forwarding в LAN-01](vm-acceptance.md#запрет-reverse-forwarding-в-lan-01-pass)
+подтверждён для машинного аккаунта compute; действующий local forward сохранился.
 В [отдельной NAT-01 VM-приёмке](vm-acceptance.md#generated-nat-01-pass) уже
 запущены оба generated systemd unit и три generated bastion SSH policies.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный

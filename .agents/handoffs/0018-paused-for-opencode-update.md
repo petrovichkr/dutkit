@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 reverse forwarding policy passed (`/tmp/opencode/dutkit-vm-61ck2vwm/report.json`).
+  Generated gateway policy allowed only the local forward and rejected a
+  reverse request from the compute account with exit 255. No reverse listener
+  appeared. The product-installed compute service kept its PID; compute and
+  the engineer session got 11 MCP tools through it. Native Rust 506,
+  Python 157; three-guest cleanup passed.
 - NAT-03 tunnel authentication passed (`/tmp/opencode/dutkit-vm-_nqpth_b/report.json`).
   HTTP health and MCP initialize both returned 401 for missing and invalid
   tokens and 200 for a valid token through the generated tunnel; rejected

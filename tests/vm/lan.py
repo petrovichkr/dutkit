@@ -101,7 +101,7 @@ def wait_for_hub(process, ports):
     raise RuntimeError("private QEMU Ethernet hub did not open its loopback sockets")
 
 
-def inside_lan():
+def inside_lan(reverse_policy=False):
     h.require_container()
     os.umask(0o077)
     report = {"ok": False, "phase": "seed", "scope": "Debian13-TCG-three-guest-LAN-01"}
@@ -149,16 +149,22 @@ def inside_lan():
         token.unlink()
         compute_status = compute.phase("compute-start", report)
         assert compute_status["fixture_packages"]["sha256"] == package_hashes
+        stop_evidence = {}
+        if reverse_policy:
+            gateway.phase("gateway-reverse-policy", report)
+            denied = compute.phase("compute-reverse-denial", report)
+            policy = gateway.phase("gateway-reverse-policy", report)
+            gateway_status["reverse_forwarding_policy"] = {"verified": True, **denied, **policy}
         workstation_status = workstation.phase("workstation-connect", report)
-        repeated = compute.phase("compute-stop-repeat", report)
-        workstation_stopped = workstation.phase("workstation-after-stop", report)
+        if not reverse_policy:
+            stop_evidence["after_manual_stop"] = compute.phase("compute-stop-repeat", report)
+            stop_evidence["workstation_after_stop"] = workstation.phase("workstation-after-stop", report)
         final_gateway = gateway.phase("gateway-still-running", report)
         assert final_gateway["healthy"] and final_gateway["gateway_pid"] == gateway_status.pop("gateway_pid")
         report["guest"] = {"ok": True, "binary_sha256": gateway_hashes, "three_guest_lan_01": {
             "verified": True, "distinct_boots": True, "gateway": gateway_status, "compute": compute_status,
             "systemd": {role: identity["systemd"] for role, identity in identities.items()},
-            "workstation": workstation_status, "workstation_after_stop": workstation_stopped,
-            "gateway_stayed_healthy_with_same_pid": True, "after_manual_stop": repeated,
+            "workstation": workstation_status, "gateway_stayed_healthy_with_same_pid": True, **stop_evidence,
         }}
         report["phase"] = "complete"
         report["ok"] = True

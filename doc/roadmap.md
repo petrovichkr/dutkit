@@ -100,6 +100,8 @@ gateway, при NAT gateway и compute делают reverse forwarding свои�
 Фактическая transport-приёмка LAN-01/NAT-01–03/COLOC-01–03 выполнена в отдельных
 Docker namespaces: см. [протокол](topology-acceptance.md). Отдельно проверен
 [трёххостовый сценарий LAN-01 с product setup/apply](vm-acceptance.md#three-guest-lan-01-pass).
+В LAN-01 также подтверждён [запрет reverse forwarding](vm-acceptance.md#запрет-reverse-forwarding-в-lan-01-pass)
+при работающем MCP через local forward.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным

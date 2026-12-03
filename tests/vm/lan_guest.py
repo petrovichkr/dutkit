@@ -19,6 +19,7 @@ LAN = {
 UNIT_PATH = Path("/etc/systemd/system") / TRANSPORT_UNIT
 POLICY_PATH = Path("/etc/ssh/sshd_config.d/50-dutkit-vmlan.conf")
 ROOT_TOPOLOGY = Path("/root/lan-topology.toml")
+REVERSE_PROBE_PORT = 38866
 
 
 def allow_user(user):
@@ -163,6 +164,36 @@ def start_compute(nonce):
             "machine_exec_channel_rejected": True, "fixture_packages": report["fixture_packages"]}
 
 
+def gateway_reverse_policy():
+    source, destination = LAN["compute"][0], LAN["gateway"][0]
+    context = f"user=fixture_forward,addr={source},host={source},laddr={destination},lport=22"
+    settings = call(["/usr/sbin/sshd", "-T", "-C", context]).stdout.splitlines()
+    assert b"allowtcpforwarding local" in settings and b"permitlisten none" in settings
+    assert b"permitopen 127.0.0.1:18765" in settings
+    assert call(["ss", "-H", "-ltn", "sport", "=", f":{REVERSE_PROBE_PORT}"]).stdout == b""
+    return {"allow_tcp_forwarding": "local", "permit_listen": "none", "reverse_listener_absent": True}
+
+
+def compute_reverse_denial():
+    plan = cli("setup", "--plan", "--topology", str(FIXTURE / "topology.toml"), "--host", "compute")["data"]
+    step, = [step for step in plan["steps"] if step["kind"] == "ssh"]
+    args = step["arguments"]
+    prefix = args[:args.index("-N")]
+    assert args[-1] == f"fixture_forward@{LAN['gateway'][0]}"
+    pid_command = ["systemctl", "show", "-p", "MainPID", "--value", TRANSPORT_UNIT]
+    original_pid = call(pid_command).stdout.strip()
+    assert int(original_pid) > 0
+    rejected = call(["ssh", *prefix, "-N", "-T", "-o", "ExitOnForwardFailure=yes",
+                     "-R", f"127.0.0.1:{REVERSE_PROBE_PORT}:127.0.0.1:28765", args[-1]],
+                    expected=255, user=True)
+    assert rejected.stdout == b"" and b"remote port forwarding failed" in rejected.stderr
+    connected = forwarded_cli("connect")
+    assert connected["mcp_compatible"] and connected["tool_count"] > 0
+    assert call(pid_command).stdout.strip() == original_pid
+    return {"reverse_request_exit": rejected.returncode, "local_transport_pid_unchanged": True,
+            "mcp_tool_count_after_rejection": connected["tool_count"]}
+
+
 def repeat_stopped():
     unit = UNIT_PATH.read_bytes()
     paths = (UNIT_PATH, Path("/var/lib/dutkit-os-setup/manifest.json"))
@@ -233,6 +264,8 @@ def main():
         result = prepare(phase)
     else:
         result = {"gateway-start": start_gateway, "compute-start": lambda: start_compute(nonce),
+                  "gateway-reverse-policy": gateway_reverse_policy,
+                  "compute-reverse-denial": compute_reverse_denial,
                   "compute-stop-repeat": repeat_stopped,
                   "workstation-connect": workstation_connect,
                   "workstation-after-stop": lambda: workstation_connect(stopped=True),
