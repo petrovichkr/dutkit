@@ -825,6 +825,26 @@ python3 -B tests/vm/harness.py --lan-01 --lan-x11-forwarding-policy \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Запрет TUN forwarding в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-_0i3u8hl/report.json`, поле
+`three_guest_lan_01.gateway.tun_forwarding_policy`: `phase=complete`.
+Для машинного аккаунта compute эффективная конфигурация gateway
+показала `PermitTunnel no`. Клиент открыл временный `tun62` в compute
+без адресов и маршрутов, получил от gateway
+`Server has rejected tunnel device forwarding` и завершился с кодом `255`.
+На gateway тестовый интерфейс не появился. Временный TUN на compute удалён.
+
+PID установленного SSH unit не изменился. После отказа CLI на compute
+и в инженерской сессии с workstation получил **11 MCP-инструментов**
+через штатный local forward. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-tun-forwarding-policy \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase

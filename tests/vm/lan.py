@@ -256,11 +256,12 @@ def inside_lan(check=None):
             policy = gateway.phase("gateway-sftp-policy", report)
             denied = compute.phase("compute-sftp-denial", report)
             gateway_status["sftp_policy"] = {"verified": True, **policy, **denied}
-        elif check in ("agent-forwarding-policy", "x11-forwarding-policy"):
+        elif check in ("agent-forwarding-policy", "x11-forwarding-policy", "tun-forwarding-policy"):
             kind = check.split("-", 1)[0]
             policy = gateway.phase(f"gateway-{kind}-policy", report)
             denied = compute.phase(f"compute-{kind}-denial", report)
-            gateway_status[f"{kind}_forwarding_policy"] = {"verified": True, **policy, **denied}
+            evidence = gateway.phase("gateway-no-test-tun", report) if kind == "tun" else {}
+            gateway_status[f"{kind}_forwarding_policy"] = {"verified": True, **policy, **denied, **evidence}
         if check == "pty-policy":
             policy = gateway.phase("gateway-pty-policy", report)
             denied = compute.phase("compute-pty-denial", report)

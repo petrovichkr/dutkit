@@ -28,6 +28,7 @@ UNIT_PATH = Path("/etc/systemd/system") / TRANSPORT_UNIT
 POLICY_PATH = Path("/etc/ssh/sshd_config.d/50-dutkit-vmlan.conf")
 ROOT_TOPOLOGY = Path("/root/lan-topology.toml")
 REVERSE_PROBE_PORT = 38866
+TUN_TEST_UNIT = 62
 
 
 def allow_user(user):
@@ -275,6 +276,26 @@ def forwarding_x11_denial(prefix, target):
         assert not select.select([display], [], [], 0)[0]
     return {"x11_forwarding_forced": True, "ssh_exit": result.returncode,
             "session_channel_rejected": True, "display_connection_received": False}
+
+
+def forwarding_tun_denial(prefix, target):
+    interface = f"tun{TUN_TEST_UNIT}"
+    call(["ip", "tuntap", "add", "dev", interface, "mode", "tun", "user", "10001"])
+    try:
+        result = call(["ssh", "-v", *prefix, "-N", "-T", "-o", "ExitOnForwardFailure=yes",
+                       "-w", f"{TUN_TEST_UNIT}:{TUN_TEST_UNIT}", target], expected=255, user=True)
+        assert result.stdout == b"" and f"Tunnel forwarding using interface {interface}".encode() in result.stderr
+        assert b"Remote: Server has rejected tunnel device forwarding" in result.stderr
+        assert b"Tunnel forwarding failed" in result.stderr
+    finally:
+        call(["ip", "tuntap", "del", "dev", interface, "mode", "tun"])
+    return {"local_tun_opened": True, "server_rejected_tun": True, "ssh_exit": result.returncode}
+
+
+def verify_test_tun_absent(field):
+    interfaces = json.loads(call(["ip", "-j", "link", "show"]).stdout)
+    assert f"tun{TUN_TEST_UNIT}" not in {interface["ifname"] for interface in interfaces}
+    return {field: True}
 
 
 def compute_forwarding_denial(probe):
@@ -654,6 +675,9 @@ def main():
                   "compute-agent-denial": lambda: compute_forwarding_denial(forwarding_agent_denial),
                   "gateway-x11-policy": lambda: gateway_session_policy(b"x11forwarding no", "x11_forwarding"),
                   "compute-x11-denial": lambda: compute_forwarding_denial(forwarding_x11_denial),
+                  "gateway-tun-policy": lambda: gateway_session_policy(b"permittunnel no", "permit_tunnel"),
+                  "compute-tun-denial": lambda: compute_forwarding_denial(forwarding_tun_denial),
+                  "gateway-no-test-tun": lambda: verify_test_tun_absent("gateway_test_tun_absent"),
                   "workstation-pty": lambda: workstation_connect(request_pty=True),
                   "gateway-host-key-mismatch": gateway_host_key_mismatch,
                   "wrong-client-key": compute_wrong_client_key,

@@ -122,6 +122,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 проверен с гостевым `ssh-agent` и работающим local forward.
 [Запрет X11 forwarding в LAN-01](vm-acceptance.md#запрет-x11-forwarding-в-lan-01-pass)
 проверен с гостевым `DISPLAY`; MCP остался доступен через тот же проброс.
+[Запрет TUN forwarding в LAN-01](vm-acceptance.md#запрет-tun-forwarding-в-lan-01-pass)
+проверен по эффективному `PermitTunnel no` и ответу gateway при работающем MCP.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным

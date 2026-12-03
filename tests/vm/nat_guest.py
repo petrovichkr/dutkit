@@ -13,16 +13,15 @@ from guest import (FIXTURE, UNIT, call, cli, forwarded_cli, forwarded_mcp_sessio
                    generated_file, install_fixture_packages, manual_gateway_unit, mcp_auth_status,
                    provision_mock_gateway, ready, require_guest, tunnel_auth, validate_machine_exec_denial, wait_forwarded)
 from lan_guest import (TMUX_SESSION, allow_user, compute_mcp_during_engineer_outage, drop_ssh_connection,
-                       engineer_continuity, engineer_tmux, forwarding_agent_denial, forwarding_x11_denial, own, sha, ssh_ready,
-                       tmux_on_compute, tmux_state,
+                       engineer_continuity, engineer_tmux, forwarding_agent_denial, forwarding_tun_denial,
+                       forwarding_x11_denial, own, sha, ssh_ready, tmux_on_compute, tmux_state,
                        transport_host_key_mismatch, transport_local_port_conflict, transport_wrong_client_key,
-                       user, wait_unit_journal, write)
+                       user, verify_test_tun_absent, wait_unit_journal, write)
 
 BASTION_IP = "192.0.2.10"
 REVERSE_MCP = 38765
 REVERSE_SSH = 28222
 UNAPPROVED_REVERSE = 38866
-TUN_TEST_UNIT = 62
 NAT03_COMPUTE_UNIT = "dutkit-nat03-compute-bastion.service"
 NAT03_GATEWAY_UNIT = "dutkit-nat03-gateway-bastion.service"
 LEASE_RESTART_STATE = Path("/root/dutkit-nat03-lease-restart.json")
@@ -555,27 +554,6 @@ def bastion_session_policy(directive, field):
     return settings
 
 
-def forwarding_tun_denial(role):
-    prefix, target = forwarding_account(role)
-    interface = f"tun{TUN_TEST_UNIT}"
-    ip("tuntap", "add", "dev", interface, "mode", "tun", "user", "10001")
-    try:
-        result = call(["ssh", "-v", *prefix, "-N", "-T", "-o", "ExitOnForwardFailure=yes",
-                       "-w", f"{TUN_TEST_UNIT}:{TUN_TEST_UNIT}", target], expected=255, user=True)
-        assert result.stdout == b"" and f"Tunnel forwarding using interface {interface}".encode() in result.stderr
-        assert b"Remote: Server has rejected tunnel device forwarding" in result.stderr
-        assert b"Tunnel forwarding failed" in result.stderr
-    finally:
-        ip("tuntap", "del", "dev", interface, "mode", "tun")
-    return {"local_tun_opened": True, "server_rejected_tun": True, "ssh_exit": result.returncode}
-
-
-def verify_no_bastion_tun():
-    interfaces = json.loads(ip("-j", "link", "show").stdout)
-    assert f"tun{TUN_TEST_UNIT}" not in {interface["ifname"] for interface in interfaces}
-    return {"bastion_test_tun_absent": True}
-
-
 def verify_policy_listeners():
     no_listener(UNAPPROVED_REVERSE)
     listener(REVERSE_MCP)
@@ -809,10 +787,10 @@ def main():
                   "x11-compute": lambda: forwarding_x11_denial(*forwarding_account("compute")),
                   "x11-workstation": lambda: forwarding_x11_denial(*forwarding_account("workstation")),
                   "bastion-tun-policy": lambda: bastion_session_policy(b"permittunnel no", "permit_tunnel"),
-                  "tun-gateway": lambda: forwarding_tun_denial("gateway"),
-                  "tun-compute": lambda: forwarding_tun_denial("compute"),
-                  "tun-workstation": lambda: forwarding_tun_denial("workstation"),
-                  "bastion-no-test-tun": verify_no_bastion_tun,
+                  "tun-gateway": lambda: forwarding_tun_denial(*forwarding_account("gateway")),
+                  "tun-compute": lambda: forwarding_tun_denial(*forwarding_account("compute")),
+                  "tun-workstation": lambda: forwarding_tun_denial(*forwarding_account("workstation")),
+                  "bastion-no-test-tun": lambda: verify_test_tun_absent("bastion_test_tun_absent"),
                   "revoke-compute-key": lambda: set_ssh_key_authorized("compute", False),
                   "probe-revoked-compute-key": probe_revoked_compute_key,
                   "drop-compute-ssh": lambda: drop_bastion_connection("compute"),
