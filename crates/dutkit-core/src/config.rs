@@ -23,6 +23,16 @@ struct RawConfig {
     schema_version: u32,
     server: ServerConfig,
     devices: Vec<DeviceConfig>,
+    stands: Option<Vec<StandConfig>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StandConfig {
+    pub id: Id,
+    pub physical_resource_groups: Vec<Id>,
+    #[serde(default)]
+    pub uart_stream_principals: Vec<Id>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,8 +97,7 @@ impl Config {
             return Err(ConfigError);
         }
         let raw: RawConfig = toml::from_str(toml).map_err(|_| ConfigError)?;
-        if raw.schema_version != 1
-            || !raw.server.bind.is_loopback()
+        if !raw.server.bind.is_loopback()
             || raw.server.port == 0
             || raw.server.max_request_bytes == 0
         {
@@ -100,9 +109,18 @@ impl Config {
             if !ids.insert(device.id()) || !selectors.insert(device.selector_key()) {
                 return Err(ConfigError);
             }
-            device.validate()?;
+            device.validate(raw.schema_version)?;
+        }
+        match (raw.schema_version, raw.stands.as_deref()) {
+            (1, None) => {}
+            (2, Some(stands)) => validate_stands(stands, &raw.devices)?,
+            _ => return Err(ConfigError),
         }
         Ok(Self(raw))
+    }
+
+    pub fn schema_version(&self) -> u32 {
+        self.0.schema_version
     }
 
     pub fn server(&self) -> &ServerConfig {
@@ -113,12 +131,46 @@ impl Config {
         &self.0.devices
     }
 
+    /// Schema v1 has no named stands.
+    pub fn stands(&self) -> &[StandConfig] {
+        self.0.stands.as_deref().unwrap_or_default()
+    }
+
     pub fn device(&self, id: &str) -> Result<&DeviceConfig, ErrorCode> {
         self.devices()
             .iter()
             .find(|device| device.id().as_str() == id)
             .ok_or(ErrorCode::NotFound)
     }
+}
+
+fn validate_stands(stands: &[StandConfig], devices: &[DeviceConfig]) -> Result<(), ConfigError> {
+    if stands.is_empty() {
+        return Err(ConfigError);
+    }
+
+    let mut unassigned_groups: HashSet<_> = devices.iter().map(DeviceConfig::group_id).collect();
+    let mut stand_ids = HashSet::new();
+    for stand in stands {
+        let mut principals = HashSet::new();
+        if !stand_ids.insert(&stand.id)
+            || stand.physical_resource_groups.is_empty()
+            || stand
+                .physical_resource_groups
+                .iter()
+                .any(|group_id| !unassigned_groups.remove(group_id))
+            || !stand
+                .uart_stream_principals
+                .iter()
+                .all(|principal| principals.insert(principal))
+        {
+            return Err(ConfigError);
+        }
+    }
+    if !unassigned_groups.is_empty() {
+        return Err(ConfigError);
+    }
+    Ok(())
 }
 
 impl DeviceConfig {
@@ -184,13 +236,13 @@ impl DeviceConfig {
         }
     }
 
-    fn validate(&self) -> Result<(), ConfigError> {
+    fn validate(&self, schema_version: u32) -> Result<(), ConfigError> {
         let mut unique = HashSet::new();
-        if self
-            .permissions()
-            .iter()
-            .any(|c| !c.supports(self.kind()) || !unique.insert(c))
-        {
+        if self.permissions().iter().any(|c| {
+            !c.supports(self.kind())
+                || (*c == Capability::UartStream && schema_version == 1)
+                || !unique.insert(c)
+        }) {
             return Err(ConfigError);
         }
         let valid = match self {

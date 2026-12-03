@@ -26,6 +26,7 @@ pub enum DeviceKind {
 pub enum Capability {
     ReadLogs,
     ApprovedTestExchange,
+    UartStream,
     Status,
     Inventory,
 }
@@ -35,7 +36,7 @@ impl Capability {
         matches!(
             (self, kind),
             (
-                Self::ReadLogs | Self::ApprovedTestExchange,
+                Self::ReadLogs | Self::ApprovedTestExchange | Self::UartStream,
                 DeviceKind::Uart
             ) | (Self::Status, DeviceKind::DebugProbe)
                 | (Self::Inventory, DeviceKind::Usb)

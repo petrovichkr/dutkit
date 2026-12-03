@@ -1,7 +1,7 @@
 //! Immutable approved definitions and process-local observations.
 //! No lease, job, cleanup or reconciliation state is inferred from availability.
 
-use crate::config::{Config, DeviceConfig};
+use crate::config::{Config, DeviceConfig, StandConfig};
 use dutkit_protocol::{Capability, DeviceKind, ErrorCode, Id};
 use std::{collections::BTreeMap, fmt};
 
@@ -49,12 +49,39 @@ impl ResourceGroup {
     }
 }
 
+/// Static composition of a named stand, including every device of every group.
+#[derive(Debug)]
+pub struct StandDefinition {
+    configuration: StandConfig,
+    members: Vec<Id>,
+}
+
+impl StandDefinition {
+    pub fn id(&self) -> &Id {
+        &self.configuration.id
+    }
+
+    pub fn group_ids(&self) -> &[Id] {
+        &self.configuration.physical_resource_groups
+    }
+
+    pub fn members(&self) -> &[Id] {
+        &self.members
+    }
+
+    pub fn uart_stream_principals(&self) -> &[Id] {
+        &self.configuration.uart_stream_principals
+    }
+}
+
 /// Built only from a validated config; deterministic order and no mutable access.
 /// Holding a catalog never activates hardware or grants permissions to a client.
 #[derive(Debug)]
 pub struct DeviceCatalog {
     devices: BTreeMap<String, DeviceDefinition>,
     groups: BTreeMap<String, ResourceGroup>,
+    stands: BTreeMap<String, StandDefinition>,
+    stands_by_group: BTreeMap<String, Id>,
 }
 
 impl DeviceCatalog {
@@ -82,7 +109,34 @@ impl DeviceCatalog {
                 .members
                 .push(definition.id().clone());
         }
-        Self { devices, groups }
+        let mut stands = BTreeMap::new();
+        let mut stands_by_group = BTreeMap::new();
+        for stand in config.stands() {
+            let mut configuration = stand.clone();
+            configuration
+                .physical_resource_groups
+                .sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+            let mut members = Vec::new();
+            for group_id in &configuration.physical_resource_groups {
+                stands_by_group.insert(group_id.as_str().to_owned(), stand.id.clone());
+                // Config validation guarantees that every listed group exists.
+                members.extend_from_slice(groups[group_id.as_str()].members());
+            }
+            members.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+            stands.insert(
+                stand.id.as_str().to_owned(),
+                StandDefinition {
+                    configuration,
+                    members,
+                },
+            );
+        }
+        Self {
+            devices,
+            groups,
+            stands,
+            stands_by_group,
+        }
     }
 
     pub fn device(&self, id: &str) -> Result<&DeviceDefinition, ErrorCode> {
@@ -93,12 +147,47 @@ impl DeviceCatalog {
         self.groups.get(id).ok_or(ErrorCode::NotFound)
     }
 
+    pub fn stand(&self, id: &str) -> Result<&StandDefinition, ErrorCode> {
+        self.stands.get(id).ok_or(ErrorCode::NotFound)
+    }
+
+    pub fn stand_for_group(&self, group_id: &str) -> Result<&StandDefinition, ErrorCode> {
+        let stand_id = self
+            .stands_by_group
+            .get(group_id)
+            .ok_or(ErrorCode::NotFound)?;
+        self.stand(stand_id.as_str())
+    }
+
+    pub fn stand_for_device(&self, device_id: &str) -> Result<&StandDefinition, ErrorCode> {
+        self.stand_for_group(self.device(device_id)?.group_id().as_str())
+    }
+
+    /// Checks configured capability and stand allowlist only. Callers must also
+    /// enforce the current credential role and active lease/snapshot.
+    pub fn uart_stream_configured(&self, stand_id: &str, device_id: &str, principal: &Id) -> bool {
+        let Ok(device) = self.device(device_id) else {
+            return false;
+        };
+        device.capabilities().contains(&Capability::UartStream)
+            && self
+                .stand_for_group(device.group_id().as_str())
+                .is_ok_and(|stand| {
+                    stand.id().as_str() == stand_id
+                        && stand.uart_stream_principals().contains(principal)
+                })
+    }
+
     pub fn devices(&self) -> impl ExactSizeIterator<Item = &DeviceDefinition> {
         self.devices.values()
     }
 
     pub fn groups(&self) -> impl ExactSizeIterator<Item = &ResourceGroup> {
         self.groups.values()
+    }
+
+    pub fn stands(&self) -> impl ExactSizeIterator<Item = &StandDefinition> {
+        self.stands.values()
     }
 }
 
