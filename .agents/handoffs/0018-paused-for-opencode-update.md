@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 gateway host key mismatch passed (`/tmp/opencode/dutkit-vm-sorsux9y/report.json`).
+  The product-installed compute unit rejected a different valid key pinned
+  for gateway; no local forward opened and connect exited 5. The original
+  pin restored 11 MCP tools on both compute and workstation. Unit and
+  ownership manifest bytes and the gateway PID stayed unchanged.
+  Native Rust 506, Python 157; three-guest cleanup passed.
 - LAN-01 reverse forwarding policy passed (`/tmp/opencode/dutkit-vm-61ck2vwm/report.json`).
   Generated gateway policy allowed only the local forward and rejected a
   reverse request from the compute account with exit 255. No reverse listener

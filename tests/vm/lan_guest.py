@@ -2,6 +2,7 @@
 import hashlib
 import json
 import sys
+import time
 from pathlib import Path
 
 from guest import (
@@ -194,6 +195,64 @@ def compute_reverse_denial():
             "mcp_tool_count_after_rejection": connected["tool_count"]}
 
 
+def wait_unit_journal(unit, *messages):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        journal = call(["journalctl", "--unit", unit, "-n", "40", "--no-pager", "-o", "cat"]).stdout
+        if all(message in journal for message in messages):
+            return
+        time.sleep(0.1)
+    raise RuntimeError("generated unit did not log the expected SSH failure")
+
+
+def transport_host_key_mismatch(unit, address, alternate_key):
+    unit_path = Path("/etc/systemd/system", unit)
+    pin_path = Path("/home/dutkit/.ssh/known_hosts")
+    original_pin = pin_path.read_bytes()
+    host, key_type, key_body, *_ = original_pin.split()
+    alternate_type, alternate_body, *_ = alternate_key.read_bytes().split()
+    assert len(original_pin.splitlines()) == 1 and host == address.encode()
+    assert key_type == alternate_type == b"ssh-ed25519" and key_body != alternate_body
+    wrong_pin = b" ".join((host, alternate_type, alternate_body)) + b"\n"
+    unit_digest = sha(unit_path)
+    sockets = ["ss", "-H", "-ltn", "sport", "=", ":28765"]
+    before = forwarded_cli("connect")
+    assert before["mcp_compatible"] and before["tool_count"] > 0
+    call(["systemctl", "stop", unit])
+    try:
+        write(pin_path, wrong_pin, 0o600, 10001)
+        call(["systemctl", "start", unit])
+        wait_unit_journal(unit, b"REMOTE HOST IDENTIFICATION HAS CHANGED!", b"Host key verification failed")
+        assert call(sockets).stdout == b""
+        forwarded_cli("connect", expected=5)
+        assert pin_path.read_bytes() == wrong_pin
+    finally:
+        # Stop any scheduled systemd restart before putting the correct pin back.
+        try:
+            call(["systemctl", "stop", unit])
+        finally:
+            write(pin_path, original_pin, 0o600, 10001)
+    call(["systemctl", "start", unit])
+    wait_forwarded({})
+    listener, = call(sockets).stdout.splitlines()
+    assert listener.split()[3] == b"127.0.0.1:28765"
+    after = forwarded_cli("connect")
+    assert after["mcp_compatible"] and after["tool_count"] == before["tool_count"]
+    assert sha(unit_path) == unit_digest and pin_path.read_bytes() == original_pin
+    return {"verified": True, "ssh_rejection": "host-key-mismatch", "local_forward_during_mismatch": False,
+            "connect_exit_during_mismatch": 5, "automatic_pin_replacement": False,
+            "original_pin_restored": True, "generated_unit_unchanged": True,
+            "mcp_tool_count_before": before["tool_count"], "mcp_tool_count_after": after["tool_count"]}
+
+
+def gateway_host_key_mismatch():
+    manifest = Path("/var/lib/dutkit-os-setup/manifest.json")
+    digest = sha(manifest)
+    evidence = transport_host_key_mismatch(TRANSPORT_UNIT, LAN["gateway"][0], Path("/root/mismatched-gateway.pub"))
+    assert sha(manifest) == digest
+    return {**evidence, "ownership_manifest_unchanged": True}
+
+
 def repeat_stopped():
     unit = UNIT_PATH.read_bytes()
     paths = (UNIT_PATH, Path("/var/lib/dutkit-os-setup/manifest.json"))
@@ -266,6 +325,7 @@ def main():
         result = {"gateway-start": start_gateway, "compute-start": lambda: start_compute(nonce),
                   "gateway-reverse-policy": gateway_reverse_policy,
                   "compute-reverse-denial": compute_reverse_denial,
+                  "gateway-host-key-mismatch": gateway_host_key_mismatch,
                   "compute-stop-repeat": repeat_stopped,
                   "workstation-connect": workstation_connect,
                   "workstation-after-stop": lambda: workstation_connect(stopped=True),

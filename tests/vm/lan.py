@@ -101,7 +101,7 @@ def wait_for_hub(process, ports):
     raise RuntimeError("private QEMU Ethernet hub did not open its loopback sockets")
 
 
-def inside_lan(reverse_policy=False):
+def inside_lan(check=None):
     h.require_container()
     os.umask(0o077)
     report = {"ok": False, "phase": "seed", "scope": "Debian13-TCG-three-guest-LAN-01"}
@@ -150,13 +150,16 @@ def inside_lan(reverse_policy=False):
         compute_status = compute.phase("compute-start", report)
         assert compute_status["fixture_packages"]["sha256"] == package_hashes
         stop_evidence = {}
-        if reverse_policy:
+        if check == "reverse-policy":
             gateway.phase("gateway-reverse-policy", report)
             denied = compute.phase("compute-reverse-denial", report)
             policy = gateway.phase("gateway-reverse-policy", report)
             gateway_status["reverse_forwarding_policy"] = {"verified": True, **denied, **policy}
+        elif check == "host-key-mismatch":
+            compute.to_guest((workstation.directory / "host.pub",), "/root/mismatched-gateway.pub")
+            compute_status["gateway_host_key_mismatch"] = compute.phase("gateway-host-key-mismatch", report)
         workstation_status = workstation.phase("workstation-connect", report)
-        if not reverse_policy:
+        if check is None:
             stop_evidence["after_manual_stop"] = compute.phase("compute-stop-repeat", report)
             stop_evidence["workstation_after_stop"] = workstation.phase("workstation-after-stop", report)
         final_gateway = gateway.phase("gateway-still-running", report)

@@ -619,6 +619,27 @@ python3 -B tests/vm/harness.py --lan-01 --lan-reverse-policy \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Несовпадение ключа gateway в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-sorsux9y/report.json`, поле
+`three_guest_lan_01.compute.gateway_host_key_mismatch`: `phase=complete`.
+Для compute unit, установленного штатным `setup --apply`, fixture подставил
+другой валидный Ed25519-ключ в `known_hosts`. Ключ SSH-сервера gateway
+не менялся. OpenSSH зафиксировал `Host key verification failed`, local
+forward не открылся, а `dutkit connect` вернул `5`. Подставленная запись
+не перезаписалась автоматически.
+
+После побайтового возврата исходной записи и запуска того же unit CLI
+на compute и в инженерской сессии с workstation получил
+**11 MCP-инструментов**. Unit и манифест установки остались неизменны;
+mock gateway сохранил прежний PID. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-host-key-mismatch \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase

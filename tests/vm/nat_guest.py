@@ -17,7 +17,7 @@ import time
 from guest import (ENV, FIXTURE, UNIT, call, cli, forwarded_cli, generated_file, install_fixture_packages,
                    manual_gateway_unit, mcp_auth_status, provision_mock_gateway, ready, require_guest,
                    validate_machine_exec_denial, wait_forwarded)
-from lan_guest import allow_user, own, sha, ssh_ready, user, write
+from lan_guest import allow_user, own, sha, ssh_ready, transport_host_key_mismatch, user, wait_unit_journal, write
 
 BASTION_IP = "192.0.2.10"
 REVERSE_MCP = 38765
@@ -381,51 +381,8 @@ def verify_gateway_listener(present):
     raise RuntimeError("bastion MCP reverse listener did not reach expected state")
 
 
-def wait_unit_journal(unit, *messages):
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        journal = call(["journalctl", "--unit", unit, "-n", "40", "--no-pager", "-o", "cat"]).stdout
-        if all(message in journal for message in messages):
-            return
-        time.sleep(0.1)
-    raise RuntimeError("generated unit did not log the expected SSH failure")
-
-
 def bastion_host_key_mismatch():
-    unit = NAT03_COMPUTE_UNIT
-    unit_path = Path("/etc/systemd/system", unit)
-    pin_path = Path("/home/dutkit/.ssh/known_hosts")
-    original_pin = pin_path.read_bytes()
-    host, key_type, key_body, *_ = original_pin.split()
-    alternate_type, alternate_body, *_ = Path("/root/mismatched-bastion.pub").read_bytes().split()
-    assert len(original_pin.splitlines()) == 1 and host == BASTION_IP.encode()
-    assert key_type == alternate_type == b"ssh-ed25519" and key_body != alternate_body
-    wrong_pin = b" ".join((host, alternate_type, alternate_body)) + b"\n"
-    unit_digest = sha(unit_path)
-    before = forwarded_cli("connect")
-    assert before["mcp_compatible"] and before["tool_count"] > 0
-    call(["systemctl", "stop", unit])
-    try:
-        write(pin_path, wrong_pin, 0o600, 10001)
-        call(["systemctl", "start", unit])
-        wait_unit_journal(unit, b"REMOTE HOST IDENTIFICATION HAS CHANGED!", b"Host key verification failed")
-        no_listener(28765)
-        forwarded_cli("connect", expected=5)
-        assert pin_path.read_bytes() == wrong_pin
-    finally:
-        # Stop any scheduled systemd restart before putting the correct pin back.
-        call(["systemctl", "stop", unit])
-        write(pin_path, original_pin, 0o600, 10001)
-    call(["systemctl", "start", unit])
-    wait_forwarded({})
-    listener(28765)
-    after = forwarded_cli("connect")
-    assert after["mcp_compatible"] and after["tool_count"] == before["tool_count"]
-    assert sha(unit_path) == unit_digest and pin_path.read_bytes() == original_pin
-    return {"verified": True, "ssh_rejection": "host-key-mismatch", "local_forward_during_mismatch": False,
-            "connect_exit_during_mismatch": 5, "automatic_pin_replacement": False,
-            "original_pin_restored": True, "generated_unit_unchanged": True,
-            "mcp_tool_count_before": before["tool_count"], "mcp_tool_count_after": after["tool_count"]}
+    return transport_host_key_mismatch(NAT03_COMPUTE_UNIT, BASTION_IP, Path("/root/mismatched-bastion.pub"))
 
 
 def wrong_client_key():

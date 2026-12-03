@@ -71,15 +71,15 @@ NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
-                      coloc02=False, nat_fault=None, lan_reverse_policy=False):
+                      coloc02=False, nat_fault=None, lan_check=None):
     if not valid_name(name):
         raise ValueError("invalid task container name")
     if nat not in (None, "nat01", "nat02", "nat03", "coloc01", "coloc03"):
         raise ValueError("unsupported routed topology fixture")
     if nat_fault is not None and (nat_fault not in NAT03_CHECKS or nat != "nat03"):
         raise ValueError("unsupported NAT-03 fault selection")
-    if lan_reverse_policy and (not lan or nat or coloc02):
-        raise ValueError("reverse forwarding check requires LAN-01")
+    if lan_check is not None and (lan_check not in ("reverse-policy", "host-key-mismatch") or not lan or nat or coloc02):
+        raise ValueError("unsupported LAN-01 check selection")
     memory = memory_limit_gib(nat)
     return ["docker", "create", "--pull=never", "--name", name,
             "--label", "org.dutkit.test=vm", "--label", "org.dutkit.test.uuid=" + name[10:],
@@ -94,7 +94,7 @@ def container_command(name, image, require_os_setup=False, require_os_uninstall=
              *(["--inside-nat", nat] if nat else
                ["--inside-lan" if lan else "--inside-coloc-02" if coloc02 else "--inside"]),
              *([f"--{nat_fault}"] if nat_fault else []),
-             *(["--reverse-policy"] if lan_reverse_policy else [])]
+             *([f"--{lan_check}"] if lan_check else [])]
 
 
 def owned_container(record, name):
@@ -425,8 +425,11 @@ def main():
     topology = parser.add_mutually_exclusive_group()
     topology.add_argument("--lan-01", action="store_true",
                           help="require actual compute setup on a three-guest isolated LAN")
-    parser.add_argument("--lan-reverse-policy", action="store_true",
-                        help="with --lan-01, verify gateway rejects reverse forwarding")
+    lan_checks = parser.add_mutually_exclusive_group()
+    lan_checks.add_argument("--lan-reverse-policy", dest="lan_check", action="store_const", const="reverse-policy",
+                            help="with --lan-01, verify gateway rejects reverse forwarding")
+    lan_checks.add_argument("--lan-host-key-mismatch", dest="lan_check", action="store_const", const="host-key-mismatch",
+                            help="with --lan-01, verify gateway host key rejection and recovery")
     topology.add_argument("--nat-01", action="store_true",
                           help="run generated SSH units and policies behind two isolated guest NATs")
     topology.add_argument("--nat-02", action="store_true",
@@ -477,8 +480,8 @@ def main():
     topology.add_argument("--coloc-03", action="store_true",
                           help="verify generated transport with bastion and gateway co-located")
     args = parser.parse_args()
-    if args.lan_reverse_policy and not args.lan_01:
-        parser.error("--lan-reverse-policy requires --lan-01")
+    if args.lan_check and not args.lan_01:
+        parser.error(f"--lan-{args.lan_check} requires --lan-01")
     if args.nat_fault and not args.nat_03:
         parser.error(f"--{args.nat_fault} requires --nat-03")
     nat_case = next((case for case, enabled in (("nat01", args.nat_01), ("nat02", args.nat_02),
@@ -541,7 +544,7 @@ def main():
         command = container_command(name, report["tools_image"], require_os_setup=args.require_os_setup,
                                     require_os_uninstall=args.require_os_uninstall, lan=args.lan_01, nat=nat_case,
                                     coloc02=args.coloc_02, nat_fault=args.nat_fault,
-                                    lan_reverse_policy=args.lan_reverse_policy)
+                                    lan_check=args.lan_check)
         report["create_command"] = command
         run(command)
         created = True
@@ -570,10 +573,11 @@ def main():
         if args.lan_01 and report["vm"]["guest"].get("three_guest_lan_01", {}).get("verified") is not True:
             raise RuntimeError("required three-guest LAN-01 acceptance was not exercised")
         if args.lan_01:
-            if args.lan_reverse_policy and not report["vm"]["guest"]["three_guest_lan_01"]["gateway"][
-                "reverse_forwarding_policy"
-            ]["verified"]:
+            lan01 = report["vm"]["guest"]["three_guest_lan_01"]
+            if args.lan_check == "reverse-policy" and not lan01["gateway"]["reverse_forwarding_policy"]["verified"]:
                 raise RuntimeError("required LAN-01 reverse forwarding check was not exercised")
+            if args.lan_check == "host-key-mismatch" and not lan01["compute"]["gateway_host_key_mismatch"]["verified"]:
+                raise RuntimeError("required LAN-01 host key mismatch was not exercised")
             for case in ("generated-unit-execution", "compute-os-setup"):
                 report["not_verified"].remove(case)
             report["not_verified"].extend(("product-gateway-provisioning", "distributed-NAT-or-co-location"))
@@ -657,9 +661,10 @@ if __name__ == "__main__":
         raise SystemExit(inside())
     elif os.sys.argv[1:] == ["--inside-coloc-02"]:
         raise SystemExit(inside(coloc02=True))
-    elif os.sys.argv[1:] in (["--inside-lan"], ["--inside-lan", "--reverse-policy"]):
+    elif os.sys.argv[1:] in (["--inside-lan"], ["--inside-lan", "--reverse-policy"],
+                             ["--inside-lan", "--host-key-mismatch"]):
         from lan import inside_lan
-        raise SystemExit(inside_lan(reverse_policy=len(os.sys.argv) == 3))
+        raise SystemExit(inside_lan(check=os.sys.argv[2][2:] if len(os.sys.argv) == 3 else None))
     elif os.sys.argv[1:2] == ["--inside-nat"] and os.sys.argv[2:] in (
         ["nat01"], ["nat02"], ["nat03"], ["coloc01"], ["coloc03"],
         *(["nat03", f"--{check}"] for check in NAT03_CHECKS),
