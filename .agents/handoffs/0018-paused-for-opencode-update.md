@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- NAT-03 agent-forwarding policy passed (`/tmp/opencode/dutkit-vm-igzkinbu/report.json`).
+  All three bastion forwarding accounts had effective `AllowAgentForwarding no`
+  and `MaxSessions 0`. Attempts with a live guest-only agent explicitly
+  selected in SSH exited 255 at session channel open. The engineer jump still
+  reached 11 MCP tools and one inventory item. Native Rust 506, Python 157;
+  four-guest cleanup passed.
 - NAT-03 PTY policy passed (`/tmp/opencode/dutkit-vm-im669iq0/report.json`).
   All three bastion forwarding accounts had effective `PermitTTY no` and
   `MaxSessions 0`; forced PTY attempts exited 255 at session channel open.

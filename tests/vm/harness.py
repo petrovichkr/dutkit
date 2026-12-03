@@ -65,7 +65,7 @@ def memory_limit_gib(nat):
 
 NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
                 "wrong-client-key", "forwarding-policy", "compute-key-revocation", "gateway-key-revocation",
-                "workstation-key-revocation", "engineer-key-revocation", "pty-policy")
+                "workstation-key-revocation", "engineer-key-revocation", "pty-policy", "agent-forwarding-policy")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -448,6 +448,9 @@ def main():
                        help="with --nat-03, verify engineer key revocation on compute")
     fault.add_argument("--pty-policy", dest="nat_fault", action="store_const", const="pty-policy",
                        help="with --nat-03, verify bastion rejects machine PTYs and compute allows the engineer PTY")
+    fault.add_argument("--agent-forwarding-policy", dest="nat_fault", action="store_const",
+                       const="agent-forwarding-policy",
+                       help="with --nat-03, verify bastion denies agent forwarding for machine accounts")
     topology.add_argument("--coloc-01", action="store_true",
                           help="run generated transport with gateway and compute co-located")
     topology.add_argument("--coloc-02", action="store_true",
@@ -577,6 +580,8 @@ def main():
                 raise RuntimeError("required NAT-03 engineer key revocation was not exercised")
             if args.nat_fault == "pty-policy" and not nat03["bastion"]["pty_policy"]["verified"]:
                 raise RuntimeError("required NAT-03 PTY policy was not exercised")
+            if args.nat_fault == "agent-forwarding-policy" and not nat03["bastion"]["agent_forwarding_policy"]["verified"]:
+                raise RuntimeError("required NAT-03 agent forwarding policy was not exercised")
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("product-nat-apply")
             report["not_verified"].extend(

@@ -333,6 +333,11 @@ def inside_nat(case, nat_fault=None):
             bastion_status["forwarding_policy"] = {
                 "verified": True, "accounts": denied, **bastion.phase("forwarding-policy-listeners", report),
             }
+        if nat_fault == "agent-forwarding-policy":
+            settings = bastion.phase("bastion-agent-policy", report)
+            denied = {role: {**policy, **guests[role].phase(f"agent-{role}", report)}
+                      for role, policy in settings.items()}
+            bastion_status["agent_forwarding_policy"] = {"verified": True, "accounts": denied}
         if nat_fault == "pty-policy":
             settings = bastion.phase("bastion-pty-policy", report)
             denied = {role: {**policy, **guests[role].phase(f"pty-{role}", report)}

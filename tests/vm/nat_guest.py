@@ -745,7 +745,7 @@ def forwarding_pty_denial(role):
     return {"forced_pty_exit": result.returncode, "session_channel_rejected": True}
 
 
-def bastion_pty_policy():
+def bastion_session_policy(directive, field):
     settings = {}
     for _, source, target, login in accesses("nat03"):
         if target != "bastion":
@@ -753,10 +753,27 @@ def bastion_pty_policy():
         public = LINKS[source][2]
         context = f"user={login},addr={public},host={public},laddr={BASTION_IP},lport=22"
         output = call(["/usr/sbin/sshd", "-T", "-C", context]).stdout.splitlines()
-        assert b"permittty no" in output and b"maxsessions 0" in output
-        settings[source] = {"permit_tty": False, "max_sessions": 0}
+        assert directive in output and b"maxsessions 0" in output
+        settings[source] = {field: False, "max_sessions": 0}
     assert set(settings) == {"gateway", "compute", "workstation"}
     return settings
+
+
+def forwarding_agent_denial(role):
+    prefix, target = forwarding_account(role)
+    identity = prefix[prefix.index("-i") + 1]
+    client = '''
+ssh-add -q "$1"
+shift
+test -S "$SSH_AUTH_SOCK"
+forward=ForwardAgent="$SSH_AUTH_SOCK"
+ssh -G -o "$forward" "$@" | grep -Fx "forwardagent $SSH_AUTH_SOCK" >/dev/null
+exec ssh -o "$forward" "$@" 'test -S "$SSH_AUTH_SOCK"'
+'''
+    result = call(["ssh-agent", "/bin/sh", "-ec", client, "dutkit-agent-fixture", identity,
+                   *prefix, target], expected=255, user=True)
+    validate_machine_exec_denial(result)
+    return {"agent_forwarding_forced": True, "ssh_exit": result.returncode, "session_channel_rejected": True}
 
 
 def verify_policy_listeners():
@@ -889,11 +906,16 @@ def main():
                   "forwarding-policy-gateway": lambda: forwarding_policy_denial("gateway"),
                   "forwarding-policy-compute": lambda: forwarding_policy_denial("compute"),
                   "forwarding-policy-workstation": lambda: forwarding_policy_denial("workstation"),
-                  "bastion-pty-policy": bastion_pty_policy,
+                  "bastion-pty-policy": lambda: bastion_session_policy(b"permittty no", "permit_tty"),
                   "pty-gateway": lambda: forwarding_pty_denial("gateway"),
                   "pty-compute": lambda: forwarding_pty_denial("compute"),
                   "pty-workstation": lambda: forwarding_pty_denial("workstation"),
                   "engineer-pty": lambda: engineer(case, request_pty=True),
+                  "bastion-agent-policy": lambda: bastion_session_policy(b"allowagentforwarding no",
+                                                                         "allow_agent_forwarding"),
+                  "agent-gateway": lambda: forwarding_agent_denial("gateway"),
+                  "agent-compute": lambda: forwarding_agent_denial("compute"),
+                  "agent-workstation": lambda: forwarding_agent_denial("workstation"),
                   "revoke-compute-key": lambda: set_ssh_key_authorized("compute", False),
                   "probe-revoked-compute-key": probe_revoked_compute_key,
                   "drop-compute-ssh": lambda: drop_bastion_connection("compute"),

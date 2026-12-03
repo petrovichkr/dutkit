@@ -355,6 +355,28 @@ python3 -B tests/vm/harness.py --nat-03 --pty-policy \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Запрет agent forwarding в NAT-03: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-igzkinbu/report.json`, поле
+`generated_nat_03.bastion.agent_forwarding_policy`: `phase=complete`.
+Для gateway, compute и workstation jump эффективная конфигурация bastion
+показала `AllowAgentForwarding no` и `MaxSessions 0`. В каждом госте fixture
+запустил отдельный `ssh-agent` с тестовым ключом и через `ssh -G` подтвердил,
+что клиент настроен пробрасывать именно этот сокет. Все три реальные
+попытки вернули `255`: bastion отказал в открытии session-канала до
+отдельного запроса agent forwarding.
+
+После отказов штатный инженерский SSH через сгенерированный jump работал,
+а CLI в этой сессии получил **11 MCP-инструментов и 1 объект inventory**.
+Оба разрешённых reverse listeners остались на loopback. Все четыре QEMU
+остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --nat-03 --agent-forwarding-policy \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Generated NAT-02: PASS
 
 NAT-02 использует те же два независимых NAT, что NAT-01, но workstation

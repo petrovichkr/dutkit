@@ -39,6 +39,8 @@ gateway-туннеля.
 отклонил новые входы на конечном узле при работающем bastion и MCP.
 [Политика PTY в NAT-03](vm-acceptance.md#политика-pty-в-nat-03-pass)
 отклонила запросы всех трёх forwarding-аккаунтов и позволила PTY инженеру на compute.
+[Запрет agent forwarding в NAT-03](vm-acceptance.md#запрет-agent-forwarding-в-nat-03-pass)
+подтверждён для тех же аккаунтов; штатный инженерский SSH и MCP сохранились.
 [COLOC-01 в трёх VM](vm-acceptance.md#generated-coloc-01-pass) подтвердил
 локальный MCP на compute+gateway и отдельный сгенерированный reverse SSH.
 [COLOC-02 в одной VM](vm-acceptance.md#generated-coloc-02-pass) подтвердил
