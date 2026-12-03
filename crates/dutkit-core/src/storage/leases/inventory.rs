@@ -1,13 +1,14 @@
 //! Internal inventory projection. Deliberately excludes selectors, physical
 //! identities, payloads, principals and lease/job identifiers.
-use super::{AccessContext, GatewayCore};
+use super::{AccessContext, GatewayCore, stand::capability_visible};
 use crate::{
     clock::Clock,
     policy::{Action, authorize},
     resources::ObservationState,
-    storage::JournalError,
+    storage::{JournalError, stands},
 };
 use dutkit_protocol::{Capability, DeviceKind, Id};
+use rusqlite::params;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Availability {
@@ -112,21 +113,51 @@ impl<C: Clock> GatewayCore<C> {
         let group = definition.group_id().as_str();
         // Read-only TTL projection: do not retire leases or emit audit events
         // merely because an observer asks for inventory.
-        let leased = self.journal.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM leases WHERE group_id = ?1 AND state = 'active' AND epoch = ?2 AND deadline_ns > ?3)",
-            rusqlite::params![group, self.journal.epoch, now],
+        let connection = &self.journal.connection;
+        let (leased, reconciliation_required) = if self.journal.stand_mode {
+            let stand: String = connection.query_row(
+                "SELECT stand_id FROM stand_groups WHERE group_id = ?1",
+                [group],
+                |row| row.get(0),
+            )?;
+            let leased = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM stand_leases
+                    WHERE stand_id = ?1 AND state = 'active' AND epoch = ?2 AND deadline_ns > ?3)",
+                params![stand, self.journal.epoch, now],
+                |row| row.get(0),
+            )?;
+            (leased, stands::is_blocked(connection, &stand)?)
+        } else {
+            let leased = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM leases WHERE group_id = ?1 AND state = 'active' AND epoch = ?2 AND deadline_ns > ?3)",
+                params![group, self.journal.epoch, now],
+                |row| row.get(0),
+            )?;
+            (leased, self.journal.blocked_group(group)?.is_some())
+        };
+        let executing = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE group_id = ?1 AND state IN ('queued', 'running'))",
+            [group],
             |row| row.get(0),
         )?;
-        let executing = self.journal.connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM jobs WHERE group_id = ?1 AND state IN ('queued', 'running'))",
-            [group], |row| row.get(0),
-        )?;
-        let reconciliation_required = self.journal.blocked_group(group)?.is_some();
+        let mut capabilities = definition.capabilities().to_vec();
+        if self.journal.stand_mode {
+            let stand = self.journal.catalog.stand_for_group(group)?;
+            capabilities.retain(|capability| {
+                capability_visible(
+                    &self.journal.catalog,
+                    context,
+                    stand.id(),
+                    device_id,
+                    *capability,
+                )
+            });
+        }
         Ok(DeviceView {
             device_id: definition.id().clone(),
             group_id: definition.group_id().clone(),
             kind: definition.kind(),
-            capabilities: definition.capabilities().to_vec(),
+            capabilities,
             availability,
             leased,
             executing,

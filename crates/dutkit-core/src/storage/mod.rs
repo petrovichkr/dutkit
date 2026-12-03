@@ -5,7 +5,9 @@
 
 pub(crate) mod leases;
 mod reconciliation;
+mod stands;
 mod types;
+pub use leases::{StandLease, StandLeaseInterface, StandLeaseState};
 pub use reconciliation::{
     LocalOperatorConfirmation, MockStopEvidence, MockStopOutcome, ReconciliationPlan,
 };
@@ -19,13 +21,14 @@ use dutkit_protocol::{ErrorCode, Id};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::{
     fs::{File, OpenOptions},
-    io::ErrorKind,
+    io::{ErrorKind, Read},
     path::Path,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const APPLICATION_ID: i32 = i32::from_be_bytes(*b"DTKT");
 const SCHEMA_VERSION: i64 = 3;
+const STAND_SCHEMA_VERSION: i64 = 4;
 
 /// Holds SQLite EXCLUSIVE locking mode for its entire lifetime. A second runtime
 /// cannot mistake a live process's jobs for crashed jobs and run recovery on them.
@@ -37,6 +40,7 @@ pub struct SafetyJournal {
     _ownership: Option<File>,
     catalog: DeviceCatalog,
     epoch: u64,
+    stand_mode: bool,
     reconciliation_scope: std::sync::Arc<()>,
 }
 
@@ -44,10 +48,44 @@ impl SafetyJournal {
     /// Create an explicitly selected runtime DB or recover a compatible one.
     /// A foreign DB, future schema or changed group topology is never migrated.
     pub fn open(path: &Path, catalog: DeviceCatalog) -> Result<Self, JournalError> {
+        Self::open_registered(path, catalog, false)
+    }
+
+    fn open_registered(
+        path: &Path,
+        catalog: DeviceCatalog,
+        stand_mode: bool,
+    ) -> Result<Self, JournalError> {
         let started = Instant::now();
         if path.as_os_str().is_empty() || path == Path::new(":memory:") {
             return Err(JournalError::Unavailable);
         }
+        let stand_groups = if stand_mode {
+            Some(stands::registration(&catalog)?)
+        } else if catalog.stands().len() != 0 {
+            return Err(ErrorCode::InvalidArgument.into());
+        } else {
+            None
+        };
+        let version_required = if stand_mode {
+            STAND_SCHEMA_VERSION
+        } else {
+            SCHEMA_VERSION
+        };
+        #[cfg(target_os = "linux")]
+        let ownership = {
+            use std::os::unix::fs::MetadataExt;
+            match std::fs::symlink_metadata(path) {
+                Ok(database) if database.is_file() && database.nlink() == 1 => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                _ => return Err(JournalError::Unavailable),
+            }
+            // Serialize fresh stand DB creation with the header check of any
+            // contender; an existing zero-byte stand file is not initialized.
+            Some(lock_runtime_path(path)?)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let ownership = None;
         // The daemon must choose a private runtime directory. Create only a new
         // file with owner-only permissions; never chmod a pre-existing/foreign DB.
         let mut options = OpenOptions::new();
@@ -57,15 +95,23 @@ impl SafetyJournal {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        match options.open(path) {
-            Ok(file) => drop(file),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+        let created = match options.open(path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
             Err(_) => return Err(JournalError::Unavailable),
-        }
+        };
         #[cfg(target_os = "linux")]
-        let ownership = Some(lock_runtime_path(path)?);
-        #[cfg(not(target_os = "linux"))]
-        let ownership = None;
+        {
+            use std::os::unix::fs::MetadataExt;
+            let database =
+                std::fs::symlink_metadata(path).map_err(|_| JournalError::Unavailable)?;
+            if !database.is_file() || database.nlink() != 1 {
+                return Err(JournalError::Unavailable);
+            }
+        }
+        if stand_mode && !created {
+            check_stand_header(path)?;
+        }
         // Literal file paths only: no URI mode/cache parameters or SQLite's
         // default CREATE mode (which could recreate a vanished file as 0644).
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -89,7 +135,7 @@ impl SafetyJournal {
             .map_err(open_error)?;
         let application_id: i32 = tx.query_row("PRAGMA application_id", [], |row| row.get(0))?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if application_id == 0 && version == 0 {
+        if application_id == 0 && version == 0 && (!stand_mode || created) {
             let objects: i64 = tx.query_row(
                 "SELECT count(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'",
                 [],
@@ -100,7 +146,7 @@ impl SafetyJournal {
             }
             tx.execute_batch(include_str!("schema.sql"))?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.pragma_update(None, "user_version", version_required)?;
             for group in catalog.groups() {
                 tx.execute(
                     "INSERT INTO resource_groups (id) VALUES (?1)",
@@ -113,7 +159,10 @@ impl SafetyJournal {
                     params![device.id().as_str(), device.group_id().as_str()],
                 )?;
             }
-        } else if application_id != APPLICATION_ID || version != SCHEMA_VERSION {
+            if let Some(groups) = &stand_groups {
+                stands::initialize(&tx, groups)?;
+            }
+        } else if application_id != APPLICATION_ID || version != version_required {
             return Err(JournalError::IncompatibleDatabase);
         }
         let integrity: String = tx.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
@@ -128,6 +177,9 @@ impl SafetyJournal {
         // absent. Prepare without mutating; startup rolls back on any failure.
         tx.prepare("SELECT principal_id, idempotency_key, job_id, device_id, lease_id, test_profile_id, timeout_ms, dispatched FROM exchange_requests LIMIT 0")?;
         check_topology(&tx, &catalog)?;
+        if let Some(groups) = &stand_groups {
+            stands::check_registration(&tx, groups)?;
+        }
         let previous: i64 = tx.query_row(
             "SELECT epoch FROM metadata WHERE singleton = 1",
             [],
@@ -162,12 +214,16 @@ impl SafetyJournal {
                 started,
             )?;
         }
+        if stand_mode {
+            stands::recover(&tx, epoch as u64, started)?;
+        }
         tx.commit()?;
         Ok(Self {
             connection,
             _ownership: ownership,
             catalog,
             epoch: epoch as u64,
+            stand_mode,
             reconciliation_scope: std::sync::Arc::new(()),
         })
     }
@@ -332,6 +388,29 @@ impl SafetyJournal {
     }
 }
 
+// Check the fixed SQLite header before opening it read-write: even a
+// transaction that is rolled back could trigger hot-journal recovery first.
+// On Linux the cooperating runtime lock is already held and SQLite is not open.
+fn check_stand_header(path: &Path) -> Result<(), JournalError> {
+    let mut header = [0; 72];
+    File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .map_err(|error| {
+            if error.kind() == ErrorKind::UnexpectedEof {
+                JournalError::IncompatibleDatabase
+            } else {
+                JournalError::Unavailable
+            }
+        })?;
+    if &header[..16] != b"SQLite format 3\0"
+        || header[60..64] != (STAND_SCHEMA_VERSION as i32).to_be_bytes()
+        || header[68..72] != APPLICATION_ID.to_be_bytes()
+    {
+        return Err(JournalError::IncompatibleDatabase);
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 fn lock_runtime_path(path: &Path) -> Result<File, JournalError> {
     use rustix::fs::{FlockOperation, OFlags, flock};
@@ -339,10 +418,6 @@ fn lock_runtime_path(path: &Path) -> Result<File, JournalError> {
     // Separate file: opening/closing ANY extra DB fd can drop SQLite's process-
     // scoped POSIX locks. Never lock the database fd, even for a rejected contender.
     // A private containing directory remains a required daemon precondition.
-    let database = std::fs::symlink_metadata(path).map_err(|_| JournalError::Unavailable)?;
-    if !database.is_file() || database.nlink() != 1 {
-        return Err(JournalError::Unavailable);
-    }
     let mut name = path.as_os_str().to_os_string();
     name.push(".dutkit-lock");
     let lock_path = Path::new(&name);

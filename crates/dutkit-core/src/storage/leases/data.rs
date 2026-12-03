@@ -139,11 +139,12 @@ pub(super) fn grant(connection: &Connection, lease: &LeaseRow) -> Result<LeaseGr
     })
 }
 
-const CAPABILITIES: [Capability; 4] = [
+const CAPABILITIES: [Capability; 5] = [
     Capability::ReadLogs,
     Capability::ApprovedTestExchange,
     Capability::Status,
     Capability::Inventory,
+    Capability::UartStream,
 ];
 
 pub(super) fn capability_mask(capabilities: &[Capability]) -> u8 {

@@ -2,17 +2,19 @@ mod data;
 mod exchange;
 mod inventory;
 mod reconciliation;
+mod stand;
 use data::*;
 pub use data::{
     AccessContext, LeaseAuditAction, LeaseAuditEvent, LeaseGrant, LeaseMember, LeaseState,
 };
 pub use exchange::{ExchangeGrant, ExchangeSpec};
 pub use inventory::{Availability, DeviceView};
+pub use stand::{StandLease, StandLeaseInterface, StandLeaseState};
 
 use super::{
     AuditAction, BlockReason, BlockRecord, Completion, JobRecord, JobState, JournalError,
     SafetyJournal, audit, block_group, owned_job, queue_in_transaction, read_jobs, require_state,
-    require_unblocked, start_in_transaction,
+    require_unblocked, stands, start_in_transaction,
 };
 use crate::{
     clock::Clock,
@@ -35,6 +37,20 @@ pub struct GatewayCore<C: Clock> {
 
 impl<C: Clock> GatewayCore<C> {
     pub fn open(path: &Path, catalog: DeviceCatalog, clock: C) -> Result<Self, JournalError> {
+        Self::open_registered(path, catalog, false, clock)
+    }
+
+    /// Open a separate stand runtime using an already validated stand catalog.
+    pub fn open_stand(path: &Path, catalog: DeviceCatalog, clock: C) -> Result<Self, JournalError> {
+        Self::open_registered(path, catalog, true, clock)
+    }
+
+    fn open_registered(
+        path: &Path,
+        catalog: DeviceCatalog,
+        stand_mode: bool,
+        clock: C,
+    ) -> Result<Self, JournalError> {
         let now =
             i64::try_from(clock.elapsed().as_nanos()).map_err(|_| JournalError::ClockInvalid)?;
         let observations = catalog
@@ -46,7 +62,7 @@ impl<C: Clock> GatewayCore<C> {
                 )
             })
             .collect();
-        let journal = SafetyJournal::open(path, catalog)?;
+        let journal = SafetyJournal::open_registered(path, catalog, stand_mode)?;
         Ok(Self {
             journal,
             observations,
@@ -58,6 +74,14 @@ impl<C: Clock> GatewayCore<C> {
 
     pub fn epoch(&self) -> u64 {
         self.journal.epoch
+    }
+
+    fn require_stand_mode(&self, stand_mode: bool) -> Result<(), JournalError> {
+        if self.journal.stand_mode == stand_mode {
+            Ok(())
+        } else {
+            Err(ErrorCode::InvalidArgument.into())
+        }
     }
 
     fn check_health(&self) -> Result<(), JournalError> {
@@ -110,6 +134,11 @@ impl<C: Clock> GatewayCore<C> {
         if !changed {
             return Ok(false);
         }
+        let stand_now = if self.journal.stand_mode {
+            Some(self.now()?)
+        } else {
+            None
+        };
         let started = Instant::now();
         let result = (|| {
             let group_id = self.journal.catalog.device(device_id)?.group_id().as_str();
@@ -117,6 +146,30 @@ impl<C: Clock> GatewayCore<C> {
                 .journal
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if let Some(now) = stand_now {
+                let stand = self
+                    .journal
+                    .catalog
+                    .stand_for_group(group_id)?
+                    .id()
+                    .as_str();
+                stands::retire_matching(
+                    &tx,
+                    self.journal.epoch,
+                    "expired",
+                    Some(stand),
+                    Some(now),
+                    started,
+                )?;
+                stands::retire_matching(
+                    &tx,
+                    self.journal.epoch,
+                    "revoked",
+                    Some(stand),
+                    None,
+                    started,
+                )?;
+            }
             retire_matching(
                 &tx,
                 self.journal.epoch,
@@ -162,6 +215,7 @@ impl<C: Clock> GatewayCore<C> {
         context: &AccessContext,
         request: &AcquireRequest,
     ) -> Result<LeaseGrant, JournalError> {
+        self.require_stand_mode(false)?;
         let now = self.now()?;
         let started = Instant::now();
         let result = (|| {
@@ -234,6 +288,7 @@ impl<C: Clock> GatewayCore<C> {
         lease_id: &Id,
         ttl: TtlSeconds,
     ) -> Result<LeaseGrant, JournalError> {
+        self.require_stand_mode(false)?;
         let now = self.now()?;
         let started = Instant::now();
         let result = (|| {
@@ -273,6 +328,7 @@ impl<C: Clock> GatewayCore<C> {
     /// Owner cleanup is allowed even after a role downgrade. This never stops a
     /// job, clears recovery evidence, or releases a successor's lease.
     pub fn release(&mut self, context: &AccessContext, lease_id: &Id) -> Result<(), JournalError> {
+        self.require_stand_mode(false)?;
         let now = self.now()?;
         let started = Instant::now();
         let result = (|| {
