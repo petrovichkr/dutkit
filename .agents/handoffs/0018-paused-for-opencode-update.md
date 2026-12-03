@@ -7,6 +7,13 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Three independent Debian 13 guests passed LAN-01
+  (`/tmp/opencode/dutkit-vm-w07ltrop/report.json`). Workstation used the
+  generated engineer SSH argv; compute observed `192.0.2.30 -> 192.0.2.20:22`.
+  CLI in the SSH session got 11 MCP tools and one inventory item through
+  the product-installed compute tunnel. After a stop and no-op reapply,
+  LAN SSH still worked but MCP connect exited 5. All QEMU and container
+  cleanup passed; native gate 506, Python suites 153. Gateway remains a fixture.
 - Two independent Debian 13 guests passed the LAN-01 compute-to-gateway leg
   with actual product setup (`/tmp/opencode/dutkit-vm-jj7tfadq/report.json`).
   Verified byte-exact installed unit, inter-guest SSH, CLI/MCP, machine exec

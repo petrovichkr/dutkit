@@ -1,5 +1,41 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Three-guest LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-w07ltrop/report.json`: `--lan-01`, phase `complete`.
+Три Debian 13 x86_64 VM с разными boot ID, отдельными overlays и systemd
+`257.13-1~deb13u1` загрузились за **72.23 с** (gateway), **76.79 с** (compute) и
+**81.21 с** (workstation). Все QEMU остановлены, контейнер удалён.
+
+- У каждого гостя отдельная LAN NIC. Gateway QEMU объединяет три NIC через
+  Ethernet hub и две TCP-сессии на loopback контейнера `--network=none`.
+  Служебные SSH-пробросы использовались для подготовки fixture и запуска
+  проверочного сценария в workstation; два проверяемых SSH-плеча шли по LAN.
+- На workstation создан отдельный инженерный ключ; на compute передан только
+  его public key. Workstation исполнил argv из `setup --plan --host workstation`
+  с закреплённым compute host key. Серверный `SSH_CONNECTION` подтвердил
+  `192.0.2.30 → 192.0.2.20:22`, а `id -u` — engineer UID `10003`.
+- В этой SSH-сессии `dutkit connect` получил **11 MCP-инструментов**, а
+  `devices list` — **1 объект inventory** через tunnel compute →
+  `192.0.2.10:22`. Unit на compute установлен продуктовым `setup --apply`;
+  он побайтово совпал с offline plan. Машинный SSH exec отклонён с exit `255`.
+- После ручного останова и повторного `setup --apply` с результатом no-op
+  workstation всё ещё входил через тот же LAN SSH, но `dutkit connect` вернул
+  `5`. Gateway оставался здоровым с тем же PID.
+
+Два бинарника и compute unit имеют те же SHA-256, что в двухгостевом прогоне
+ниже. Tools image:
+`sha256:b9bdea6953739c6ce6d9350c113f4c6b7a8657e332e636b40997dc28370134fe`.
+Gateway и accounts подготовлены fixture, который установил сгенерированный
+gateway `sshd` fragment. Продуктовое provisioning gateway и исполнение
+generated NAT/co-location plans не входят в этот прогон.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase
@@ -24,8 +60,10 @@
 
 Gateway daemon, машинная и инженерная учётные записи и зависимости подготовлены
 fixture. Fixture установил точный сгенерированный `sshd` fragment на gateway;
-продуктового gateway apply здесь нет. Это проверка двухгостевого плеча LAN-01
-и engineer SSH из контейнера; workstation не является третьим LAN-гостем.
+продуктового gateway apply здесь нет. Это историческая проверка двухгостевого
+плеча LAN-01 и engineer SSH из контейнера; workstation не был третьим
+LAN-гостем. Для повторения именно этой конфигурации команда ниже относится
+к версии harness `7672262`.
 
 | Артефакт | SHA-256 |
 |---|---|

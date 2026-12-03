@@ -1,4 +1,4 @@
-"""Two-VM LAN fixture runner; the workstation is the networkless tools container."""
+"""Three Debian guests on a private QEMU Ethernet LAN."""
 import hashlib
 import json
 import os
@@ -12,19 +12,34 @@ from lan_guest import LAN
 
 
 HOSTS = {
-    "gateway": (2222, (19010, 19020)),
-    "compute": (2223, (19020, 19010)),
+    "gateway": 2222,
+    "compute": 2223,
+    "workstation": 2224,
 }
+LAN_PORTS = {"compute": 19020, "workstation": 19030}
+
+
+def lan_network(role):
+    # The gateway QEMU process is the Ethernet hub, including its own NIC.
+    # Both external hub ports listen only on the networkless container loopback.
+    if role == "gateway":
+        args = ["-netdev", "hubport,id=lan,hubid=0"]
+        for peer, port in LAN_PORTS.items():
+            args.extend(["-netdev", f"socket,id=socket_{peer},listen=127.0.0.1:{port}",
+                         "-netdev", f"hubport,id=hub_{peer},hubid=0,netdev=socket_{peer}"])
+    else:
+        args = ["-netdev", f"socket,id=lan,connect=127.0.0.1:{LAN_PORTS[role]}"]
+    return args + ["-device", f"virtio-net-pci,netdev=lan,mac={LAN[role][1]}"]
 
 
 class Guest:
     def __init__(self, role):
         self.role = role
-        self.port, lan_ports = HOSTS[role]
+        self.port = HOSTS[role]
         self.directory = Path("/fixture") / role
         self.directory.mkdir(mode=0o700)
         self.nonce = h.seed_guest(self.directory, self.port, f"dutkit-{role}")
-        self.qemu = h.qemu_command(self.directory, self.port, lan_ports, LAN[role][1])
+        self.qemu = h.qemu_command(self.directory, self.port) + lan_network(role)
         self.ssh = h.ssh_command(self.directory, self.port)
         self.options = self.ssh[1:-1]
         self.options[self.options.index("-p")] = "-P"
@@ -68,29 +83,46 @@ def install_package_inputs(compute):
     return {entry["file"]: entry["sha256"] for entry in index}
 
 
+def wait_for_hub(process):
+    # A probe connection would take one of QEMU's two data connections.
+    endpoints = {f"0100007F:{port:04X}" for port in LAN_PORTS.values()}
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and process.poll() is None:
+        with Path("/proc/net/tcp").open() as table:
+            next(table)
+            listeners = {fields[1] for line in table if (fields := line.split())[3] == "0A"}
+        if endpoints <= listeners:
+            return
+        time.sleep(0.05)
+    raise RuntimeError("private QEMU Ethernet hub did not open its loopback sockets")
+
+
 def inside_lan():
     h.require_container()
     os.umask(0o077)
-    report = {"ok": False, "phase": "seed", "scope": "Debian13-TCG-two-guest-LAN-01"}
+    report = {"ok": False, "phase": "seed", "scope": "Debian13-TCG-three-guest-LAN-01"}
     vms = {}
     try:
-        gateway, compute = (Guest(role) for role in HOSTS)
+        guests = {role: Guest(role) for role in HOSTS}
+        gateway, compute, workstation = (guests[role] for role in HOSTS)
         report["boot"] = {}
         report["phase"] = "boot"
-        for guest in (gateway, compute):
+        for guest in guests.values():
             with (guest.directory / "qemu.log").open("wb") as errors:
                 vms[guest.role] = (subprocess.Popen(guest.qemu, stdout=subprocess.DEVNULL, stderr=errors),
                                    time.monotonic())
+            if guest.role == "gateway":
+                wait_for_hub(vms[guest.role][0])
         identities = {}
-        for guest in (gateway, compute):
+        for guest in guests.values():
             record = report["boot"].setdefault(guest.role, {})
             vm, started = vms[guest.role]
             h.wait_for_guest(vm, record, guest.ssh, started)
             guest.provision_files()
             identities[guest.role] = guest.phase(guest.role, report)
-        assert identities["gateway"]["boot_id"] != identities["compute"]["boot_id"]
+        assert len({identity["boot_id"] for identity in identities.values()}) == len(guests)
         gateway_hashes = identities["gateway"]["binary_sha256"]
-        assert gateway_hashes == identities["compute"]["binary_sha256"]
+        assert all(gateway_hashes == identity["binary_sha256"] for identity in identities.values())
         report["phase"] = "fixture-inputs"
         machine_pub = compute.directory / "machine.pub"
         compute.from_guest("/home/dutkit/.ssh/vm_transport.pub", machine_pub)
@@ -98,9 +130,13 @@ def inside_lan():
         host_pin = gateway.directory / "gateway-known-hosts"
         host_pin.write_text(LAN["gateway"][0] + " " + (gateway.directory / "host.pub").read_text())
         compute.to_guest((host_pin,), "/root/gateway-known-hosts")
-        engineer = compute.directory / "engineer"
-        h.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-lan-engineer", "-f", str(engineer)])
-        compute.to_guest((compute.directory / "engineer.pub",), "/root/engineer.pub")
+        engineer_pub = workstation.directory / "engineer.pub"
+        workstation.from_guest("/home/fixture_engineer/.ssh/interactive.pub", engineer_pub)
+        assert engineer_pub.read_bytes().split()[:2] != machine_pub.read_bytes().split()[:2]
+        compute.to_guest((engineer_pub,), "/root/engineer.pub")
+        compute_pin = workstation.directory / "compute-known-hosts"
+        compute_pin.write_text(LAN["compute"][0] + " " + (compute.directory / "host.pub").read_text())
+        workstation.to_guest((compute_pin,), "/root/compute-known-hosts")
         package_hashes = install_package_inputs(compute)
         gateway_status = gateway.phase("gateway-start", report)
         token = gateway.directory / "alice.token"
@@ -109,26 +145,21 @@ def inside_lan():
         token.unlink()
         compute_status = compute.phase("compute-start", report)
         assert compute_status["fixture_packages"]["sha256"] == package_hashes
-        report["phase"] = "workstation-engineer-ssh"
-        workstation = h.ssh_command(compute.directory, compute.port, "fixture_engineer", "engineer")
-        client = "~/dutkit --endpoint http://127.0.0.1:28765 --token-file ~/alice.token --output json"
-        connected = json.loads(h.run(workstation + [f"{client} connect"]).stdout)
-        inventory = json.loads(h.run(workstation + [f"{client} devices list"]).stdout)
-        assert connected["ok"] and connected["data"]["mcp_compatible"]
-        assert inventory["ok"] and len(inventory["data"]) == 1
+        workstation_status = workstation.phase("workstation-connect", report)
         repeated = compute.phase("compute-stop-repeat", report)
+        workstation_stopped = workstation.phase("workstation-after-stop", report)
         final_gateway = gateway.phase("gateway-still-running", report)
         assert final_gateway["healthy"] and final_gateway["gateway_pid"] == gateway_status.pop("gateway_pid")
-        report["guest"] = {"ok": True, "binary_sha256": gateway_hashes, "two_guest_lan_01": {
+        report["guest"] = {"ok": True, "binary_sha256": gateway_hashes, "three_guest_lan_01": {
             "verified": True, "distinct_boots": True, "gateway": gateway_status, "compute": compute_status,
             "systemd": {role: identity["systemd"] for role, identity in identities.items()},
-            "workstation_engineer_ssh": True, "workstation_inventory_count": len(inventory["data"]),
+            "workstation": workstation_status, "workstation_after_stop": workstation_stopped,
             "gateway_stayed_healthy_with_same_pid": True, "after_manual_stop": repeated,
         }}
         report["phase"] = "complete"
         report["ok"] = True
     except Exception as error:
-        report["error"] = type(error).__name__ + ": two-guest LAN acceptance failed"
+        report["error"] = type(error).__name__ + ": three-guest LAN acceptance failed"
         # harness.py runs as __main__; this function imports its helper module.
         if isinstance(error, h.ToolFailure):
             report["failed_command"] = error.details
@@ -142,7 +173,7 @@ def inside_lan():
             except subprocess.TimeoutExpired:
                 vm.kill()
                 vm.wait(timeout=5)
-        report["qemu_stopped"] = len(vms) == 2 and all(vm.poll() is not None for vm, _ in vms.values())
+        report["qemu_stopped"] = len(vms) == len(HOSTS) and all(vm.poll() is not None for vm, _ in vms.values())
         if not report["qemu_stopped"]:
             report["ok"] = False
         Path("/fixture/report.json").write_text(json.dumps(report, indent=2) + "\n")

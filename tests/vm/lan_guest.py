@@ -1,4 +1,4 @@
-"""Fixture phases for the isolated two-guest LAN. Run only inside a marked VM."""
+"""Fixture phases for the isolated three-guest LAN. Run only inside a marked VM."""
 import hashlib
 import json
 import sys
@@ -14,6 +14,7 @@ from guest import (
 LAN = {
     "gateway": ("192.0.2.10", "52:54:00:da:00:10"),
     "compute": ("192.0.2.20", "52:54:00:da:00:20"),
+    "workstation": ("192.0.2.30", "52:54:00:da:00:30"),
 }
 UNIT_PATH = Path("/etc/systemd/system") / TRANSPORT_UNIT
 POLICY_PATH = Path("/etc/ssh/sshd_config.d/50-dutkit-vmlan.conf")
@@ -66,7 +67,7 @@ def prepare(role):
     topology = (transport_topology(compute_only=True)
                 .replace('ssh_address = "127.0.0.1"', f'ssh_address = "{LAN["gateway"][0]}"', 1)
                 .replace('ssh_address = "127.0.0.1"', f'ssh_address = "{LAN["compute"][0]}"', 1)
-                .replace('ssh_address = "127.0.0.1"', 'ssh_address = "192.0.2.30"', 1))
+                .replace('ssh_address = "127.0.0.1"', f'ssh_address = "{LAN["workstation"][0]}"', 1))
     write(FIXTURE / "topology.toml", topology.encode(), 0o600, 10001)
     write(ROOT_TOPOLOGY, topology.encode(), 0o600)
     if role == "compute":
@@ -77,6 +78,13 @@ def prepare(role):
         own(ssh, 0o700)
         call(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-guest-transport",
               "-f", str(ssh / "vm_transport")], user=True)
+    if role == "workstation":
+        user("fixture_engineer", 10003, "/bin/sh")
+        ssh = Path("/home/fixture_engineer/.ssh")
+        ssh.mkdir()
+        own(ssh, 0o700, 10003)
+        call(["runuser", "-u", "fixture_engineer", "--", "ssh-keygen", "-q", "-t", "ed25519",
+              "-N", "", "-C", "synthetic-lan-engineer", "-f", str(ssh / "interactive")])
     return {"role": role, "address": ip, "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
             "systemd": call(["systemctl", "--version"]).stdout.decode().splitlines()[0],
             "binary_sha256": {name: sha(FIXTURE / name) for name in ("dutkit", "dutkitd")}}
@@ -174,6 +182,46 @@ def repeat_stopped():
             "files_unchanged": True, "mcp_unreachable_after_stop": True}
 
 
+def workstation_connect(stopped=False):
+    host_key = Path("/root/compute-known-hosts")
+    known_hosts = Path("/home/fixture_engineer/.ssh/known_hosts")
+    if not stopped:
+        write(known_hosts, host_key.read_bytes(), 0o600, 10003)
+    plan = cli("setup", "--plan", "--topology", str(FIXTURE / "topology.toml"), "--host", "workstation")["data"]
+    steps = [step for step in plan["steps"] if step["kind"] == "ssh"]
+    assert len(steps) == 1
+    step = steps[0]
+    assert step["initiator"] == "workstation" and step["target"] == "compute"
+    assert step["interactive"] and step["jump"] is None and not step["forwards"]
+    args = step["arguments"]
+    assert args[-1] == "fixture_engineer@192.0.2.20" and args[args.index("-p") + 1] == "22"
+    assert args[args.index("-i") + 1] == "/home/fixture_engineer/.ssh/interactive"
+    client = "~/dutkit --endpoint http://127.0.0.1:28765 --token-file ~/alice.token --output json"
+    remote = f"""set -e; printf '%s\\n' "$SSH_CONNECTION"; id -u; hostname; {client} connect"""
+    if not stopped:
+        remote += f"; {client} devices list"
+    result = call(["runuser", "-u", "fixture_engineer", "--", "ssh", *args, remote],
+                  expected=5 if stopped else 0)
+    connection, uid, hostname, *responses = result.stdout.decode().splitlines()
+    source, source_port, destination, port = connection.split()
+    assert source == LAN["workstation"][0] and 0 < int(source_port) <= 65535
+    assert destination == LAN["compute"][0] and port == "22"
+    assert uid == "10003" and hostname == "dutkit-compute"
+    report = {"generated_engineer_argv": True, "source": source, "destination": f"{destination}:{port}",
+              "compute_engineer_uid": int(uid)}
+    if stopped:
+        assert not responses
+        report["mcp_unreachable_exit"] = result.returncode
+    else:
+        connected, inventory = map(json.loads, responses)
+        assert connected["ok"] and connected["data"]["mcp_compatible"]
+        assert connected["data"]["tool_count"] > 0
+        assert inventory["ok"] and len(inventory["data"]) == 1
+        report.update(mcp_compatible=True, mcp_tool_count=connected["data"]["tool_count"],
+                      inventory_count=len(inventory["data"]))
+    return report
+
+
 def main():
     import os
     os.umask(0o077)
@@ -186,6 +234,8 @@ def main():
     else:
         result = {"gateway-start": start_gateway, "compute-start": lambda: start_compute(nonce),
                   "compute-stop-repeat": repeat_stopped,
+                  "workstation-connect": workstation_connect,
+                  "workstation-after-stop": lambda: workstation_connect(stopped=True),
                   "gateway-still-running": lambda: {
                       "gateway_pid": call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout.decode().strip(),
                       "healthy": cli("health")["data"]["backend"] == "mock",

@@ -95,7 +95,7 @@ def isolated_container(record):
             and host.get("NanoCpus") == 2_000_000_000 and host.get("PidsLimit") == 256)
 
 
-def qemu_command(directory="/fixture", ssh_port=2222, lan_ports=None, mac=None):
+def qemu_command(directory="/fixture", ssh_port=2222):
     return ["qemu-system-x86_64", "-accel", "tcg", "-cpu", "max", "-m", "768", "-smp", "2",
             "-display", "none", "-serial", f"file:{directory}/serial.log", "-monitor",
             f"unix:{directory}/monitor.sock,server=on,wait=off",
@@ -107,11 +107,7 @@ def qemu_command(directory="/fixture", ssh_port=2222, lan_ports=None, mac=None):
             "-device", "virtio-blk-pci,drive=seed", "-netdev",
             f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{ssh_port}-:22",
             "-device", "virtio-net-pci,netdev=net0",
-            "-object", "rng-builtin,id=rng0", "-device", "virtio-rng-pci,rng=rng0",
-            *([] if lan_ports is None else [
-                "-netdev", f"socket,id=lan,udp=127.0.0.1:{lan_ports[1]},localaddr=127.0.0.1:{lan_ports[0]}",
-                "-device", f"virtio-net-pci,netdev=lan,mac={mac}",
-            ])]
+            "-object", "rng-builtin,id=rng0", "-device", "virtio-rng-pci,rng=rng0"]
 
 
 def ssh_command(directory="/fixture", port=2222, login="root", key="client"):
@@ -398,10 +394,10 @@ def main():
     parser.add_argument("--upgrade-fixtures", type=Path,
                         help="run the private upgrade suite with two independently signed frozen pairs")
     parser.add_argument("--lan-01", action="store_true",
-                        help="require actual compute setup on a two-guest isolated LAN")
+                        help="require actual compute setup on a three-guest isolated LAN")
     args = parser.parse_args()
     if args.lan_01 and (args.upgrade_fixtures or args.require_os_setup or args.require_os_uninstall):
-        parser.error("two-guest LAN acceptance uses a separate run")
+        parser.error("three-guest LAN acceptance uses a separate run")
     if args.upgrade_fixtures is not None and (args.require_os_setup or args.require_os_uninstall):
         parser.error("release switch acceptance uses a separate guest run")
     os.umask(0o077)
@@ -414,7 +410,7 @@ def main():
               "allowed_guest_mirror_url": GUEST_MIRROR_URL,
               "require_os_setup": args.require_os_setup,
               "require_os_uninstall": args.require_os_uninstall,
-              "require_two_guest_lan": args.lan_01,
+              "require_three_guest_lan": args.lan_01,
               "not_verified": ["full-os-installer", "compute-os-setup", "generated-unit-execution", "release-trust",
                                "physical-hardware", "udev-device-behavior", "ARM", "full-stage-E"]}
     created = False
@@ -473,13 +469,12 @@ def main():
             raise RuntimeError("VM acceptance failed")
         if report["vm"]["guest"]["binary_sha256"] != report["binary_sha256"]:
             raise RuntimeError("guest binary hashes do not match frozen inputs")
-        if args.lan_01 and report["vm"]["guest"].get("two_guest_lan_01", {}).get("verified") is not True:
-            raise RuntimeError("required two-guest LAN-01 acceptance was not exercised")
+        if args.lan_01 and report["vm"]["guest"].get("three_guest_lan_01", {}).get("verified") is not True:
+            raise RuntimeError("required three-guest LAN-01 acceptance was not exercised")
         if args.lan_01:
             for case in ("generated-unit-execution", "compute-os-setup"):
                 report["not_verified"].remove(case)
-            report["not_verified"].extend(("workstation-on-the-guest-LAN", "product-gateway-provisioning",
-                                           "distributed-NAT-or-co-location"))
+            report["not_verified"].extend(("product-gateway-provisioning", "distributed-NAT-or-co-location"))
         if report["vm"]["guest"].get("generated_transport", {}).get("byte_exact_generated_files") is True:
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("distributed-generated-unit-deployment")

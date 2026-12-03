@@ -400,21 +400,27 @@ class Guards(unittest.TestCase):
         self.assertEqual(args[args.index("-display") + 1], "none")
         self.assertIn("-nodefaults", args)
 
-    def test_two_guest_lan_uses_reciprocal_container_loopback_sockets(self):
+    def test_three_guest_lan_uses_only_container_loopback_hub_sockets(self):
         import lan
         from lan_guest import LAN
 
-        for role, expected_port in (("gateway", 2222), ("compute", 2223)):
-            self.assertEqual(lan.HOSTS[role][0], expected_port)
-            local, peer = lan.HOSTS[role][1]
-            args = harness.qemu_command(f"/fixture/{role}", expected_port, (local, peer), LAN[role][1])
-            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "-netdev"], [
-                f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{expected_port}-:22",
-                f"socket,id=lan,udp=127.0.0.1:{peer},localaddr=127.0.0.1:{local}",
-            ])
+        self.assertEqual(lan.HOSTS, {"gateway": 2222, "compute": 2223, "workstation": 2224})
+        for role, port in lan.HOSTS.items():
+            args = harness.qemu_command(f"/fixture/{role}", port) + lan.lan_network(role)
+            self.assertIn(f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{port}-:22", args)
+            self.assertIn(f"virtio-net-pci,netdev=lan,mac={LAN[role][1]}", args)
             self.assertIn(f"file=/fixture/{role}/overlay.qcow2,if=none,id=os,format=qcow2", args)
             self.assertFalse(any("/dev/" in arg for arg in args))
-        self.assertEqual(lan.HOSTS["gateway"][1], tuple(reversed(lan.HOSTS["compute"][1])))
+        self.assertEqual(lan.lan_network("gateway"), [
+            "-netdev", "hubport,id=lan,hubid=0",
+            "-netdev", "socket,id=socket_compute,listen=127.0.0.1:19020",
+            "-netdev", "hubport,id=hub_compute,hubid=0,netdev=socket_compute",
+            "-netdev", "socket,id=socket_workstation,listen=127.0.0.1:19030",
+            "-netdev", "hubport,id=hub_workstation,hubid=0,netdev=socket_workstation",
+            "-device", "virtio-net-pci,netdev=lan,mac=52:54:00:da:00:10",
+        ])
+        for role, port in (("compute", 19020), ("workstation", 19030)):
+            self.assertEqual(lan.lan_network(role)[:2], ["-netdev", f"socket,id=lan,connect=127.0.0.1:{port}"])
         args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", lan=True)
         self.assertIn("--network=none", args)
         self.assertEqual(args[-1], "--inside-lan")
