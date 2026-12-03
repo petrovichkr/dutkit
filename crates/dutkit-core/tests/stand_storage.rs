@@ -1,12 +1,12 @@
 use dutkit_core::{
     clock::Clock,
     config::Config,
-    gateway::{AccessContext, GatewayCore},
+    gateway::{AccessContext, ExchangeSpec, GatewayCore},
     policy::Role,
     resources::{DeviceCatalog, DeviceIdentity, ObservationState},
-    storage::{BlockReason, JournalError, SafetyJournal, StandLeaseState},
+    storage::{BlockReason, Completion, JobState, JournalError, SafetyJournal, StandLeaseState},
 };
-use dutkit_protocol::{AcquireRequest, Capability, ErrorCode, Id, TtlSeconds};
+use dutkit_protocol::{AcquireRequest, Capability, ErrorCode, Id, ReadLimit, TtlSeconds};
 use rusqlite::Connection;
 use std::{
     fs,
@@ -83,6 +83,491 @@ fn open(path: &Path, clock: TestClock) -> GatewayCore<TestClock> {
         core.observe(name, ready(name)).unwrap();
     }
     core
+}
+
+fn channel_catalog() -> DeviceCatalog {
+    let split = LEGACY_CONFIG.find("[[devices]]").unwrap();
+    let (_, devices) = LEGACY_CONFIG.split_at(split);
+    let (_, uart) = devices.split_once("[[devices]]").unwrap();
+    let uart = uart.split("[[devices]]").next().unwrap();
+    let config = format!(
+        "{}\n[[devices]]{}",
+        LEGACY_CONFIG,
+        uart.replace("bench-uart-01", "analyzer-uart")
+            .replace("bench-board-01", "analyzer")
+            .replace("REPLACE_WITH_APPROVED_ID", "ANALYZER_UART"),
+    )
+    .replace("schema_version = 1", "schema_version = 2")
+    .replace(
+        r#""read_logs", "approved_test_exchange""#,
+        r#""read_logs", "approved_test_exchange", "uart_stream""#,
+    );
+    let stands = STANDS.replace(
+        r#"id = "main""#,
+        "id = \"main\"\nuart_stream_principals = [\"alice\", \"bob\"]",
+    );
+    DeviceCatalog::from_config(&Config::parse(&format!("{config}{stands}")).unwrap())
+}
+
+fn open_channels(path: &Path, clock: TestClock) -> GatewayCore<TestClock> {
+    let catalog = channel_catalog();
+    let mut core = GatewayCore::open_stand(path, channel_catalog(), clock).unwrap();
+    for device in catalog.devices() {
+        let name = device.id().as_str();
+        core.observe(name, ready(name)).unwrap();
+    }
+    core
+}
+
+#[test]
+fn release_waits_for_stop_on_both_open_and_opening_interfaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = open_channels(&dir.path().join("stand.sqlite"), TestClock::default());
+    let alice = context("alice", Role::Tester);
+    let bob = context("bob", Role::Tester);
+    let observer = context("alice", Role::Observer);
+    let main = id("main");
+    let uart = id("bench-uart-01");
+    let analyzer = id("analyzer-uart");
+    let lease = core.stand_acquire(&alice, &main, ttl(15)).unwrap().lease_id;
+    assert_eq!(
+        core.stand_channel_opening(&bob, &lease, &uart),
+        Err(ErrorCode::Forbidden.into())
+    );
+    assert_eq!(
+        core.stand_channel_opening(&observer, &lease, &uart),
+        Err(ErrorCode::Forbidden.into())
+    );
+    let open = core.stand_channel_opening(&alice, &lease, &uart).unwrap();
+    core.stand_channel_opened(&alice, &open).unwrap();
+    assert_eq!(
+        core.stand_channel_opening(&alice, &lease, &uart),
+        Err(ErrorCode::Busy.into())
+    );
+    let opening = core
+        .stand_channel_opening(&alice, &lease, &analyzer)
+        .unwrap();
+    assert_eq!(
+        core.stand_release(&alice, &lease).unwrap().state,
+        StandLeaseState::Revoking
+    );
+    let revoking = core.stand_release(&observer, &lease).unwrap();
+    assert_eq!(revoking.state, StandLeaseState::Revoking);
+    assert_eq!(revoking.expires_in, Duration::ZERO);
+    assert_eq!(
+        core.stand_current(&observer, &main).unwrap(),
+        Some(revoking)
+    );
+    assert!(core.get_device(&bob, &uart).unwrap().leased);
+    assert_eq!(
+        core.stand_channel_opened(&alice, &opening),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+    assert_eq!(
+        core.stand_channel_authorize(&alice, &open),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+    let due = core.stand_tick().unwrap();
+    assert_eq!(due.len(), 2);
+    assert!(due.iter().all(|candidate| candidate.stop_required));
+    core.stand_channel_confirm_stopped(&open).unwrap();
+    assert_eq!(
+        core.stand_acquire(&bob, &main, ttl(15)),
+        Err(ErrorCode::Busy.into())
+    );
+    assert!(core.stand_acquire(&bob, &id("spare"), ttl(15)).is_ok());
+    core.stand_channel_confirm_stopped(&opening).unwrap();
+    assert_eq!(
+        core.stand_release(&observer, &lease).unwrap().state,
+        StandLeaseState::Released
+    );
+    let successor = core.stand_acquire(&bob, &main, ttl(15)).unwrap().lease_id;
+    assert!(core.stand_channel_opening(&bob, &successor, &uart).is_ok());
+    assert_eq!(
+        core.stand_channel_opening(&alice, &lease, &uart),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+}
+
+#[test]
+fn reconnect_and_renew_do_not_accept_stale_channel_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = TestClock::default();
+    let mut core = open_channels(&dir.path().join("stand.sqlite"), clock.clone());
+    let alice = context("alice", Role::Tester);
+    let bob = context("bob", Role::Tester);
+    let main = id("main");
+    let uart = id("bench-uart-01");
+    let lease = core.stand_acquire(&alice, &main, ttl(15)).unwrap().lease_id;
+    let old = core.stand_channel_opening(&alice, &lease, &uart).unwrap();
+    core.stand_channel_closing(&old).unwrap();
+    assert_eq!(
+        core.stand_channel_authorize(&alice, &old),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+    assert_eq!(
+        core.stand_channel_opening(&alice, &lease, &uart),
+        Err(ErrorCode::Busy.into())
+    );
+    core.stand_channel_confirm_stopped(&old).unwrap();
+    let current = core.stand_channel_opening(&alice, &lease, &uart).unwrap();
+    assert_ne!(old, current);
+    core.stand_channel_confirm_stopped(&old).unwrap();
+    core.stand_channel_revoke(&old).unwrap();
+    core.stand_channel_uncertain(&old).unwrap();
+    assert_eq!(
+        core.stand_channel_authorize(&alice, &old),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+    core.stand_channel_opened(&alice, &current).unwrap();
+
+    clock.0.store(14, Ordering::SeqCst);
+    core.stand_renew(&alice, &lease, ttl(15)).unwrap();
+    clock.0.store(15, Ordering::SeqCst);
+    assert!(!core.stand_tick().unwrap()[0].stop_required);
+    core.stand_channel_authorize(&alice, &current).unwrap();
+    clock.0.store(29, Ordering::SeqCst);
+    assert_eq!(
+        core.stand_current(&alice, &main).unwrap().unwrap().state,
+        StandLeaseState::Revoking
+    );
+    assert_eq!(
+        core.stand_renew(&alice, &lease, ttl(15)),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+    assert_eq!(
+        core.stand_channel_authorize(&alice, &current),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+    assert!(core.stand_tick().unwrap()[0].stop_required);
+    assert_eq!(
+        core.stand_acquire(&bob, &main, ttl(15)),
+        Err(ErrorCode::Busy.into())
+    );
+    core.stand_channel_confirm_stopped(&current).unwrap();
+    assert_eq!(
+        core.stand_get(&alice, &lease).unwrap().state,
+        StandLeaseState::Expired
+    );
+    assert!(core.stand_acquire(&bob, &main, ttl(15)).is_ok());
+}
+
+#[test]
+fn matching_channel_sequences_in_another_journal_do_not_supply_stop_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let alice = context("alice", Role::Tester);
+    let main = id("main");
+    let uart = id("bench-uart-01");
+    let mut source = open_channels(&dir.path().join("source.sqlite"), TestClock::default());
+    let mut target = open_channels(&dir.path().join("target.sqlite"), TestClock::default());
+    let source_lease = source.stand_acquire(&alice, &main, ttl(15)).unwrap();
+    let target_lease = target.stand_acquire(&alice, &main, ttl(15)).unwrap();
+    assert_eq!(source_lease, target_lease);
+    let foreign = source
+        .stand_channel_opening(&alice, &source_lease.lease_id, &uart)
+        .unwrap();
+    let local = target
+        .stand_channel_opening(&alice, &target_lease.lease_id, &uart)
+        .unwrap();
+    assert_ne!(foreign, local);
+    target
+        .stand_release(&alice, &target_lease.lease_id)
+        .unwrap();
+    assert_eq!(
+        target.stand_channel_confirm_stopped(&foreign),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+    assert_eq!(
+        target
+            .stand_get(&alice, &target_lease.lease_id)
+            .unwrap()
+            .state,
+        StandLeaseState::Revoking
+    );
+    target.stand_channel_confirm_stopped(&local).unwrap();
+    assert_eq!(
+        target
+            .stand_get(&alice, &target_lease.lease_id)
+            .unwrap()
+            .state,
+        StandLeaseState::Released
+    );
+}
+
+#[test]
+fn credential_and_generation_revocation_keep_the_whole_stand_reserved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = open_channels(&dir.path().join("stand.sqlite"), TestClock::default());
+    let alice = context("alice", Role::Tester);
+    let bob = context("bob", Role::Tester);
+    let main = id("main");
+    let uart = id("bench-uart-01");
+    for credential_lost in [true, false] {
+        let lease = core.stand_acquire(&alice, &main, ttl(15)).unwrap();
+        let permit = core
+            .stand_channel_opening(&alice, &lease.lease_id, &uart)
+            .unwrap();
+        core.stand_channel_opened(&alice, &permit).unwrap();
+        if credential_lost {
+            core.stand_channel_revoke(&permit).unwrap();
+        } else {
+            core.observe("analyzer-uart", ready("replacement")).unwrap();
+        }
+        assert_eq!(
+            core.stand_get(&alice, &lease.lease_id).unwrap().state,
+            StandLeaseState::Revoking
+        );
+        assert_eq!(
+            core.stand_acquire(&bob, &main, ttl(15)),
+            Err(ErrorCode::Busy.into())
+        );
+        core.stand_channel_confirm_stopped(&permit).unwrap();
+        assert_eq!(
+            core.stand_get(&alice, &lease.lease_id).unwrap().state,
+            StandLeaseState::Revoked
+        );
+    }
+}
+
+#[test]
+fn unknown_stop_and_unconfirmed_restart_block_every_group() {
+    for state_at_restart in ["opening", "open", "closing", "revoking", "uncertain"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stand.sqlite");
+        let alice = context("alice", Role::Tester);
+        let bob = context("bob", Role::Tester);
+        let main = id("main");
+        let uart = id("bench-uart-01");
+        let (lease, permit) = {
+            let mut core = open_channels(&path, TestClock::default());
+            let lease = core.stand_acquire(&alice, &main, ttl(15)).unwrap().lease_id;
+            let permit = core.stand_channel_opening(&alice, &lease, &uart).unwrap();
+            if state_at_restart == "open" {
+                core.stand_channel_opened(&alice, &permit).unwrap();
+            }
+            if state_at_restart == "revoking" {
+                core.stand_release(&alice, &lease).unwrap();
+            }
+            if state_at_restart == "closing" {
+                core.stand_channel_closing(&permit).unwrap();
+            }
+            if state_at_restart == "uncertain" {
+                let other = core
+                    .stand_channel_opening(&alice, &lease, &id("analyzer-uart"))
+                    .unwrap();
+                core.stand_channel_uncertain(&permit).unwrap();
+                assert_eq!(
+                    core.stand_channel_confirm_stopped(&permit),
+                    Err(ErrorCode::OutcomeUnknown.into())
+                );
+                let due = core.stand_tick().unwrap();
+                assert_eq!(due.len(), 1);
+                assert_eq!(due[0].permit, other);
+                assert!(due[0].stop_required);
+                core.stand_channel_confirm_stopped(&other).unwrap();
+                assert_eq!(
+                    core.stand_release(&alice, &lease).unwrap().state,
+                    StandLeaseState::RecoveryRequired
+                );
+            }
+            (lease, permit)
+        };
+        let mut core = open_channels(&path, TestClock::default());
+        assert_eq!(
+            core.stand_current(&alice, &main).unwrap().unwrap().state,
+            StandLeaseState::RecoveryRequired,
+            "{state_at_restart}"
+        );
+        assert_eq!(
+            core.stand_release(&alice, &lease).unwrap().state,
+            StandLeaseState::RecoveryRequired
+        );
+        assert_eq!(
+            core.stand_channel_confirm_stopped(&permit),
+            Err(ErrorCode::LeaseExpired.into())
+        );
+        for device in [uart, id("analyzer-uart")] {
+            assert!(
+                core.get_device(&bob, &device)
+                    .unwrap()
+                    .reconciliation_required
+            );
+        }
+        assert_eq!(
+            core.stand_acquire(&bob, &main, ttl(15)),
+            Err(ErrorCode::OutcomeUnknown.into())
+        );
+        assert!(core.stand_acquire(&bob, &id("spare"), ttl(15)).is_ok());
+    }
+}
+
+#[test]
+fn failed_stop_commit_disables_admission_and_preserves_crash_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stand.sqlite");
+    let alice = context("alice", Role::Tester);
+    let bob = context("bob", Role::Tester);
+    let main = id("main");
+    drop(open_channels(&path, TestClock::default()));
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER fail_stop BEFORE UPDATE OF state ON stand_channels
+             WHEN NEW.state = 'stopped' BEGIN SELECT RAISE(ABORT, 'fixture'); END;",
+        )
+        .unwrap();
+    let mut core = open_channels(&path, TestClock::default());
+    let lease = core.stand_acquire(&alice, &main, ttl(15)).unwrap().lease_id;
+    let permit = core
+        .stand_channel_opening(&alice, &lease, &id("bench-uart-01"))
+        .unwrap();
+    core.stand_release(&alice, &lease).unwrap();
+    assert_eq!(
+        core.stand_channel_confirm_stopped(&permit),
+        Err(JournalError::Unavailable)
+    );
+    assert_eq!(
+        core.stand_acquire(&bob, &main, ttl(15)),
+        Err(JournalError::Unavailable)
+    );
+    assert_eq!(
+        core.stand_channel_authorize(&alice, &permit),
+        Err(JournalError::Unavailable)
+    );
+    drop(core);
+    assert!(
+        Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE stand_leases SET state = 'restarted', revoke_target = NULL",
+                [],
+            )
+            .is_err()
+    );
+    let mut recovered = open_channels(&path, TestClock::default());
+    assert_eq!(
+        recovered.stand_get(&alice, &lease).unwrap().state,
+        StandLeaseState::RecoveryRequired
+    );
+    assert_eq!(
+        recovered.stand_acquire(&bob, &main, ttl(15)),
+        Err(ErrorCode::OutcomeUnknown.into())
+    );
+}
+
+#[test]
+fn revocation_cancels_old_exchange_queue_and_denies_old_log_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stand.sqlite");
+    let mut core = open_channels(&path, TestClock::default());
+    let alice = context("alice", Role::Tester);
+    let bob = context("bob", Role::Tester);
+    let main = id("main");
+    let uart = id("bench-uart-01");
+    let lease = core.stand_acquire(&alice, &main, ttl(15)).unwrap().lease_id;
+    let mut spec = ExchangeSpec {
+        device_id: uart.clone(),
+        lease_id: lease.clone(),
+        test_profile_id: id("fixed-profile"),
+        timeout_ms: 100,
+        idempotency_key: id("fixed-key"),
+    };
+    let queued = core.queue_exchange(&alice, &spec).unwrap().job;
+    assert_eq!(
+        core.stand_channel_opening(&alice, &lease, &uart),
+        Err(ErrorCode::Busy.into())
+    );
+    core.start_exchange(&alice, &queued.id).unwrap();
+    let other = core
+        .stand_channel_opening(&alice, &lease, &id("analyzer-uart"))
+        .unwrap();
+    let conflicting = ExchangeSpec {
+        device_id: other.device_id().clone(),
+        idempotency_key: id("never-queued"),
+        ..spec.clone()
+    };
+    assert_eq!(
+        core.queue_exchange(&alice, &conflicting),
+        Err(ErrorCode::Busy.into())
+    );
+    let limit = ReadLimit::try_from(1).unwrap();
+    core.with_log_access(&alice, uart.as_str(), &lease, limit, || ())
+        .unwrap();
+    core.stand_release(&alice, &lease).unwrap();
+    assert_eq!(
+        core.job(&alice, &queued.id).unwrap().state,
+        JobState::Canceled
+    );
+    assert_eq!(
+        core.dispatch_exchange(&alice, &queued.id, || panic!("stale work ran")),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+    assert_eq!(
+        core.with_log_access(&alice, uart.as_str(), &lease, limit, || panic!(
+            "stale log read ran"
+        )),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+    assert!(core.active_log_leases().unwrap().is_empty());
+    core.stand_channel_confirm_stopped(&other).unwrap();
+    let replay = core.queue_exchange(&alice, &spec).unwrap();
+    assert!(!replay.created);
+    assert_eq!(replay.job.id, queued.id);
+    spec.lease_id = core.stand_acquire(&bob, &main, ttl(15)).unwrap().lease_id;
+    assert_eq!(
+        core.queue_exchange(&alice, &spec),
+        Err(ErrorCode::InvalidArgument.into())
+    );
+    assert_eq!(
+        core.with_log_access(&bob, uart.as_str(), &lease, limit, || panic!(
+            "foreign log read ran"
+        )),
+        Err(ErrorCode::Forbidden.into())
+    );
+}
+
+#[test]
+fn uncertain_exchange_stops_admission_on_other_uart_and_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stand.sqlite");
+    let mut core = open_channels(&path, TestClock::default());
+    let alice = context("alice", Role::Tester);
+    let bob = context("bob", Role::Tester);
+    let main = id("main");
+    let lease = core.stand_acquire(&alice, &main, ttl(15)).unwrap().lease_id;
+    let uart = core
+        .stand_channel_opening(&alice, &lease, &id("bench-uart-01"))
+        .unwrap();
+    let spec = ExchangeSpec {
+        device_id: id("analyzer-uart"),
+        lease_id: lease.clone(),
+        test_profile_id: id("fixed-profile"),
+        timeout_ms: 100,
+        idempotency_key: id("fixed-key"),
+    };
+    let job = core.queue_exchange(&alice, &spec).unwrap().job;
+    core.start_exchange(&alice, &job.id).unwrap();
+    let result = core
+        .dispatch_exchange(&alice, &job.id, || Completion::Uncertain)
+        .unwrap();
+    assert_eq!(result.state, JobState::OutcomeUnknown);
+    assert_eq!(
+        core.stand_channel_authorize(&alice, &uart),
+        Err(ErrorCode::OutcomeUnknown.into())
+    );
+    assert!(core.stand_tick().unwrap()[0].stop_required);
+    core.stand_channel_confirm_stopped(&uart).unwrap();
+    drop(core);
+    let mut recovered = open_channels(&path, TestClock::default());
+    assert_eq!(
+        recovered.stand_get(&alice, &lease).unwrap().state,
+        StandLeaseState::RecoveryRequired
+    );
+    assert_eq!(
+        recovered.stand_acquire(&bob, &main, ttl(15)),
+        Err(ErrorCode::OutcomeUnknown.into())
+    );
+    assert_eq!(recovered.queue_exchange(&alice, &spec).unwrap().job, result);
 }
 
 #[test]
@@ -486,6 +971,26 @@ fn schema_and_registration_mismatches_leave_existing_database_bytes_unchanged() 
         Err(JournalError::RegistryChanged)
     ));
     assert_eq!(fs::read(&stand).unwrap(), original);
+}
+
+#[test]
+fn metadata_only_stand_layout_is_not_implicitly_upgraded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("metadata-only.sqlite");
+    drop(open(&path, TestClock::default()));
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DROP TRIGGER require_stand_stop_before_retirement; DROP TABLE stand_channels;",
+        )
+        .unwrap();
+    let original = fs::read(&path).unwrap();
+    assert_eq!(&original[60..64], &4_i32.to_be_bytes());
+    assert!(matches!(
+        GatewayCore::open_stand(&path, stand_catalog(STANDS), TestClock::default()),
+        Err(JournalError::IncompatibleDatabase)
+    ));
+    assert_eq!(fs::read(path).unwrap(), original);
 }
 
 #[test]

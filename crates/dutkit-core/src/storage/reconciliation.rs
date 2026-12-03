@@ -92,7 +92,7 @@ impl SafetyJournal {
     pub fn plan_reconciliation(&self, group_id: &str) -> Result<ReconciliationPlan, JournalError> {
         let block = self.blocked_group(group_id)?.ok_or(ErrorCode::NotFound)?;
         Ok(ReconciliationPlan {
-            scope: self.reconciliation_scope.clone(),
+            scope: self.runtime_scope.clone(),
             epoch: self.epoch,
             block,
         })
@@ -116,7 +116,7 @@ impl SafetyJournal {
         evidence: MockStopEvidence,
     ) -> Result<BlockRecord, JournalError> {
         let started = Instant::now();
-        if !Arc::ptr_eq(&self.reconciliation_scope, &plan.scope)
+        if !Arc::ptr_eq(&self.runtime_scope, &plan.scope)
             || self.epoch != plan.epoch
             || !plan.matches(&confirmation.plan)
             || !plan.matches(&evidence.plan)

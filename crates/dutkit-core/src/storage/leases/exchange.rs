@@ -75,11 +75,12 @@ impl<C: Clock> GatewayCore<C> {
                     now,
                     started,
                 };
-                checks.validate(
+                checks.validate_data(
                     &tx,
+                    self.journal.stand_mode,
                     context,
                     &spec.lease_id,
-                    Some(spec.device_id.as_str()),
+                    spec.device_id.as_str(),
                     Action::TestExchange,
                 )?;
                 let job = queue_in_transaction(
@@ -150,11 +151,12 @@ impl<C: Clock> GatewayCore<C> {
                     now,
                     started,
                 };
-                checks.validate(
+                checks.validate_data(
                     &tx,
+                    self.journal.stand_mode,
                     context,
                     &spec.lease_id,
-                    Some(spec.device_id.as_str()),
+                    spec.device_id.as_str(),
                     Action::TestExchange,
                 )?;
                 start_in_transaction(
@@ -200,11 +202,12 @@ impl<C: Clock> GatewayCore<C> {
                     now,
                     started,
                 };
-                let lease = checks.validate(
+                let deadline_ns = checks.validate_data(
                     &tx,
+                    self.journal.stand_mode,
                     context,
                     &spec.lease_id,
-                    Some(spec.device_id.as_str()),
+                    spec.device_id.as_str(),
                     Action::TestExchange,
                 )?;
                 require_state(&job, JobState::Running)?;
@@ -212,7 +215,7 @@ impl<C: Clock> GatewayCore<C> {
                 if changed != 1 {
                     return Err(ErrorCode::OutcomeUnknown.into());
                 }
-                Ok(lease.deadline_ns)
+                Ok(deadline_ns)
             })();
             commit_domain(tx, result)
         })();

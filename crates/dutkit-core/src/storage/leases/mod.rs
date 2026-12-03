@@ -1,8 +1,10 @@
+mod channel;
 mod data;
 mod exchange;
 mod inventory;
 mod reconciliation;
 mod stand;
+pub use channel::{StandChannelCandidate, StandChannelPermit};
 use data::*;
 pub use data::{
     AccessContext, LeaseAuditAction, LeaseAuditEvent, LeaseGrant, LeaseMember, LeaseState,
@@ -153,7 +155,7 @@ impl<C: Clock> GatewayCore<C> {
                     .stand_for_group(group_id)?
                     .id()
                     .as_str();
-                stands::retire_matching(
+                stands::revoke_matching(
                     &tx,
                     self.journal.epoch,
                     "expired",
@@ -161,7 +163,7 @@ impl<C: Clock> GatewayCore<C> {
                     Some(now),
                     started,
                 )?;
-                stands::retire_matching(
+                stands::revoke_matching(
                     &tx,
                     self.journal.epoch,
                     "revoked",
@@ -411,9 +413,14 @@ impl<C: Clock> GatewayCore<C> {
                 now,
                 started,
             };
-            let result = checks
-                .validate(&tx, context, lease_id, Some(device_id), Action::ReadLogs)
-                .map(|lease| lease.deadline_ns);
+            let result = checks.validate_data(
+                &tx,
+                self.journal.stand_mode,
+                context,
+                lease_id,
+                device_id,
+                Action::ReadLogs,
+            );
             commit_domain(tx, result)
         })();
         let deadline = self.outcome(result)?;
@@ -432,13 +439,26 @@ impl<C: Clock> GatewayCore<C> {
                 .journal
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            expire(&tx, self.journal.epoch, now, Instant::now())?;
+            let mut query = if self.journal.stand_mode {
+                stands::revoke_matching(
+                    &tx,
+                    self.journal.epoch,
+                    "expired",
+                    None,
+                    Some(now),
+                    Instant::now(),
+                )?;
+                tx.prepare("SELECT id FROM stand_leases WHERE state = 'active' AND epoch = ?1")?
+            } else {
+                expire(&tx, self.journal.epoch, now, Instant::now())?;
+                tx.prepare("SELECT id FROM leases WHERE state = 'active' AND epoch = ?1")?
+            };
             let ids = {
-                let mut stmt =
-                    tx.prepare("SELECT id FROM leases WHERE state = 'active' AND epoch = ?1")?;
-                stmt.query_map([self.journal.epoch], |row| super::read_id(row, 0))?
+                query
+                    .query_map([self.journal.epoch], |row| super::read_id(row, 0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?
             };
+            drop(query);
             tx.commit()?;
             Ok(ids)
         })();
@@ -670,6 +690,62 @@ struct LeaseChecks<'a> {
 }
 
 impl LeaseChecks<'_> {
+    fn validate_data(
+        &self,
+        connection: &Connection,
+        stand_mode: bool,
+        context: &AccessContext,
+        lease_id: &Id,
+        device_id: &str,
+        action: Action,
+    ) -> Result<i64, JournalError> {
+        if !stand_mode {
+            return self
+                .validate(connection, context, lease_id, Some(device_id), action)
+                .map(|lease| lease.deadline_ns);
+        }
+        let lease = stand::read_owned(connection, self.catalog, context, lease_id, self.now)?;
+        let device = self.catalog.device(device_id)?;
+        if lease.deadline.as_nanos() <= self.now as u128 {
+            stands::revoke(
+                connection,
+                self.epoch,
+                None,
+                lease_id,
+                "expired",
+                self.started,
+            )?;
+        }
+        lease.require_active(self.epoch)?;
+        let interface = lease
+            .interfaces
+            .iter()
+            .find(|interface| interface.device_id == *device.id())
+            .ok_or(ErrorCode::Forbidden)?;
+        authorize(
+            context.role,
+            action,
+            interface.kind,
+            &interface.capabilities,
+        )?;
+        stands::require_unblocked(connection, &lease.stand_id)?;
+        require_ready(self.observations, device_id)?;
+        if self.observations[device_id].generation() != Some(interface.generation) {
+            return Err(ErrorCode::IdentityChanged.into());
+        }
+        if action == Action::TestExchange {
+            let busy: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM stand_channels WHERE group_id = ?1 AND state <> 'stopped')",
+                [device.group_id().as_str()],
+                |row| row.get(0),
+            )?;
+            if busy {
+                return Err(ErrorCode::Busy.into());
+            }
+        }
+        Ok(lease.deadline.as_nanos() as i64)
+    }
+
     fn validate(
         &self,
         connection: &Connection,

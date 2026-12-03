@@ -7,7 +7,9 @@ pub(crate) mod leases;
 mod reconciliation;
 mod stands;
 mod types;
-pub use leases::{StandLease, StandLeaseInterface, StandLeaseState};
+pub use leases::{
+    StandChannelCandidate, StandChannelPermit, StandLease, StandLeaseInterface, StandLeaseState,
+};
 pub use reconciliation::{
     LocalOperatorConfirmation, MockStopEvidence, MockStopOutcome, ReconciliationPlan,
 };
@@ -41,7 +43,7 @@ pub struct SafetyJournal {
     catalog: DeviceCatalog,
     epoch: u64,
     stand_mode: bool,
-    reconciliation_scope: std::sync::Arc<()>,
+    runtime_scope: std::sync::Arc<()>,
 }
 
 impl SafetyJournal {
@@ -161,6 +163,11 @@ impl SafetyJournal {
             }
             if let Some(groups) = &stand_groups {
                 stands::initialize(&tx, groups)?;
+                let schema = include_str!("job_binding_schema.sql")
+                    .replace("REFERENCES leases(id)", "REFERENCES stand_leases(id)");
+                tx.execute_batch(&schema)?;
+            } else {
+                tx.execute_batch(include_str!("job_binding_schema.sql"))?;
             }
         } else if application_id != APPLICATION_ID || version != version_required {
             return Err(JournalError::IncompatibleDatabase);
@@ -194,6 +201,9 @@ impl SafetyJournal {
             [epoch],
         )?;
         leases::recover_leases(&tx, epoch as u64, started)?;
+        if stand_mode {
+            stands::cancel_unstarted_jobs(&tx, epoch as u64, None, started)?;
+        }
         let unfinished = read_jobs(
             &tx,
             "SELECT id, epoch, owner_id, device_id, group_id, state FROM jobs WHERE state IN ('queued', 'running') ORDER BY id",
@@ -205,6 +215,9 @@ impl SafetyJournal {
             )?;
             job.state = JobState::OutcomeUnknown;
             block_group(&tx, &job, BlockReason::RestartedOperation)?;
+            if stand_mode {
+                stands::recover_bound_job(&tx, epoch as u64, &job.id, started)?;
+            }
             audit(
                 &tx,
                 epoch as u64,
@@ -224,7 +237,7 @@ impl SafetyJournal {
             catalog,
             epoch: epoch as u64,
             stand_mode,
-            reconciliation_scope: std::sync::Arc::new(()),
+            runtime_scope: std::sync::Arc::new(()),
         })
     }
 
@@ -294,6 +307,9 @@ impl SafetyJournal {
         job.state = state;
         if let Some(reason) = block {
             block_group(&tx, &job, reason)?;
+            if self.stand_mode {
+                stands::recover_bound_job(&tx, self.epoch, &job.id, started)?;
+            }
         }
         audit(
             &tx,

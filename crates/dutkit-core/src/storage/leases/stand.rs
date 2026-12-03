@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StandLeaseState {
     Active,
+    Revoking,
+    RecoveryRequired,
     Released,
     Expired,
     Revoked,
@@ -43,6 +45,18 @@ pub struct StandLease {
     pub interfaces: Vec<StandLeaseInterface>,
 }
 
+impl StandLease {
+    pub(super) fn require_active(&self, epoch: u64) -> Result<(), JournalError> {
+        if self.state == StandLeaseState::RecoveryRequired {
+            return Err(ErrorCode::OutcomeUnknown.into());
+        }
+        if self.state != StandLeaseState::Active || self.epoch != epoch {
+            return Err(ErrorCode::LeaseExpired.into());
+        }
+        Ok(())
+    }
+}
+
 impl<C: Clock> GatewayCore<C> {
     pub fn stand_acquire(
         &mut self,
@@ -62,7 +76,7 @@ impl<C: Clock> GatewayCore<C> {
             let operation = (|| {
                 let stand = self.journal.catalog.stand(stand_id.as_str())?;
                 stands::require_unblocked(&tx, stand_id)?;
-                stands::retire_matching(
+                stands::revoke_matching(
                     &tx,
                     self.journal.epoch,
                     "expired",
@@ -71,7 +85,8 @@ impl<C: Clock> GatewayCore<C> {
                     started,
                 )?;
                 let busy: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM stand_leases WHERE stand_id = ?1 AND state = 'active')
+                    "SELECT EXISTS(SELECT 1 FROM stand_leases
+                         WHERE stand_id = ?1 AND state IN ('active', 'revoking'))
                          OR EXISTS(
                             SELECT 1 FROM jobs JOIN stand_groups USING (group_id)
                             WHERE stand_id = ?1 AND jobs.state IN ('queued', 'running')
@@ -186,12 +201,10 @@ impl<C: Clock> GatewayCore<C> {
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             let operation = (|| {
                 let mut lease = read_owned(&tx, &self.journal.catalog, context, lease_id, now)?;
-                if lease.state == StandLeaseState::Expired {
-                    expire_lease(&tx, self.journal.epoch, lease_id, started)?;
+                if lease.deadline.as_nanos() <= now as u128 {
+                    stands::revoke(&tx, self.journal.epoch, None, lease_id, "expired", started)?;
                 }
-                if lease.state != StandLeaseState::Active || lease.epoch != self.journal.epoch {
-                    return Err(ErrorCode::LeaseExpired.into());
-                }
+                lease.require_active(self.journal.epoch)?;
                 stands::require_unblocked(&tx, &lease.stand_id)?;
                 let deadline_ns = deadline(now, ttl)?;
                 tx.execute(
@@ -215,8 +228,8 @@ impl<C: Clock> GatewayCore<C> {
         self.outcome(result)
     }
 
-    /// Releases the metadata-only reservation. The stand path admits no
-    /// adapter work; a future I/O path must confirm stop before retirement.
+    /// Begin revocation or return the existing outcome. A revoking lease is
+    /// still reserved; the worker must confirm stop before reporting release.
     pub fn stand_release(
         &mut self,
         context: &AccessContext,
@@ -230,26 +243,21 @@ impl<C: Clock> GatewayCore<C> {
                 .journal
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let mut lease = read_owned(&tx, &self.journal.catalog, context, lease_id, now)?;
-            if lease.state == StandLeaseState::Expired {
-                expire_lease(&tx, self.journal.epoch, lease_id, started)?;
-            } else if lease.state == StandLeaseState::Active {
-                stands::require_unblocked(&tx, &lease.stand_id)?;
-                tx.execute(
-                    "UPDATE stand_leases SET state = 'released' WHERE id = ?1",
-                    [lease_id.as_str()],
-                )?;
-                stands::audit(
-                    &tx,
-                    self.journal.epoch,
-                    Some(&context.journal),
-                    lease_id,
-                    "released",
-                    started,
-                )?;
-                lease.state = StandLeaseState::Released;
-                lease.expires_in = Duration::ZERO;
-            }
+            let lease = read_owned(&tx, &self.journal.catalog, context, lease_id, now)?;
+            let (target, audit_context) = if lease.deadline.as_nanos() <= now as u128 {
+                ("expired", None)
+            } else {
+                ("released", Some(&context.journal))
+            };
+            stands::revoke(
+                &tx,
+                self.journal.epoch,
+                audit_context,
+                lease_id,
+                target,
+                started,
+            )?;
+            let lease = read_owned(&tx, &self.journal.catalog, context, lease_id, now)?;
             tx.commit()?;
             Ok(lease)
         })();
@@ -286,21 +294,17 @@ impl<C: Clock> GatewayCore<C> {
             let lease_id = connection
                 .query_row(
                     "SELECT id FROM stand_leases WHERE stand_id = ?1 AND owner_id = ?2
-                     AND state = 'active' AND epoch = ?3 AND deadline_ns > ?4",
-                    params![
-                        stand_id.as_str(),
-                        context.journal.principal_id.as_str(),
-                        self.journal.epoch,
-                        now
-                    ],
+                     AND state IN ('active', 'revoking', 'recovery_required')",
+                    params![stand_id.as_str(), context.journal.principal_id.as_str()],
                     |row| read_id(row, 0),
                 )
                 .optional()?;
-            lease_id
+            let lease = lease_id
                 .map(|lease_id| {
                     read_owned(connection, &self.journal.catalog, context, &lease_id, now)
                 })
-                .transpose()
+                .transpose()?;
+            Ok(lease.filter(|lease| lease.state != StandLeaseState::Expired))
         })();
         self.outcome(result)
     }
@@ -309,22 +313,6 @@ impl<C: Clock> GatewayCore<C> {
 fn require_tester(context: &AccessContext) -> Result<(), JournalError> {
     if context.role != Role::Tester {
         return Err(ErrorCode::Forbidden.into());
-    }
-    Ok(())
-}
-
-fn expire_lease(
-    connection: &Connection,
-    epoch: u64,
-    lease_id: &Id,
-    started: Instant,
-) -> Result<(), JournalError> {
-    let updated = connection.execute(
-        "UPDATE stand_leases SET state = 'expired' WHERE id = ?1 AND state = 'active'",
-        [lease_id.as_str()],
-    )?;
-    if updated != 0 {
-        stands::audit(connection, epoch, None, lease_id, "expired", started)?;
     }
     Ok(())
 }
@@ -341,7 +329,7 @@ fn group_ids(connection: &Connection, stand_id: &Id) -> Result<Vec<Id>, JournalE
     Ok(groups)
 }
 
-fn read_owned(
+pub(super) fn read_owned(
     connection: &Connection,
     catalog: &DeviceCatalog,
     context: &AccessContext,
@@ -369,8 +357,15 @@ fn read_owned(
         return Err(ErrorCode::Forbidden.into());
     }
     let state = match stored_state.as_str() {
+        "active"
+            if now as u64 >= deadline_ns && stands::pending_channels(connection, lease_id)? =>
+        {
+            StandLeaseState::Revoking
+        }
         "active" if now as u64 >= deadline_ns => StandLeaseState::Expired,
         "active" => StandLeaseState::Active,
+        "revoking" => StandLeaseState::Revoking,
+        "recovery_required" => StandLeaseState::RecoveryRequired,
         "released" => StandLeaseState::Released,
         "expired" => StandLeaseState::Expired,
         "revoked" => StandLeaseState::Revoked,

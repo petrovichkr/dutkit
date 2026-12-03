@@ -121,8 +121,12 @@ impl<C: Clock> GatewayCore<C> {
                 |row| row.get(0),
             )?;
             let leased = connection.query_row(
-                "SELECT EXISTS(SELECT 1 FROM stand_leases
-                    WHERE stand_id = ?1 AND state = 'active' AND epoch = ?2 AND deadline_ns > ?3)",
+                "SELECT EXISTS(SELECT 1 FROM stand_leases AS lease WHERE stand_id = ?1
+                    AND (state IN ('revoking', 'recovery_required')
+                        OR (state = 'active' AND epoch = ?2 AND (deadline_ns > ?3 OR EXISTS (
+                            SELECT 1 FROM stand_channels
+                            WHERE lease_id = lease.id AND state <> 'stopped'
+                        )))))",
                 params![stand, self.journal.epoch, now],
                 |row| row.get(0),
             )?;
@@ -135,11 +139,19 @@ impl<C: Clock> GatewayCore<C> {
             )?;
             (leased, self.journal.blocked_group(group)?.is_some())
         };
-        let executing = connection.query_row(
+        let job_executing: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM jobs WHERE group_id = ?1 AND state IN ('queued', 'running'))",
             [group],
             |row| row.get(0),
         )?;
+        let executing = job_executing
+            || (self.journal.stand_mode
+                && connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM stand_channels
+                     WHERE group_id = ?1 AND state IN ('opening', 'open', 'closing'))",
+                    [group],
+                    |row| row.get::<_, bool>(0),
+                )?);
         let mut capabilities = definition.capabilities().to_vec();
         if self.journal.stand_mode {
             let stand = self.journal.catalog.stand_for_group(group)?;
