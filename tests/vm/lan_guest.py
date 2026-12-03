@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import select
+import shlex
 import socket
 import subprocess
 import sys
@@ -399,11 +400,7 @@ def repeat_stopped():
             "files_unchanged": True, "mcp_unreachable_after_stop": True}
 
 
-def workstation_connect(stopped=False):
-    host_key = Path("/root/compute-known-hosts")
-    known_hosts = Path("/home/fixture_engineer/.ssh/known_hosts")
-    if not stopped:
-        write(known_hosts, host_key.read_bytes(), 0o600, 10003)
+def workstation_arguments():
     plan = cli("setup", "--plan", "--topology", str(FIXTURE / "topology.toml"), "--host", "workstation")["data"]
     steps = [step for step in plan["steps"] if step["kind"] == "ssh"]
     assert len(steps) == 1
@@ -413,6 +410,15 @@ def workstation_connect(stopped=False):
     args = step["arguments"]
     assert args[-1] == "fixture_engineer@192.0.2.20" and args[args.index("-p") + 1] == "22"
     assert args[args.index("-i") + 1] == "/home/fixture_engineer/.ssh/interactive"
+    return args
+
+
+def workstation_connect(stopped=False):
+    host_key = Path("/root/compute-known-hosts")
+    known_hosts = Path("/home/fixture_engineer/.ssh/known_hosts")
+    if not stopped:
+        write(known_hosts, host_key.read_bytes(), 0o600, 10003)
+    args = workstation_arguments()
     client = "~/dutkit --endpoint http://127.0.0.1:28765 --token-file ~/alice.token --output json"
     remote = f"""set -e; printf '%s\\n' "$SSH_CONNECTION"; id -u; hostname; {client} connect"""
     if not stopped:
@@ -439,12 +445,74 @@ def workstation_connect(stopped=False):
     return report
 
 
+TMUX = ["tmux", "-L", "dutkit-vm", "-f", "/dev/null"]
+TMUX_SESSION = "dutkit-engineer"
+TMUX_MARKER = "set-before-ssh-disconnect"
+
+
+def engineer_tmux(command, user_name, action):
+    remote = shlex.join([*TMUX, action, "-s" if action == "new-session" else "-t", TMUX_SESSION])
+    args = ["runuser", "-u", user_name, "--", command[0], "-tt", *command[1:], remote]
+    os.execvpe(args[0], args, {**ENV, "TERM": "xterm"})
+
+
+def tmux_on_compute(*args, expected=0):
+    return call(["runuser", "-u", "fixture_engineer", "--", *TMUX, *args], expected=expected)
+
+
+def tmux_state(attached, seed=False):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        clients = tmux_on_compute("list-clients", "-t", TMUX_SESSION, "-F", "#{client_pid}", expected=None)
+        pids = clients.stdout.splitlines()
+        if clients.returncode == 0 and len(pids) == int(attached):
+            break
+        time.sleep(0.1)
+    else:
+        raise RuntimeError("tmux client presence did not reach expected state")
+    if seed:
+        tmux_on_compute("set-option", "-t", TMUX_SESSION, "@dutkit-proof", TMUX_MARKER)
+    marker = tmux_on_compute("show-options", "-v", "-t", TMUX_SESSION, "@dutkit-proof").stdout.decode().strip()
+    pane = tmux_on_compute("list-panes", "-t", TMUX_SESSION, "-F", "#{pane_pid}").stdout.splitlines()
+    assert len(pane) == 1 and int(pane[0]) > 0 and marker == TMUX_MARKER
+    return {"pane_pid": int(pane[0]), "client_pid": int(pids[0]) if attached else None, "marker_preserved": True}
+
+
+def drop_ssh_connection(*endpoints):
+    match = ["state", "established", "sport", "=", ":22", *endpoints]
+    before = call(["ss", "-Htn", *match]).stdout.splitlines()
+    assert len(before) == 1
+    call(["ss", "-Ktn", *match])
+    assert call(["ss", "-Htn", *match]).stdout == b""
+    return {"connection_closed": True}
+
+
+def compute_mcp_during_engineer_outage():
+    detached = tmux_state(attached=False)
+    connected = forwarded_cli("connect")
+    assert connected["mcp_compatible"] and connected["tool_count"] > 0
+    return {**detached, "mcp_tool_count": connected["tool_count"]}
+
+
+def drop_lan_engineer_ssh():
+    pid_command = ["systemctl", "show", "-p", "MainPID", "--value", TRANSPORT_UNIT]
+    original_pid = call(pid_command).stdout.strip()
+    assert int(original_pid) > 0
+    dropped = drop_ssh_connection("src", LAN["compute"][0], "dst", LAN["workstation"][0])
+    assert call(pid_command).stdout.strip() == original_pid
+    return {**dropped, "local_transport_pid_unchanged": True,
+            "tmux_version": call(["tmux", "-V"]).stdout.decode().strip()}
+
+
 def main():
     os.umask(0o077)
     nonce, phase = sys.argv[1:]
     require_guest(nonce)
     assert Path("/etc/debian_version").read_text().split(".")[0] == "13"
     assert Path("/proc/1/comm").read_text().strip() == "systemd"
+    if phase in ("tmux-new", "tmux-attach"):
+        engineer_tmux(["ssh", *workstation_arguments()], "fixture_engineer",
+                      "new-session" if phase == "tmux-new" else "attach-session")
     if phase in LAN:
         result = prepare(phase)
     else:
@@ -455,6 +523,11 @@ def main():
                   "wrong-client-key": compute_wrong_client_key,
                   "local-port-conflict": compute_local_port_conflict,
                   "tunnel-auth": tunnel_auth,
+                  "drop-lan-engineer-ssh": drop_lan_engineer_ssh,
+                  "tmux-initial": lambda: tmux_state(attached=True, seed=True),
+                  "compute-mcp-during-engineer-outage": compute_mcp_during_engineer_outage,
+                  "tmux-reattached": lambda: tmux_state(attached=True),
+                  "tmux-detach": lambda: {"detached": tmux_on_compute("detach-client", "-s", TMUX_SESSION).returncode == 0},
                   "compute-stop-repeat": repeat_stopped,
                   "workstation-connect": workstation_connect,
                   "workstation-after-stop": lambda: workstation_connect(stopped=True),

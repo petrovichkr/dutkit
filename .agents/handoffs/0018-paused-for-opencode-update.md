@@ -7,6 +7,11 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 engineer outage passed (`/tmp/opencode/dutkit-vm-dggncv1s/report.json`).
+  Closing the sole workstation-to-compute TCP connection left the
+  product-installed transport PID unchanged and 11 MCP tools reachable on
+  compute. A new SSH/tmux client reached the original pane PID and marker.
+  Native Rust 506, Python 157; three-guest cleanup passed.
 - LAN-01 tunnel authentication passed (`/tmp/opencode/dutkit-vm-lkiacooq/report.json`).
   HTTP health and MCP initialize both returned 401 for missing and invalid
   tokens and 200 for a valid token through the product-installed local forward.

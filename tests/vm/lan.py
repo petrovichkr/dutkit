@@ -59,11 +59,13 @@ class Guest:
         scripts = ("/opt/vm/guest.py", "/opt/vm/lan_guest.py", f"/opt/vm/{self.script}")
         self.to_guest(("/fixture/dutkit", "/fixture/dutkitd", *dict.fromkeys(scripts), "/opt/vm/lab.toml"), "/fixture/")
 
-    def phase(self, phase, report, *arguments):
+    def command(self, phase, *arguments):
+        remote = shlex.join(["python3", "-B", f"/fixture/{self.script}", self.nonce, phase, *arguments])
+        return self.ssh + [remote]
+
+    def phase(self, phase, report):
         report["phase"] = phase
-        command = shlex.join(["python3", "-B", f"/fixture/{self.script}", self.nonce, phase, *arguments])
-        result = subprocess.run(self.ssh + [command],
-                                capture_output=True, timeout=100)
+        result = subprocess.run(self.command(phase), capture_output=True, timeout=100)
         if result.returncode:
             # Export only numeric locations, not arbitrary guest diagnostics.
             report["guest_failure_lines"] = [int(x) for x in re.findall(
@@ -99,6 +101,38 @@ def wait_for_hub(process, ports):
             return
         time.sleep(0.05)
     raise RuntimeError("private QEMU Ethernet hub did not open its loopback sockets")
+
+
+def verify_engineer_tmux(workstation, compute, disconnect_host, disconnect_phase, report):
+    def attach(phase):
+        return subprocess.Popen(workstation.command(phase), stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+
+    with attach("tmux-new") as session:
+        try:
+            before = compute.phase("tmux-initial", report)
+            dropped = disconnect_host.phase(disconnect_phase, report)
+            report["phase"] = "wait-for-engineer-disconnect"
+            disconnected_exit = session.wait(timeout=15)
+            assert disconnected_exit == 255
+            during = compute.phase("compute-mcp-during-engineer-outage", report)
+            assert during["pane_pid"] == before["pane_pid"]
+        finally:
+            if session.poll() is None:
+                session.kill()
+    with attach("tmux-attach") as session:
+        try:
+            after = compute.phase("tmux-reattached", report)
+            assert after["pane_pid"] == before["pane_pid"] and after["client_pid"] != before["client_pid"]
+            compute.phase("tmux-detach", report)
+            report["phase"] = "wait-for-reattached-engineer"
+            assert session.wait(timeout=15) == 0
+        finally:
+            if session.poll() is None:
+                session.kill()
+    return {"verified": True, **dropped, "disconnected_ssh_exit": disconnected_exit,
+            "mcp_tool_count_during_outage": during["mcp_tool_count"], "tmux_pane_pid_unchanged": True,
+            "tmux_marker_preserved": after["marker_preserved"], "tmux_new_client": True}
 
 
 def inside_lan(check=None):
@@ -165,6 +199,9 @@ def inside_lan(check=None):
         elif check == "tunnel-auth":
             compute_status["tunnel_auth"] = compute.phase("tunnel-auth", report)
         workstation_status = workstation.phase("workstation-connect", report)
+        if check == "engineer-outage":
+            workstation_status["engineer_outage"] = verify_engineer_tmux(
+                workstation, compute, compute, "drop-lan-engineer-ssh", report)
         if check is None:
             stop_evidence["after_manual_stop"] = compute.phase("compute-stop-repeat", report)
             stop_evidence["workstation_after_stop"] = workstation.phase("workstation-after-stop", report)

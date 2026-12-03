@@ -20,6 +20,8 @@ SSH-проброс не запустился, чужой listener сохрани
 [Аутентификация через туннель LAN-01](vm-acceptance.md#аутентификация-mcp-и-http-api-через-туннель-lan-01-pass)
 вернула `401` без токена и с неверным токеном; с действительным токеном
 прошли HTTP health и MCP `lab_health`.
+[Обрыв инженерского SSH в LAN-01](vm-acceptance.md#обрыв-инженерского-ssh-и-восстановление-tmux-в-lan-01-pass)
+не прервал доступ compute к MCP; повторный вход вернул инженера в ту же tmux-сессию.
 В [отдельной NAT-01 VM-приёмке](vm-acceptance.md#generated-nat-01-pass) уже
 запущены оба generated systemd unit и три generated bastion SSH policies.
 [NAT-02 в VM](vm-acceptance.md#generated-nat-02-pass) подтвердил локальный

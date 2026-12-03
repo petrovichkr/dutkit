@@ -13,8 +13,10 @@ import time
 from guest import (ENV, FIXTURE, UNIT, call, cli, forwarded_cli, forwarded_mcp_session, forwarded_mcp_tool,
                    generated_file, install_fixture_packages, manual_gateway_unit, mcp_auth_status,
                    provision_mock_gateway, ready, require_guest, tunnel_auth, validate_machine_exec_denial, wait_forwarded)
-from lan_guest import (allow_user, own, sha, ssh_ready, transport_host_key_mismatch, transport_local_port_conflict,
-                       transport_wrong_client_key, user, wait_unit_journal, write)
+from lan_guest import (TMUX_SESSION, allow_user, compute_mcp_during_engineer_outage, drop_ssh_connection,
+                       engineer_tmux, own, sha, ssh_ready, tmux_on_compute, tmux_state,
+                       transport_host_key_mismatch, transport_local_port_conflict, transport_wrong_client_key,
+                       user, wait_unit_journal, write)
 
 BASTION_IP = "192.0.2.10"
 REVERSE_MCP = 38765
@@ -509,49 +511,6 @@ done
     os.execvpe(args[0], args, ENV)
 
 
-TMUX = ["tmux", "-L", "dutkit-nat03", "-f", "/dev/null"]
-TMUX_SESSION = "dutkit-engineer"
-TMUX_MARKER = "set-before-jump-disconnect"
-
-
-def engineer_tmux(action):
-    command, _ = engineer_command("nat03")
-    remote = shlex.join([*TMUX, action, "-s" if action == "new-session" else "-t", TMUX_SESSION])
-    args = ["runuser", "-u", "dutkit", "--", command[0], "-tt", *command[1:], remote]
-    os.execvpe(args[0], args, {**ENV, "TERM": "xterm"})
-
-
-def tmux_on_compute(*args, expected=0):
-    return call(["runuser", "-u", "fixture_engineer", "--", *TMUX, *args], expected=expected)
-
-
-def tmux_state(attached, seed=False):
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        clients = tmux_on_compute("list-clients", "-t", TMUX_SESSION, "-F", "#{client_pid}", expected=None)
-        pids = clients.stdout.splitlines()
-        if clients.returncode == 0 and len(pids) == int(attached):
-            break
-        time.sleep(0.1)
-    else:
-        raise RuntimeError("tmux client presence did not reach expected state")
-    if seed:
-        tmux_on_compute("set-option", "-t", TMUX_SESSION, "@dutkit-proof", TMUX_MARKER)
-    marker = tmux_on_compute("show-options", "-v", "-t", TMUX_SESSION, "@dutkit-proof").stdout.decode().strip()
-    pane = tmux_on_compute("list-panes", "-t", TMUX_SESSION, "-F", "#{pane_pid}").stdout.splitlines()
-    assert len(pane) == 1 and int(pane[0]) > 0 and marker == TMUX_MARKER
-    return {"pane_pid": int(pane[0]), "client_pid": int(pids[0]) if attached else None, "marker_preserved": True}
-
-
-def drop_ssh_connection(*endpoints):
-    match = ["state", "established", "sport", "=", ":22", *endpoints]
-    before = call(["ss", "-Htn", *match]).stdout.splitlines()
-    assert len(before) == 1
-    call(["ss", "-Ktn", *match])
-    assert call(["ss", "-Htn", *match]).stdout == b""
-    return {"connection_closed": True}
-
-
 def drop_bastion_connection(role):
     return drop_ssh_connection("dst", LINKS[role][2])
 
@@ -561,13 +520,6 @@ def drop_workstation_jump():
     listener(REVERSE_SSH)
     listener(REVERSE_MCP)
     return {"closed_workstation_connections": 1, "reverse_listeners_preserved": True}
-
-
-def compute_mcp_during_jump_outage():
-    detached = tmux_state(attached=False)
-    connected = forwarded_cli("connect")
-    assert connected["mcp_compatible"] and connected["tool_count"] > 0
-    return {**detached, "mcp_tool_count": connected["tool_count"]}
 
 
 def machine_denial(role):
@@ -874,7 +826,8 @@ def main():
         if phase == "engineer-continuity":
             engineer_continuity()
         if phase in ("tmux-new", "tmux-attach"):
-            engineer_tmux("new-session" if phase == "tmux-new" else "attach-session")
+            command, _ = engineer_command(case)
+            engineer_tmux(command, "dutkit", "new-session" if phase == "tmux-new" else "attach-session")
         if phase == "tmux-install":
             report = {}
             install_fixture_packages(report, nonce)
@@ -939,7 +892,7 @@ def main():
                   "tunnel-auth": tunnel_auth,
                   "tmux-initial": lambda: tmux_state(attached=True, seed=True),
                   "drop-workstation-jump": drop_workstation_jump,
-                  "compute-mcp-during-jump-outage": compute_mcp_during_jump_outage,
+                  "compute-mcp-during-engineer-outage": compute_mcp_during_engineer_outage,
                   "tmux-reattached": lambda: tmux_state(attached=True),
                   "tmux-detach": lambda: {"detached": tmux_on_compute("detach-client", "-s", TMUX_SESSION).returncode == 0}}
         if phase in phases:

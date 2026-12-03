@@ -704,6 +704,25 @@ python3 -B tests/vm/harness.py --lan-01 --lan-tunnel-auth \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Обрыв инженерского SSH и восстановление tmux в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-dggncv1s/report.json`, поле
+`three_guest_lan_01.workstation.engineer_outage`: `phase=complete`. Compute
+закрыл ровно одно TCP-соединение `192.0.2.30 → 192.0.2.20:22`. Исходный
+SSH-клиент вернул `255`; PID установленного compute→gateway unit не изменился.
+Пока инженер был отключён, локальный `dutkit connect` на compute по-прежнему
+получал **11 MCP-инструментов**.
+
+Workstation вошла повторно с тем же сгенерированным SSH-шагом. Новый клиент
+`tmux 3.5a` присоединился к прежней сессии: PID панели и метка, заданная
+до обрыва, сохранились. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-engineer-outage \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase
