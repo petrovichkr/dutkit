@@ -1,0 +1,197 @@
+"""Fixture phases for the isolated two-guest LAN. Run only inside a marked VM."""
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+from guest import (
+    FIXTURE, TRANSPORT_UNIT, UNIT, call, cli, forwarded_cli, generated_file,
+    install_fixture_packages, local_setup_arguments, manual_gateway_unit, provision_mock_gateway, ready,
+    require_guest, setup_pty, stop_generated_transport, transport_topology,
+    validate_machine_exec_denial, validate_os_setup_review, wait_forwarded,
+)
+
+LAN = {
+    "gateway": ("192.0.2.10", "52:54:00:da:00:10"),
+    "compute": ("192.0.2.20", "52:54:00:da:00:20"),
+}
+UNIT_PATH = Path("/etc/systemd/system") / TRANSPORT_UNIT
+POLICY_PATH = Path("/etc/ssh/sshd_config.d/50-dutkit-vmlan.conf")
+ROOT_TOPOLOGY = Path("/root/lan-topology.toml")
+
+
+def allow_user(user):
+    snippet = Path("/etc/ssh/sshd_config.d/00-fixture.conf")
+    config = snippet.read_text()
+    assert "AllowUsers root\n" in config
+    snippet.write_text(config.replace("AllowUsers root\n", f"AllowUsers root {user}\n"))
+
+
+def user(name, uid, shell):
+    call(["groupadd", "--gid", str(uid), name])
+    call(["useradd", "--uid", str(uid), "--gid", str(uid), "--create-home",
+          "--password", "*", "--shell", shell, name])
+
+
+def own(path, mode, owner=10001):
+    path.chmod(mode)
+    call(["chown", f"{owner}:{owner}", str(path)])
+
+
+def write(path, data, mode, owner=0):
+    path.write_bytes(data)
+    own(path, mode, owner)
+
+
+def ssh_ready():
+    call(["/usr/sbin/sshd", "-t", "-f", "/etc/ssh/sshd_config"])
+    call(["systemctl", "reload", "ssh.service"])
+
+
+def prepare(role):
+    ip, mac = LAN[role]
+    interfaces = [path for path in Path("/sys/class/net").iterdir()
+                  if (path / "address").read_text().strip() == mac]
+    assert len(interfaces) == 1
+    interface = interfaces[0].name
+    call(["ip", "link", "set", interface, "up"])
+    call(["ip", "addr", "add", f"{ip}/24", "dev", interface])
+    route = json.loads(call(["ip", "-j", "route", "show", "dev", interface]).stdout)
+    assert len(route) == 1 and route[0]["dst"] == "192.0.2.0/24"
+    assert route[0]["prefsrc"] == ip and "gateway" not in route[0]
+    user("dutkit", 10001, "/usr/sbin/nologin")
+    own(FIXTURE, 0o700)
+    for binary in ("dutkit", "dutkitd"):
+        own(FIXTURE / binary, 0o700)
+    topology = (transport_topology(compute_only=True)
+                .replace('ssh_address = "127.0.0.1"', f'ssh_address = "{LAN["gateway"][0]}"', 1)
+                .replace('ssh_address = "127.0.0.1"', f'ssh_address = "{LAN["compute"][0]}"', 1)
+                .replace('ssh_address = "127.0.0.1"', 'ssh_address = "192.0.2.30"', 1))
+    write(FIXTURE / "topology.toml", topology.encode(), 0o600, 10001)
+    write(ROOT_TOPOLOGY, topology.encode(), 0o600)
+    if role == "compute":
+        home = Path("/home/dutkit")
+        own(home, 0o700)
+        ssh = home / ".ssh"
+        ssh.mkdir()
+        own(ssh, 0o700)
+        call(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-guest-transport",
+              "-f", str(ssh / "vm_transport")], user=True)
+    return {"role": role, "address": ip, "boot_id": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+            "systemd": call(["systemctl", "--version"]).stdout.decode().splitlines()[0],
+            "binary_sha256": {name: sha(FIXTURE / name) for name in ("dutkit", "dutkitd")}}
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def start_gateway():
+    plan = cli("setup", "--plan", "--topology", str(FIXTURE / "topology.toml"), "--host", "gateway")["data"]
+    policy = generated_file(plan, "sshd/dutkit-vmlan-compute-transport.conf")
+    assert b"MaxSessions 0\n" in policy and b"PermitOpen 127.0.0.1:18765\n" in policy
+    assert not POLICY_PATH.exists()
+    user("fixture_forward", 10002, "/usr/sbin/nologin")
+    ssh = Path("/home/fixture_forward/.ssh")
+    ssh.mkdir()
+    own(ssh, 0o700, 10002)
+    write(ssh / "authorized_keys", Path("/root/machine.pub").read_bytes(), 0o600, 10002)
+    allow_user("fixture_forward")
+    write(POLICY_PATH, policy, 0o644)
+    ssh_ready()
+    provision_mock_gateway()
+    write(Path("/etc/systemd/system") / UNIT, manual_gateway_unit().encode(), 0o644)
+    call(["systemctl", "daemon-reload"])
+    call(["systemctl", "start", UNIT])
+    ready()
+    listeners = call(["ss", "-H", "-ltn", "sport", "=", ":18765"]).stdout.decode().splitlines()
+    assert len(listeners) == 1 and listeners[0].split()[3] == "127.0.0.1:18765"
+    return {"generated_policy_sha256": sha(POLICY_PATH), "gateway_loopback_only": True,
+            "gateway_apply": False, "gateway_pid": call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout.decode().strip()}
+
+
+def start_compute(nonce):
+    report = {}
+    install_fixture_packages(report, nonce)
+    write(Path("/home/dutkit/.ssh/known_hosts"), Path("/root/gateway-known-hosts").read_bytes(), 0o600, 10001)
+    own(FIXTURE / "alice.token", 0o600)
+    user("fixture_engineer", 10003, "/bin/sh")
+    home = Path("/home/fixture_engineer")
+    ssh = home / ".ssh"
+    ssh.mkdir()
+    own(ssh, 0o700, 10003)
+    write(ssh / "authorized_keys", Path("/root/engineer.pub").read_bytes(), 0o600, 10003)
+    write(home / "dutkit", (FIXTURE / "dutkit").read_bytes(), 0o700, 10003)
+    write(home / "alice.token", (FIXTURE / "alice.token").read_bytes(), 0o600, 10003)
+    allow_user("fixture_engineer")
+    ssh_ready()
+    plan = cli("setup", "--plan", "--topology", str(FIXTURE / "topology.toml"), "--host", "compute")["data"]
+    # The offline plan has exactly one generated unit for the selected compute role.
+    unit = generated_file(plan, "systemd/" + TRANSPORT_UNIT)
+    assert b"HostKeyAlias=192.0.2.10" in unit and b"127.0.0.1:28765:127.0.0.1:18765" in unit
+    assert not UNIT_PATH.exists() and not Path("/var/lib/dutkit-os-setup").exists()
+    result = setup_pty(local_setup_arguments(ROOT_TOPOLOGY, "apply", start=True), approve=True)
+    assert result.returncode == 0 and result.approval_sent
+    validate_os_setup_review(json.loads(result.stdout)["data"]["os_setup"], unit, applied=True, start=True)
+    assert UNIT_PATH.read_bytes() == unit
+    assert call(["systemctl", "is-enabled", TRANSPORT_UNIT], expected=None).stdout == b"disabled\n"
+    wait_forwarded(report)
+    assert forwarded_cli("status")["backend"] == "mock"
+    assert forwarded_cli("connect")["mcp_compatible"] is True
+    listeners = call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout.decode().splitlines()
+    assert len(listeners) == 1 and listeners[0].split()[3] == "127.0.0.1:28765"
+    sockets = call(["ss", "-H", "-tn", "dst", LAN["gateway"][0], "dport", "=", ":22"]).stdout.splitlines()
+    assert len(sockets) == 1 and b"192.0.2.20:" in sockets[0] and b"192.0.2.10:22" in sockets[0]
+    denied = call(["ssh", "-F", "/dev/null", "-T", "-i", "/home/dutkit/.ssh/vm_transport",
+                   "-o", "UserKnownHostsFile=/home/dutkit/.ssh/known_hosts",
+                   "-o", "GlobalKnownHostsFile=/dev/null", "-o", "StrictHostKeyChecking=yes",
+                   "-o", "HostKeyAlias=192.0.2.10", "-o", "IdentitiesOnly=yes",
+                   "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
+                   "fixture_forward@192.0.2.10", "true"], expected=255, user=True)
+    validate_machine_exec_denial(denied)
+    return {"compute_product_apply": True, "generated_unit_sha256": sha(UNIT_PATH),
+            "compute_loopback_only": True, "lan_ssh_established": True, "cli_status": "mock",
+            "mcp_compatible": True, "machine_exec_exit": denied.returncode,
+            "machine_exec_channel_rejected": True, "fixture_packages": report["fixture_packages"]}
+
+
+def repeat_stopped():
+    unit = UNIT_PATH.read_bytes()
+    paths = (UNIT_PATH, Path("/var/lib/dutkit-os-setup/manifest.json"))
+    def stamps():
+        return [(path.stat().st_ino, path.stat().st_mtime_ns, sha(path)) for path in paths]
+    before = stamps()
+    stop_generated_transport()
+    forwarded_cli("connect", expected=5)
+    result = setup_pty(local_setup_arguments(ROOT_TOPOLOGY, "apply"), approve=True)
+    assert result.returncode == 0
+    review = validate_os_setup_review(json.loads(result.stdout)["data"]["os_setup"], unit, applied=True)
+    assert review["noop"] and not review["actions"] and stamps() == before
+    assert call(["systemctl", "is-active", TRANSPORT_UNIT], expected=3).stdout == b"inactive\n"
+    assert call(["ss", "-H", "-ltn", "sport", "=", ":28765"]).stdout == b""
+    forwarded_cli("connect", expected=5)
+    return {"repeat_noop": True, "manual_stop_preserved": True,
+            "files_unchanged": True, "mcp_unreachable_after_stop": True}
+
+
+def main():
+    import os
+    os.umask(0o077)
+    nonce, phase = sys.argv[1:]
+    require_guest(nonce)
+    assert Path("/etc/debian_version").read_text().split(".")[0] == "13"
+    assert Path("/proc/1/comm").read_text().strip() == "systemd"
+    if phase in LAN:
+        result = prepare(phase)
+    else:
+        result = {"gateway-start": start_gateway, "compute-start": lambda: start_compute(nonce),
+                  "compute-stop-repeat": repeat_stopped,
+                  "gateway-still-running": lambda: {
+                      "gateway_pid": call(["systemctl", "show", "-p", "MainPID", "--value", UNIT]).stdout.decode().strip(),
+                      "healthy": cli("health")["data"]["backend"] == "mock",
+                  }}[phase]()
+    print(json.dumps(result))
+
+
+if __name__ == "__main__":
+    main()

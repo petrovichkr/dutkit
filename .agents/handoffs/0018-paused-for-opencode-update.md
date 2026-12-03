@@ -7,6 +7,14 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- Two independent Debian 13 guests passed the LAN-01 compute-to-gateway leg
+  with actual product setup (`/tmp/opencode/dutkit-vm-jj7tfadq/report.json`).
+  Verified byte-exact installed unit, inter-guest SSH, CLI/MCP, machine exec
+  channel rejection, workstation engineer SSH from the tools container and
+  manual-stop preservation on reapply. Gateway policy was generated and
+  installed by the fixture; no product gateway apply or third LAN guest.
+  Both QEMU processes stopped and the container was removed. Native gate:
+  506 Rust test executions; offline Python suites: 153.
 - Managed-file and compute OS lifecycle locks now release on normal drop,
   even while a duplicate of their directory descriptor remains open. Both
   focused tests reproduced spurious `NeedsRecovery` before the fix. The

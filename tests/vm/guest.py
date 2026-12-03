@@ -159,6 +159,23 @@ def manual_gateway_unit():
             "--runtime-dir /fixture/runtime --listen-port 18765 --allow-host 127.0.0.1:28765\n")
 
 
+def provision_mock_gateway():
+    runtime = FIXTURE / "runtime"
+    runtime.mkdir(mode=0o700)
+    call(["chown", "10001:10001", str(runtime)])
+    fixtures = {"schema_version": 1, "devices": [{"device_id": "bench-uart-01",
+                "identity": "synthetic-uart", "bytes": [0, 255, 194, 163, 10],
+                "test_profiles": ["mock-loopback-v1"]}]}
+    (FIXTURE / "fixtures.json").write_text(json.dumps(fixtures))
+    for name in ("lab.toml", "fixtures.json"):
+        call(["chown", "10001:10001", str(FIXTURE / name)])
+        (FIXTURE / name).chmod(0o600)
+    call(["/fixture/dutkitd", "credentials", "init", "--store", "/fixture/credentials.json"], user=True)
+    call(["/fixture/dutkitd", "credentials", "issue", "--store", "/fixture/credentials.json",
+          "--credential-id", "alice-key", "--principal", "alice", "--role", "tester",
+          "--token-file", "/fixture/alice.token"], user=True)
+
+
 def generated_file(plan, path):
     matches = [file for file in plan["files"] if file["path"] == path]
     assert len(matches) == 1, "exact generated file missing or ambiguous"
@@ -660,9 +677,9 @@ def interrupt_uninstall(process, worker, journal, checkpoint, syscall):
                 pass
 
 
-def install_fixture_packages(report):
+def install_fixture_packages(report, nonce=None):
     import stat
-    require_guest(sys.argv[1] if len(sys.argv) == 2 else "")
+    require_guest(nonce if nonce is not None else (sys.argv[1] if len(sys.argv) == 2 else ""))
     report["phase"] = "fixture-prerequisite-install"
     root = Path("/root/dutkit-vm-packages")
     directory = root.lstat()
@@ -1363,19 +1380,7 @@ def main():
         FIXTURE.chmod(0o700)
         for binary in ("dutkit", "dutkitd"):
             (FIXTURE / binary).chmod(0o700)
-        (FIXTURE / "runtime").mkdir(mode=0o700)
-        call(["chown", "10001:10001", "/fixture/runtime"])
-        fixtures = {"schema_version": 1, "devices": [{"device_id": "bench-uart-01",
-                    "identity": "synthetic-uart", "bytes": [0, 255, 194, 163, 10],
-                    "test_profiles": ["mock-loopback-v1"]}]}
-        (FIXTURE / "fixtures.json").write_text(json.dumps(fixtures))
-        call(["chown", "10001:10001", "/fixture/fixtures.json"])
-        for name in ("lab.toml", "fixtures.json"):
-            (FIXTURE / name).chmod(0o600)
-        call(["/fixture/dutkitd", "credentials", "init", "--store", "/fixture/credentials.json"], user=True)
-        call(["/fixture/dutkitd", "credentials", "issue", "--store", "/fixture/credentials.json",
-              "--credential-id", "alice-key", "--principal", "alice", "--role", "tester",
-              "--token-file", "/fixture/alice.token"], user=True)
+        provision_mock_gateway()
         unit = manual_gateway_unit()
         Path("/etc/systemd/system/" + UNIT).write_text(unit)
         installed = True

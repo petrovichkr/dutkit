@@ -20,7 +20,7 @@ from image_source import (GUEST_DIRECTORY, GUEST_URL, GUEST_MIRROR_URL,
                           GUEST_SHA512, OfficialHTTPS, copy_checked)
 
 BASE = "debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0"
-SOURCE_FILES = ("Dockerfile", "harness.py", "guest.py", "image_source.py", "lab.toml")
+SOURCE_FILES = ("Dockerfile", "harness.py", "guest.py", "image_source.py", "lab.toml", "lan.py", "lan_guest.py")
 FIXTURE_PACKAGE_NAMES = ("gcc-14-base", "libc6", "libcap2", "libevent-core-2.1-7t64",
                          "libgcc-s1", "libjemalloc2", "libstdc++6", "libsystemd0", "libtinfo6", "tmux")
 
@@ -57,7 +57,7 @@ def valid_name(name):
     return re.fullmatch(r"dutkit-vm-[0-9a-f]{32}", name) is not None
 
 
-def container_command(name, image, require_os_setup=False, require_os_uninstall=False):
+def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False):
     if not valid_name(name):
         raise ValueError("invalid task container name")
     return ["docker", "create", "--pull=never", "--name", name,
@@ -68,7 +68,7 @@ def container_command(name, image, require_os_setup=False, require_os_uninstall=
             "--ulimit", "fsize=1073741824:1073741824",
              *(["--env=DUTKIT_VM_REQUIRE_OS_SETUP=1"] if require_os_setup else []),
              *(["--env=DUTKIT_VM_REQUIRE_OS_UNINSTALL=1"] if require_os_uninstall else []), image,
-            "python3", "-B", "/opt/vm/harness.py", "--inside"]
+             "python3", "-B", "/opt/vm/harness.py", "--inside-lan" if lan else "--inside"]
 
 
 def owned_container(record, name):
@@ -95,27 +95,31 @@ def isolated_container(record):
             and host.get("NanoCpus") == 2_000_000_000 and host.get("PidsLimit") == 256)
 
 
-def qemu_command():
+def qemu_command(directory="/fixture", ssh_port=2222, lan_ports=None, mac=None):
     return ["qemu-system-x86_64", "-accel", "tcg", "-cpu", "max", "-m", "768", "-smp", "2",
-            "-display", "none", "-serial", "file:/fixture/serial.log", "-monitor",
-            "unix:/fixture/monitor.sock,server=on,wait=off",
-            "-nodefaults", "-device", "VGA", "-no-reboot", "-debugcon", "file:/fixture/firmware.log",
+            "-display", "none", "-serial", f"file:{directory}/serial.log", "-monitor",
+            f"unix:{directory}/monitor.sock,server=on,wait=off",
+            "-nodefaults", "-device", "VGA", "-no-reboot", "-debugcon", f"file:{directory}/firmware.log",
             "-global", "isa-debugcon.iobase=0x402", "-drive",
-            "file=/fixture/overlay.qcow2,if=none,id=os,format=qcow2",
+            f"file={directory}/overlay.qcow2,if=none,id=os,format=qcow2",
             "-device", "virtio-blk-pci,drive=os", "-drive",
-            "file=/fixture/seed.iso,if=none,id=seed,format=raw,readonly=on",
+            f"file={directory}/seed.iso,if=none,id=seed,format=raw,readonly=on",
             "-device", "virtio-blk-pci,drive=seed", "-netdev",
-            "user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:2222-:22",
+            f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{ssh_port}-:22",
             "-device", "virtio-net-pci,netdev=net0",
-            "-object", "rng-builtin,id=rng0", "-device", "virtio-rng-pci,rng=rng0"]
+            "-object", "rng-builtin,id=rng0", "-device", "virtio-rng-pci,rng=rng0",
+            *([] if lan_ports is None else [
+                "-netdev", f"socket,id=lan,udp=127.0.0.1:{lan_ports[1]},localaddr=127.0.0.1:{lan_ports[0]}",
+                "-device", f"virtio-net-pci,netdev=lan,mac={mac}",
+            ])]
 
 
-def ssh_command():
-    return ["ssh", "-F", "/dev/null", "-p", "2222", "-i", "/fixture/client",
-            "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile=/fixture/known_hosts",
+def ssh_command(directory="/fixture", port=2222, login="root", key="client"):
+    return ["ssh", "-F", "/dev/null", "-p", str(port), "-i", f"{directory}/{key}",
+            "-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={directory}/known_hosts",
             "-o", "GlobalKnownHostsFile=/dev/null", "-o", "IdentitiesOnly=yes",
             "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "LogLevel=ERROR",
-            "root@127.0.0.1"]
+            f"{login}@127.0.0.1"]
 
 
 class ToolFailure(RuntimeError):
@@ -184,8 +188,9 @@ def monitor_diagnostics():
     return parse_monitor(data)
 
 
-def wait_for_guest(vm, report):
-    started = time.monotonic()
+def wait_for_guest(vm, report, command=None, started=None):
+    started = time.monotonic() if started is None else started
+    command = ssh_command() if command is None else command
     deadline = started + 180
     while time.monotonic() < deadline:
         if vm.poll() is not None:
@@ -195,7 +200,7 @@ def wait_for_guest(vm, report):
             break
         probe_ok = False
         try:
-            result = subprocess.run(ssh_command() + ["test -f /var/lib/cloud/instance/boot-finished"],
+            result = subprocess.run(command + ["test -f /var/lib/cloud/instance/boot-finished"],
                                     capture_output=True, timeout=min(8, remaining))
             report["last_ssh_exit_code"] = result.returncode
             report["last_ssh_errors"] = [text for text in (
@@ -219,6 +224,36 @@ def require_container():
         raise RuntimeError("internal runner requires the unprivileged fixture container")
 
 
+def seed_guest(directory, ssh_port, hostname):
+    for key in ("client", "host"):
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-vm-fixture",
+             "-f", str(directory / key)])
+    public = (directory / "client.pub").read_text().strip()
+    host_public = (directory / "host.pub").read_text().strip()
+    fixture_id = uuid.uuid4().hex
+    (directory / "known_hosts").write_text(f"[127.0.0.1]:{ssh_port} " + host_public + "\n")
+    # JSON strings are valid YAML scalars; cloud-init is fixture infrastructure.
+    seed = ("#cloud-config\nssh_deletekeys: true\nssh_genkeytypes: []\n"
+            "disable_root: false\nssh_pwauth: false\nusers:\n  - name: root\n"
+            "    ssh_authorized_keys:\n      - " + json.dumps(public) + "\n"
+            "ssh_keys:\n  ed25519_private: " + json.dumps((directory / "host").read_text())
+            + "\n  ed25519_public: " + json.dumps(host_public) + "\n"
+            "package_update: false\npackage_upgrade: false\n"
+            "write_files:\n  - path: /etc/dutkit-vm-fixture\n    permissions: '0600'\n"
+            "    content: " + fixture_id + "\n"
+            "  - path: /etc/ssh/sshd_config.d/00-fixture.conf\n"
+            "    permissions: '0600'\n    content: |\n"
+            "      PermitRootLogin prohibit-password\n      PasswordAuthentication no\n"
+            "      KbdInteractiveAuthentication no\n      AllowUsers root\n")
+    (directory / "user-data").write_text(seed)
+    (directory / "meta-data").write_text(f"instance-id: {hostname}\nlocal-hostname: {hostname}\n")
+    run(["genisoimage", "-quiet", "-output", str(directory / "seed.iso"), "-volid", "cidata",
+         "-joliet", "-rock", str(directory / "user-data"), str(directory / "meta-data")])
+    run(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b",
+         "/opt/vm/base.qcow2", str(directory / "overlay.qcow2")])
+    return fixture_id
+
+
 def inside():
     require_container()
     os.umask(0o077)
@@ -226,33 +261,7 @@ def inside():
     report = {"ok": False, "phase": "seed", "scope": "Debian13-TCG-manual-systemd-mock"}
     vm = None
     try:
-        for key in ("client", "host"):
-            run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic-vm-fixture",
-                 "-f", "/fixture/" + key])
-        public = Path("client.pub").read_text().strip()
-        host_public = Path("host.pub").read_text().strip()
-        fixture_id = uuid.uuid4().hex
-        Path("known_hosts").write_text("[127.0.0.1]:2222 " + host_public + "\n")
-        # JSON strings are valid YAML scalars; cloud-init is test infrastructure,
-        # not DutKit's (strict TOML-only) product configuration.
-        seed = ("#cloud-config\nssh_deletekeys: true\nssh_genkeytypes: []\n"
-                "disable_root: false\nssh_pwauth: false\nusers:\n  - name: root\n"
-                "    ssh_authorized_keys:\n      - " + json.dumps(public) + "\n"
-                "ssh_keys:\n  ed25519_private: " + json.dumps(Path("host").read_text())
-                + "\n  ed25519_public: " + json.dumps(host_public) + "\n"
-                "package_update: false\npackage_upgrade: false\n"
-                "write_files:\n  - path: /etc/dutkit-vm-fixture\n    permissions: '0600'\n"
-                "    content: " + fixture_id + "\n"
-                "  - path: /etc/ssh/sshd_config.d/00-fixture.conf\n"
-                "    permissions: '0600'\n    content: |\n"
-                "      PermitRootLogin prohibit-password\n      PasswordAuthentication no\n"
-                "      KbdInteractiveAuthentication no\n      AllowUsers root\n")
-        Path("user-data").write_text(seed)
-        Path("meta-data").write_text("instance-id: dutkit-disposable\nlocal-hostname: dutkit-vm\n")
-        run(["genisoimage", "-quiet", "-output", "/fixture/seed.iso", "-volid", "cidata",
-             "-joliet", "-rock", "/fixture/user-data", "/fixture/meta-data"])
-        run(["qemu-img", "create", "-f", "qcow2", "-F", "qcow2", "-b",
-             "/opt/vm/base.qcow2", "/fixture/overlay.qcow2"])
+        fixture_id = seed_guest(Path("/fixture"), 2222, "dutkit-vm")
         report["phase"] = "boot-readiness"
         report["qemu_command"] = qemu_command()
         vm = subprocess.Popen(qemu_command(), stdout=subprocess.DEVNULL,
@@ -388,7 +397,11 @@ def main():
                         help="fail unless the product uninstall and interruption cases ran")
     parser.add_argument("--upgrade-fixtures", type=Path,
                         help="run the private upgrade suite with two independently signed frozen pairs")
+    parser.add_argument("--lan-01", action="store_true",
+                        help="require actual compute setup on a two-guest isolated LAN")
     args = parser.parse_args()
+    if args.lan_01 and (args.upgrade_fixtures or args.require_os_setup or args.require_os_uninstall):
+        parser.error("two-guest LAN acceptance uses a separate run")
     if args.upgrade_fixtures is not None and (args.require_os_setup or args.require_os_uninstall):
         parser.error("release switch acceptance uses a separate guest run")
     os.umask(0o077)
@@ -401,6 +414,7 @@ def main():
               "allowed_guest_mirror_url": GUEST_MIRROR_URL,
               "require_os_setup": args.require_os_setup,
               "require_os_uninstall": args.require_os_uninstall,
+              "require_two_guest_lan": args.lan_01,
               "not_verified": ["full-os-installer", "compute-os-setup", "generated-unit-execution", "release-trust",
                                "physical-hardware", "udev-device-behavior", "ARM", "full-stage-E"]}
     created = False
@@ -433,7 +447,7 @@ def main():
             raise RuntimeError("tools image build failed; see private build.log")
         report["tools_image"] = json.loads(run(["docker", "image", "inspect", image]).stdout)[0]["Id"]
         command = container_command(name, report["tools_image"], require_os_setup=args.require_os_setup,
-                                    require_os_uninstall=args.require_os_uninstall)
+                                    require_os_uninstall=args.require_os_uninstall, lan=args.lan_01)
         report["create_command"] = command
         run(command)
         created = True
@@ -459,6 +473,13 @@ def main():
             raise RuntimeError("VM acceptance failed")
         if report["vm"]["guest"]["binary_sha256"] != report["binary_sha256"]:
             raise RuntimeError("guest binary hashes do not match frozen inputs")
+        if args.lan_01 and report["vm"]["guest"].get("two_guest_lan_01", {}).get("verified") is not True:
+            raise RuntimeError("required two-guest LAN-01 acceptance was not exercised")
+        if args.lan_01:
+            for case in ("generated-unit-execution", "compute-os-setup"):
+                report["not_verified"].remove(case)
+            report["not_verified"].extend(("workstation-on-the-guest-LAN", "product-gateway-provisioning",
+                                           "distributed-NAT-or-co-location"))
         if report["vm"]["guest"].get("generated_transport", {}).get("byte_exact_generated_files") is True:
             report["not_verified"].remove("generated-unit-execution")
             report["not_verified"].append("distributed-generated-unit-deployment")
@@ -490,5 +511,8 @@ def main():
 if __name__ == "__main__":
     if os.sys.argv[1:] == ["--inside"]:
         raise SystemExit(inside())
+    elif os.sys.argv[1:] == ["--inside-lan"]:
+        from lan import inside_lan
+        raise SystemExit(inside_lan())
     else:
         raise SystemExit(main())

@@ -400,6 +400,25 @@ class Guards(unittest.TestCase):
         self.assertEqual(args[args.index("-display") + 1], "none")
         self.assertIn("-nodefaults", args)
 
+    def test_two_guest_lan_uses_reciprocal_container_loopback_sockets(self):
+        import lan
+        from lan_guest import LAN
+
+        for role, expected_port in (("gateway", 2222), ("compute", 2223)):
+            self.assertEqual(lan.HOSTS[role][0], expected_port)
+            local, peer = lan.HOSTS[role][1]
+            args = harness.qemu_command(f"/fixture/{role}", expected_port, (local, peer), LAN[role][1])
+            self.assertEqual([args[i + 1] for i, arg in enumerate(args) if arg == "-netdev"], [
+                f"user,id=net0,restrict=on,hostfwd=tcp:127.0.0.1:{expected_port}-:22",
+                f"socket,id=lan,udp=127.0.0.1:{peer},localaddr=127.0.0.1:{local}",
+            ])
+            self.assertIn(f"file=/fixture/{role}/overlay.qcow2,if=none,id=os,format=qcow2", args)
+            self.assertFalse(any("/dev/" in arg for arg in args))
+        self.assertEqual(lan.HOSTS["gateway"][1], tuple(reversed(lan.HOSTS["compute"][1])))
+        args = harness.container_command("dutkit-vm-" + "a" * 32, "sha256:test", lan=True)
+        self.assertIn("--network=none", args)
+        self.assertEqual(args[-1], "--inside-lan")
+
     def test_cleanup_requires_exact_task_label(self):
         name = "dutkit-vm-" + "a" * 32
         good = {"Name": "/" + name, "Config": {"Labels": {
@@ -462,7 +481,8 @@ class Guards(unittest.TestCase):
 
     def test_source_transfer_is_an_explicit_allowlist(self):
         self.assertEqual(set(harness.SOURCE_FILES), {
-            "Dockerfile", "harness.py", "guest.py", "image_source.py", "lab.toml"})
+            "Dockerfile", "harness.py", "guest.py", "image_source.py", "lab.toml",
+            "lan.py", "lan_guest.py"})
 
     def test_baseline_debug_status_prose_is_not_gateway_status_support(self):
         import guest

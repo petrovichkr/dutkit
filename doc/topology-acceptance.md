@@ -6,6 +6,10 @@ CLI `bea29309…` и daemon `7f16cf74…`. Отчёт:
 `/tmp/opencode/dutkit-topology-p59wnwow/report.json`. Этот прогон предшествует
 реализации product `setup --apply`.
 
+Отдельная [приёмка между двумя Debian 13 VM](vm-acceptance.md#two-guest-lan-01-compute-transport-pass)
+проверяет исполнение generated compute unit через product apply в LAN-01.
+Docker-матрица ниже использует тестовые конфигурации.
+
 ## Актуальный rerun с diagnostics/native-profile release
 
 **7 PASS** (LAN-01, NAT-01–03, COLOC-01–03), включая actual CLI `connect`/`status`,

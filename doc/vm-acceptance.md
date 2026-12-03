@@ -1,5 +1,45 @@
 # Debian 13: изолированная VM-приёмка mock gateway
 
+## Two-guest LAN-01 compute transport: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase
+`complete`. Два гостя Debian 13 x86_64 с разными boot ID и systemd
+`257.13-1~deb13u1` загрузились за **40.18 с** (gateway) и **44.64 с** (compute).
+У обоих гостевых процессов и контейнера cleanup **PASS**.
+
+- У гостей отдельные overlays. Межгостевой Ethernet передаётся по паре
+  взаимных QEMU UDP sockets на loopback внутри Docker `--network=none`.
+  Для fixture SSH используются отдельные restricted QEMU management NIC.
+- На compute продуктовый `setup --apply --start` с точным подтверждением в
+  TTY установил побайтово совпадающий с планом unit. Подтверждён SSH
+  `192.0.2.20 → 192.0.2.10:22`; MCP/API слушали только loopback
+  (`127.0.0.1:28765` на compute и `127.0.0.1:18765` на gateway).
+- CLI `status` вернул `mock`, `connect` подтвердил MCP. Из tools-контейнера
+  отдельный engineer-ключ открыл SSH-сессию на compute через ограниченный
+  QEMU management forwarding и получил MCP tools и один объект inventory.
+- Машинный ключ получил отказ при открытии exec-канала (exit `255`, пустой
+  stdout). После ручного `stop` повторный `setup --apply` вернул no-op,
+  сохранил unit и манифест и не поднял listener. Gateway остался здоровым
+  с прежним PID.
+
+Gateway daemon, машинная и инженерная учётные записи и зависимости подготовлены
+fixture. Fixture установил точный сгенерированный `sshd` fragment на gateway;
+продуктового gateway apply здесь нет. Это проверка двухгостевого плеча LAN-01
+и engineer SSH из контейнера; workstation не является третьим LAN-гостем.
+
+| Артефакт | SHA-256 |
+|---|---|
+| `dutkit` | `871e7397536a4256b081f6cd5ff072332ee31b39cb66069e83f65c3a66b6ee1d` |
+| `dutkitd` | `f3e01484ed7f118517531f7ba9d78005a6d02865123db85d334666fb8731f9d2` |
+| Compute unit | `6f4ba5cd69a2cb96b8ee536c9809ab0705036c2b446cbe7f46bf8d966c0d0d0d` |
+| Gateway fragment | `9e865a471080c2117a1ec539f558f208a6acce4c7f12f6cc1c9161fc8e8894c9` |
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Private mock upgrade and binary rollback: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-cdqcnzjn/report.json`: `--upgrade-fixtures`,
