@@ -805,6 +805,26 @@ python3 -B tests/vm/harness.py --lan-01 --lan-agent-forwarding-policy \
   --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ```
 
+### Запрет X11 forwarding в LAN-01: PASS
+
+Отчёт `/tmp/opencode/dutkit-vm-1rpojgys/report.json`, поле
+`three_guest_lan_01.gateway.x11_forwarding_policy`: `phase=complete`.
+Для машинного аккаунта compute эффективная конфигурация gateway
+показала `X11Forwarding no` и `MaxSessions 0`. В госте compute `ssh -G`
+подтвердил, что `-X` включил X11 forwarding с тестовым `DISPLAY`.
+Вызов вернул `255`: gateway отказал в открытии session-канала до
+отдельного X11-запроса. Тестовый loopback listener не получил подключения.
+
+PID установленного SSH unit не изменился. После отказа CLI на compute
+и в инженерской сессии с workstation получил **11 MCP-инструментов**
+через штатный local forward. Все три QEMU остановлены, контейнер удалён.
+
+```sh
+python3 -B tests/vm/harness.py --lan-01 --lan-x11-forwarding-policy \
+  --dutkit target/release/dutkit --dutkitd target/release/dutkitd \
+  --base-image debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+```
+
 ## Two-guest LAN-01 compute transport: PASS
 
 Отчёт `/tmp/opencode/dutkit-vm-jj7tfadq/report.json`: `--lan-01`, phase

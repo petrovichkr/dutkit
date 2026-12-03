@@ -232,10 +232,10 @@ def compute_sftp_denial():
             "local_transport_pid_unchanged": True, "mcp_tool_count_after_rejection": connected["tool_count"]}
 
 
-def gateway_pty_policy():
+def gateway_session_policy(directive, field):
     settings = gateway_machine_ssh_settings()
-    assert b"permittty no" in settings and b"maxsessions 0" in settings
-    return {"permit_tty": False, "max_sessions": 0}
+    assert directive in settings and b"maxsessions 0" in settings
+    return {field: False, "max_sessions": 0}
 
 
 def compute_pty_denial():
@@ -261,17 +261,27 @@ exec ssh -o "$forward" "$@" 'test -S "$SSH_AUTH_SOCK"'
     return {"agent_forwarding_forced": True, "ssh_exit": result.returncode, "session_channel_rejected": True}
 
 
-def gateway_agent_policy():
-    settings = gateway_machine_ssh_settings()
-    assert b"allowagentforwarding no" in settings and b"maxsessions 0" in settings
-    return {"allow_agent_forwarding": False, "max_sessions": 0}
+def forwarding_x11_denial(prefix, target):
+    with socket.socket() as display:
+        # A guest-only display endpoint; no workstation or host graphical session.
+        display.bind(("127.0.0.1", 6062))
+        display.listen()
+        client = ["env", "DISPLAY=127.0.0.1:62.0", "ssh"]
+        arguments = ["-X", *prefix, target]
+        effective = call([*client, "-G", *arguments], user=True).stdout.splitlines()
+        assert b"forwardx11 yes" in effective
+        result = call([*client, *arguments, 'test -n "$DISPLAY"'], expected=255, user=True)
+        validate_machine_exec_denial(result)
+        assert not select.select([display], [], [], 0)[0]
+    return {"x11_forwarding_forced": True, "ssh_exit": result.returncode,
+            "session_channel_rejected": True, "display_connection_received": False}
 
 
-def compute_agent_denial():
+def compute_forwarding_denial(probe):
     pid_command = ["systemctl", "show", "-p", "MainPID", "--value", TRANSPORT_UNIT]
     original_pid = call(pid_command).stdout.strip()
     assert int(original_pid) > 0
-    denied = forwarding_agent_denial(*compute_machine_target())
+    denied = probe(*compute_machine_target())
     connected = forwarded_cli("connect")
     assert connected["mcp_compatible"] and connected["tool_count"] > 0
     assert call(pid_command).stdout.strip() == original_pid
@@ -637,10 +647,13 @@ def main():
                   "compute-reverse-denial": compute_reverse_denial,
                   "gateway-sftp-policy": gateway_sftp_policy,
                   "compute-sftp-denial": compute_sftp_denial,
-                  "gateway-pty-policy": gateway_pty_policy,
+                  "gateway-pty-policy": lambda: gateway_session_policy(b"permittty no", "permit_tty"),
                   "compute-pty-denial": compute_pty_denial,
-                  "gateway-agent-policy": gateway_agent_policy,
-                  "compute-agent-denial": compute_agent_denial,
+                  "gateway-agent-policy": lambda: gateway_session_policy(b"allowagentforwarding no",
+                                                                         "allow_agent_forwarding"),
+                  "compute-agent-denial": lambda: compute_forwarding_denial(forwarding_agent_denial),
+                  "gateway-x11-policy": lambda: gateway_session_policy(b"x11forwarding no", "x11_forwarding"),
+                  "compute-x11-denial": lambda: compute_forwarding_denial(forwarding_x11_denial),
                   "workstation-pty": lambda: workstation_connect(request_pty=True),
                   "gateway-host-key-mismatch": gateway_host_key_mismatch,
                   "wrong-client-key": compute_wrong_client_key,

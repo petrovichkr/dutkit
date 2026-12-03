@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import re
-import select
 import shlex
 import socket
 import stat
@@ -14,7 +13,7 @@ from guest import (FIXTURE, UNIT, call, cli, forwarded_cli, forwarded_mcp_sessio
                    generated_file, install_fixture_packages, manual_gateway_unit, mcp_auth_status,
                    provision_mock_gateway, ready, require_guest, tunnel_auth, validate_machine_exec_denial, wait_forwarded)
 from lan_guest import (TMUX_SESSION, allow_user, compute_mcp_during_engineer_outage, drop_ssh_connection,
-                       engineer_continuity, engineer_tmux, forwarding_agent_denial, own, sha, ssh_ready,
+                       engineer_continuity, engineer_tmux, forwarding_agent_denial, forwarding_x11_denial, own, sha, ssh_ready,
                        tmux_on_compute, tmux_state,
                        transport_host_key_mismatch, transport_local_port_conflict, transport_wrong_client_key,
                        user, wait_unit_journal, write)
@@ -556,23 +555,6 @@ def bastion_session_policy(directive, field):
     return settings
 
 
-def forwarding_x11_denial(role):
-    prefix, target = forwarding_account(role)
-    with socket.socket() as display:
-        # A guest-only display endpoint; no workstation or host graphical session.
-        display.bind(("127.0.0.1", 6062))
-        display.listen()
-        client = ["env", "DISPLAY=127.0.0.1:62.0", "ssh"]
-        arguments = ["-X", *prefix, target]
-        effective = call([*client, "-G", *arguments], user=True).stdout.splitlines()
-        assert b"forwardx11 yes" in effective
-        result = call([*client, *arguments, 'test -n "$DISPLAY"'], expected=255, user=True)
-        validate_machine_exec_denial(result)
-        assert not select.select([display], [], [], 0)[0]
-    return {"x11_forwarding_forced": True, "ssh_exit": result.returncode,
-            "session_channel_rejected": True, "display_connection_received": False}
-
-
 def forwarding_tun_denial(role):
     prefix, target = forwarding_account(role)
     interface = f"tun{TUN_TEST_UNIT}"
@@ -823,9 +805,9 @@ def main():
                   "agent-compute": lambda: forwarding_agent_denial(*forwarding_account("compute")),
                   "agent-workstation": lambda: forwarding_agent_denial(*forwarding_account("workstation")),
                   "bastion-x11-policy": lambda: bastion_session_policy(b"x11forwarding no", "x11_forwarding"),
-                  "x11-gateway": lambda: forwarding_x11_denial("gateway"),
-                  "x11-compute": lambda: forwarding_x11_denial("compute"),
-                  "x11-workstation": lambda: forwarding_x11_denial("workstation"),
+                  "x11-gateway": lambda: forwarding_x11_denial(*forwarding_account("gateway")),
+                  "x11-compute": lambda: forwarding_x11_denial(*forwarding_account("compute")),
+                  "x11-workstation": lambda: forwarding_x11_denial(*forwarding_account("workstation")),
                   "bastion-tun-policy": lambda: bastion_session_policy(b"permittunnel no", "permit_tunnel"),
                   "tun-gateway": lambda: forwarding_tun_denial("gateway"),
                   "tun-compute": lambda: forwarding_tun_denial("compute"),

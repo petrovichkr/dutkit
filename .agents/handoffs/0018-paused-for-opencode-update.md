@@ -7,6 +7,12 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 X11-forwarding policy passed (`/tmp/opencode/dutkit-vm-1rpojgys/report.json`).
+  Gateway's machine account had effective `X11Forwarding no` and
+  `MaxSessions 0`. The forced attempt exited 255 at session channel open;
+  no connection reached the guest display. The installed transport kept its
+  PID; compute and the engineer session got 11 MCP tools afterward. Native
+  Rust 506, Python 157; three-guest cleanup passed.
 - LAN-01 agent-forwarding policy passed (`/tmp/opencode/dutkit-vm-ka139_ov/report.json`).
   Gateway enforced `AllowAgentForwarding no` and `MaxSessions 0` for compute's
   machine account. Explicitly selecting a running guest agent still resulted
