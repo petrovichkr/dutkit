@@ -132,6 +132,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 проверен отдельно от разрыва туннеля; возврат ключа восстановил доступ к MCP.
 [Отзыв инженерского ключа в LAN-01](vm-acceptance.md#отзыв-инженерского-ключа-в-lan-01-pass)
 проверен до и после отдельного разрыва SSH; возврат ключа позволил вернуться в ту же tmux-сессию.
+[Запрет локального проброса к постороннему порту в LAN-01](vm-acceptance.md#запрет-локального-проброса-к-постороннему-порту-в-lan-01-pass)
+проверен с машинным ключом compute при работающем MCP через разрешённый порт.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным

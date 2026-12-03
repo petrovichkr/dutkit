@@ -29,6 +29,7 @@ UNIT_PATH = Path("/etc/systemd/system") / TRANSPORT_UNIT
 POLICY_PATH = Path("/etc/ssh/sshd_config.d/50-dutkit-vmlan.conf")
 ROOT_TOPOLOGY = Path("/root/lan-topology.toml")
 REVERSE_PROBE_PORT = 38866
+LOCAL_FORWARD_PROBE_PORT = 38867
 TUN_TEST_UNIT = 62
 LEASE_RESTART_STATE = Path("/root/dutkit-lease-restart.json")
 
@@ -189,6 +190,13 @@ def gateway_reverse_policy():
     return {"allow_tcp_forwarding": "local", "permit_listen": "none", "reverse_listener_absent": True}
 
 
+def gateway_local_forwarding_policy():
+    settings = gateway_machine_ssh_settings()
+    assert b"allowtcpforwarding local" in settings
+    assert [line for line in settings if line.startswith(b"permitopen ")] == [b"permitopen 127.0.0.1:18765"]
+    return {"allow_tcp_forwarding": "local", "permit_open": "127.0.0.1:18765"}
+
+
 def compute_machine_target():
     plan = cli("setup", "--plan", "--topology", str(FIXTURE / "topology.toml"), "--host", "compute")["data"]
     step, = [step for step in plan["steps"] if step["kind"] == "ssh"]
@@ -338,6 +346,46 @@ def verify_test_tun_absent(field):
     interfaces = json.loads(call(["ip", "-j", "link", "show"]).stdout)
     assert f"tun{TUN_TEST_UNIT}" not in {interface["ifname"] for interface in interfaces}
     return {field: True}
+
+
+def forwarding_local_port_denial(prefix, target):
+    endpoint = ("127.0.0.1", LOCAL_FORWARD_PROBE_PORT)
+    listeners = ["ss", "-H", "-ltn", "sport", "=", f":{LOCAL_FORWARD_PROBE_PORT}"]
+    assert not call(listeners).stdout
+    command = ["ssh", "-o", "ControlPath=none", *prefix, "-N", "-T", "-o", "ExitOnForwardFailure=yes",
+               "-L", f"{endpoint[0]}:{endpoint[1]}:127.0.0.1:22", target]
+    with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(
+        command, env=ENV, user=10001, group=10001, extra_groups=[],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=diagnostics,
+    ) as ssh:
+        try:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and ssh.poll() is None:
+                try:
+                    connection = socket.create_connection(endpoint, timeout=1)
+                except ConnectionRefusedError:
+                    time.sleep(0.1)
+                    continue
+                with connection:
+                    connection.settimeout(3)
+                    assert connection.recv(256) == b""
+                break
+            else:
+                raise RuntimeError("temporary local forward did not open")
+            assert ssh.poll() is None
+        finally:
+            if ssh.poll() is None:
+                ssh.terminate()
+                try:
+                    ssh.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    ssh.kill()
+                    ssh.wait(timeout=3)
+        diagnostics.seek(0)
+        assert b"open failed: administratively prohibited" in diagnostics.read()
+    assert not call(listeners).stdout
+    return {"unapproved_destination": "127.0.0.1:22", "local_listener_opened": True,
+            "direct_tcpip_denied": True, "temporary_listener_removed": True}
 
 
 def compute_forwarding_denial(probe):
@@ -769,6 +817,8 @@ def main():
         result = {"gateway-start": start_gateway, "compute-start": lambda: start_compute(nonce),
                   "gateway-reverse-policy": gateway_reverse_policy,
                   "compute-reverse-denial": compute_reverse_denial,
+                  "gateway-local-forwarding-policy": gateway_local_forwarding_policy,
+                  "compute-local-forwarding-denial": lambda: compute_forwarding_denial(forwarding_local_port_denial),
                   "gateway-sftp-policy": gateway_sftp_policy,
                   "compute-sftp-denial": compute_sftp_denial,
                   "gateway-pty-policy": lambda: gateway_session_policy(b"permittty no", "permit_tty"),

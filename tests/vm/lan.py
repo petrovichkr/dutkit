@@ -289,6 +289,10 @@ def inside_lan(check=None):
             denied = compute.phase("compute-reverse-denial", report)
             policy = gateway.phase("gateway-reverse-policy", report)
             gateway_status["reverse_forwarding_policy"] = {"verified": True, **denied, **policy}
+        elif check == "local-forwarding-policy":
+            policy = gateway.phase("gateway-local-forwarding-policy", report)
+            denied = compute.phase("compute-local-forwarding-denial", report)
+            gateway_status["local_forwarding_policy"] = {"verified": True, **policy, **denied}
         elif check == "host-key-mismatch":
             compute.to_guest((workstation.directory / "host.pub",), "/root/mismatched-gateway.pub")
             compute_status["gateway_host_key_mismatch"] = compute.phase("gateway-host-key-mismatch", report)

@@ -7,6 +7,13 @@ Published baseline at the pause: a74e929
 
 ## Verified after resumption
 
+- LAN-01 unapproved local forwarding denial passed
+  (`/tmp/opencode/dutkit-vm-p66e8y6r/report.json`). Gateway allowed only
+  `PermitOpen 127.0.0.1:18765` for the machine account. The temporary
+  `ssh -L` listener opened locally, but the gateway rejected the channel
+  to its loopback SSH port. The installed transport kept its PID; compute
+  and the engineer reached 11 MCP tools afterward. Native Rust 506,
+  Python 157; three-guest cleanup passed.
 - LAN-01 engineer key revocation passed
   (`/tmp/opencode/dutkit-vm-y_sc17qt/report.json`). New logins were denied
   both before and after the targeted TCP disconnect. The original tmux

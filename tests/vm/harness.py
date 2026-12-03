@@ -71,7 +71,8 @@ NAT03_CHECKS = ("engineer-outage", "host-key-mismatch", "local-port-conflict",
 LAN01_CHECKS = ("reverse-policy", "host-key-mismatch", "wrong-client-key", "local-port-conflict",
                 "tunnel-auth", "engineer-outage", "transport-outage", "sftp-policy", "pty-policy",
                 "agent-forwarding-policy", "x11-forwarding-policy", "tun-forwarding-policy",
-                "mcp-lease-ttl", "mcp-lease-restart", "compute-key-revocation", "engineer-key-revocation")
+                "mcp-lease-ttl", "mcp-lease-restart", "compute-key-revocation", "engineer-key-revocation",
+                "local-forwarding-policy")
 
 
 def container_command(name, image, require_os_setup=False, require_os_uninstall=False, lan=False, nat=None,
@@ -468,6 +469,9 @@ def main():
     lan_checks.add_argument("--lan-engineer-key-revocation", dest="lan_check", action="store_const",
                             const="engineer-key-revocation",
                             help="with --lan-01, verify engineer key revocation and tmux reattachment")
+    lan_checks.add_argument("--lan-local-forwarding-policy", dest="lan_check", action="store_const",
+                            const="local-forwarding-policy",
+                            help="with --lan-01, verify compute local forwarding is restricted to the MCP port")
     topology.add_argument("--nat-01", action="store_true",
                           help="run generated SSH units and policies behind two isolated guest NATs")
     topology.add_argument("--nat-02", action="store_true",
@@ -644,6 +648,8 @@ def main():
                 raise RuntimeError("required LAN-01 compute key revocation was not exercised")
             if args.lan_check == "engineer-key-revocation" and not lan01["workstation"]["key_revocation"]["verified"]:
                 raise RuntimeError("required LAN-01 engineer key revocation was not exercised")
+            if args.lan_check == "local-forwarding-policy" and not lan01["gateway"]["local_forwarding_policy"]["verified"]:
+                raise RuntimeError("required LAN-01 local forwarding policy was not exercised")
             for case in ("generated-unit-execution", "compute-os-setup"):
                 report["not_verified"].remove(case)
             report["not_verified"].extend(("product-gateway-provisioning", "distributed-NAT-or-co-location"))
