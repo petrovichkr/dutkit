@@ -245,6 +245,39 @@ def compute_pty_denial():
     return {"forced_pty_exit": rejected.returncode, "session_channel_rejected": True}
 
 
+def forwarding_agent_denial(prefix, target):
+    identity = prefix[prefix.index("-i") + 1]
+    client = '''
+ssh-add -q "$1"
+shift
+test -S "$SSH_AUTH_SOCK"
+forward=ForwardAgent="$SSH_AUTH_SOCK"
+ssh -G -o "$forward" "$@" | grep -Fx "forwardagent $SSH_AUTH_SOCK" >/dev/null
+exec ssh -o "$forward" "$@" 'test -S "$SSH_AUTH_SOCK"'
+'''
+    result = call(["ssh-agent", "/bin/sh", "-ec", client, "dutkit-agent-fixture", identity,
+                   *prefix, target], expected=255, user=True)
+    validate_machine_exec_denial(result)
+    return {"agent_forwarding_forced": True, "ssh_exit": result.returncode, "session_channel_rejected": True}
+
+
+def gateway_agent_policy():
+    settings = gateway_machine_ssh_settings()
+    assert b"allowagentforwarding no" in settings and b"maxsessions 0" in settings
+    return {"allow_agent_forwarding": False, "max_sessions": 0}
+
+
+def compute_agent_denial():
+    pid_command = ["systemctl", "show", "-p", "MainPID", "--value", TRANSPORT_UNIT]
+    original_pid = call(pid_command).stdout.strip()
+    assert int(original_pid) > 0
+    denied = forwarding_agent_denial(*compute_machine_target())
+    connected = forwarded_cli("connect")
+    assert connected["mcp_compatible"] and connected["tool_count"] > 0
+    assert call(pid_command).stdout.strip() == original_pid
+    return {**denied, "local_transport_pid_unchanged": True, "mcp_tool_count_after_rejection": connected["tool_count"]}
+
+
 def wait_unit_journal(unit, *messages):
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
@@ -606,6 +639,8 @@ def main():
                   "compute-sftp-denial": compute_sftp_denial,
                   "gateway-pty-policy": gateway_pty_policy,
                   "compute-pty-denial": compute_pty_denial,
+                  "gateway-agent-policy": gateway_agent_policy,
+                  "compute-agent-denial": compute_agent_denial,
                   "workstation-pty": lambda: workstation_connect(request_pty=True),
                   "gateway-host-key-mismatch": gateway_host_key_mismatch,
                   "wrong-client-key": compute_wrong_client_key,

@@ -118,6 +118,8 @@ Docker namespaces: см. [протокол](topology-acceptance.md). Отдел�
 проверен для машинного аккаунта compute с работающим MCP через local forward.
 [Политика PTY в LAN-01](vm-acceptance.md#политика-pty-в-lan-01-pass)
 проверена для машинного аккаунта gateway и инженерской сессии на compute.
+[Запрет agent forwarding в LAN-01](vm-acceptance.md#запрет-agent-forwarding-в-lan-01-pass)
+проверен с гостевым `ssh-agent` и работающим local forward.
 Для NAT-01 fixture установил и запустил [generated units и SSH policies
 в Debian 13 VM](vm-acceptance.md#generated-nat-01-pass).
 [NAT-02](vm-acceptance.md#generated-nat-02-pass) проверен с локальным

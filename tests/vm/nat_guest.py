@@ -14,7 +14,8 @@ from guest import (FIXTURE, UNIT, call, cli, forwarded_cli, forwarded_mcp_sessio
                    generated_file, install_fixture_packages, manual_gateway_unit, mcp_auth_status,
                    provision_mock_gateway, ready, require_guest, tunnel_auth, validate_machine_exec_denial, wait_forwarded)
 from lan_guest import (TMUX_SESSION, allow_user, compute_mcp_during_engineer_outage, drop_ssh_connection,
-                       engineer_continuity, engineer_tmux, own, sha, ssh_ready, tmux_on_compute, tmux_state,
+                       engineer_continuity, engineer_tmux, forwarding_agent_denial, own, sha, ssh_ready,
+                       tmux_on_compute, tmux_state,
                        transport_host_key_mismatch, transport_local_port_conflict, transport_wrong_client_key,
                        user, wait_unit_journal, write)
 
@@ -555,23 +556,6 @@ def bastion_session_policy(directive, field):
     return settings
 
 
-def forwarding_agent_denial(role):
-    prefix, target = forwarding_account(role)
-    identity = prefix[prefix.index("-i") + 1]
-    client = '''
-ssh-add -q "$1"
-shift
-test -S "$SSH_AUTH_SOCK"
-forward=ForwardAgent="$SSH_AUTH_SOCK"
-ssh -G -o "$forward" "$@" | grep -Fx "forwardagent $SSH_AUTH_SOCK" >/dev/null
-exec ssh -o "$forward" "$@" 'test -S "$SSH_AUTH_SOCK"'
-'''
-    result = call(["ssh-agent", "/bin/sh", "-ec", client, "dutkit-agent-fixture", identity,
-                   *prefix, target], expected=255, user=True)
-    validate_machine_exec_denial(result)
-    return {"agent_forwarding_forced": True, "ssh_exit": result.returncode, "session_channel_rejected": True}
-
-
 def forwarding_x11_denial(role):
     prefix, target = forwarding_account(role)
     with socket.socket() as display:
@@ -835,9 +819,9 @@ def main():
                   "engineer-pty": lambda: engineer(case, request_pty=True),
                   "bastion-agent-policy": lambda: bastion_session_policy(b"allowagentforwarding no",
                                                                          "allow_agent_forwarding"),
-                  "agent-gateway": lambda: forwarding_agent_denial("gateway"),
-                  "agent-compute": lambda: forwarding_agent_denial("compute"),
-                  "agent-workstation": lambda: forwarding_agent_denial("workstation"),
+                  "agent-gateway": lambda: forwarding_agent_denial(*forwarding_account("gateway")),
+                  "agent-compute": lambda: forwarding_agent_denial(*forwarding_account("compute")),
+                  "agent-workstation": lambda: forwarding_agent_denial(*forwarding_account("workstation")),
                   "bastion-x11-policy": lambda: bastion_session_policy(b"x11forwarding no", "x11_forwarding"),
                   "x11-gateway": lambda: forwarding_x11_denial("gateway"),
                   "x11-compute": lambda: forwarding_x11_denial("compute"),
