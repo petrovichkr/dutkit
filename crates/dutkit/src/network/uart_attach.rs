@@ -64,7 +64,25 @@ pub(super) async fn run(base: &Url, token: &str, lease: &Id, device: &Id, timeou
         ),
         Err(AttachError::Rejected(code)) => api_diagnostic(code),
         Err(AttachError::Pty) => diagnostic(1, "local UART PTY unavailable"),
-        Err(AttachError::Stream) => diagnostic(5, "UART stream closed unexpectedly"),
+        Err(AttachError::Stream) => {
+            let lease_id = lease.as_str();
+            let lookup = if lease_id.contains(token) {
+                "replace uart attach with stand lease get and pass the original --lease value \
+                 as the lease ID after --"
+                    .to_owned()
+            } else {
+                format!("replace the uart attach subcommand with: stand lease get -- {lease_id}")
+            };
+            diagnostic(
+                5,
+                &format!(
+                    "UART stream closed unexpectedly; cause unknown. \
+                     To check the lease (read-only), keep the original DUTKIT_TOKEN_FILE setting \
+                     and put the original global options (including --endpoint and --token-file) \
+                     before the subcommand. Then {lookup}"
+                ),
+            )
+        }
         Err(AttachError::PtyBackpressure) => diagnostic(5, "local UART terminal fell behind"),
     }
 }

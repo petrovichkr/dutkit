@@ -199,6 +199,7 @@ class Mcp:
 class Terminal:
     def __init__(self, demo, stack, case, who, lease):
         self.demo = demo
+        self.lease = lease
         self.attach = stack.enter_context(demo.child(demo.attach_args(who, lease), stderr=subprocess.PIPE))
         require(select.select([self.attach.stderr], [], [], WAIT)[0], f"{who}: attach never announced a PTY")
         line = self.attach.stderr.readline(128).strip()
@@ -267,8 +268,10 @@ class Terminal:
     def hung_up(self, deadline):
         exit_code = self.attach.wait(timeout=max(0, deadline - time.monotonic()))
         observed = time.monotonic()
-        require(exit_code == 5 and self.attach.stderr.read(128) == b"dutkit: UART stream closed unexpectedly\n",
-                f"{self.name}: attach did not report transport closure")
+        diagnostic = self.attach.stderr.read(1024)
+        require(exit_code == 5 and b"UART stream closed unexpectedly; cause unknown" in diagnostic
+                and f"stand lease get -- {self.lease}\n".encode() in diagnostic,
+                f"{self.name}: attach did not report the closure and suggest looking up its lease")
         require(self.screen.wait(timeout=max(0, deadline - time.monotonic())) == 0,
                 f"{self.name}: Screen did not exit on hangup")
         return observed
@@ -320,7 +323,7 @@ def run_case(demo, bob, case):
         trace(f"{case}: product closed Alice attach and Screen exited; no test-side disconnect")
         alice.stale()
         require(not alice.path.exists(), "old PTY path still exists before Bob opens his PTY")
-        require(demo.cli("stand", "lease", "get", lease_a)["state"] == state,
+        require(demo.cli("stand", "lease", "get", "--", lease_a)["state"] == state,
                 f"Alice lease: expected final state {state}")
         demo.reject_attach("alice", lease_a, 4, "LEASE_EXPIRED")
 

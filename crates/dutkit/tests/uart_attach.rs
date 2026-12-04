@@ -141,7 +141,19 @@ async fn attach_bridges_raw_bytes_and_hangs_up_the_slave_on_disconnect() {
     assert!(output.stdout.is_empty());
     let mut diagnostic = String::new();
     stderr.read_to_string(&mut diagnostic).await.unwrap();
-    assert_eq!(diagnostic, "dutkit: UART stream closed unexpectedly\n");
+    assert_eq!(
+        diagnostic,
+        "dutkit: UART stream closed unexpectedly; cause unknown. \
+         To check the lease (read-only), keep the original DUTKIT_TOKEN_FILE setting \
+         and put the original global options (including --endpoint and --token-file) \
+         before the subcommand. Then replace the uart attach subcommand with: stand lease get -- lease-1\n"
+    );
+    assert!(
+        timeout(Duration::from_millis(100), listener.accept())
+            .await
+            .is_err(),
+        "attach made another connection after the stream closed"
+    );
     let stale_write = rustix::io::write(slave.get_ref(), b"old session");
     assert_eq!(stale_write, Err(rustix::io::Errno::IO));
 }
