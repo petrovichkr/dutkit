@@ -9,6 +9,7 @@ CLI and MCP share the local mock gateway; SSH deployment remains planned.
 **Status: verified local mock PoC; not a hardware-ready or deployment-complete MVP.**
 To reserve a named stand, open its virtual UART in GNU Screen, and hand it
 to another user, follow the [stand quickstart](doc/stand-quickstart.md).
+For an agent using MCP, see [named stand discovery and handoff in OpenCode](doc/stand-client.md).
 A five-crate workspace provides tested
 configuration/DTO validation, explicit resource groups, device definitions/observations,
 policy, clocks, and a deterministic mock adapter. A daemon-owned SQLite safety

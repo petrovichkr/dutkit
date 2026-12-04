@@ -190,6 +190,18 @@ class ClientsTest(unittest.TestCase):
         event["type"] = "text"
         self.assertIsNone(native_tool_envelope(json.dumps(event), "opencode", "lab_health"))
 
+    def test_native_busy_requires_tool_error_event_and_matching_code(self):
+        envelope = {"ok": False, "request_id": "r", "error": {"code": "BUSY"}}
+        event = {"type": "tool_use", "part": {"tool": "dutkit_lab_stand_acquire",
+                 "state": {"status": "error", "error": json.dumps(envelope)}}}
+        self.assertEqual(native_tool_envelope(json.dumps(event), "opencode",
+                                              "lab_stand_acquire", "BUSY"), envelope)
+        self.assertIsNone(native_tool_envelope(json.dumps(event), "opencode",
+                                               "lab_stand_acquire", "FORBIDDEN"))
+        event["type"] = "text"
+        self.assertIsNone(native_tool_envelope(json.dumps(event), "opencode",
+                                               "lab_stand_acquire", "BUSY"))
+
     def test_native_codex_tool_must_be_completed_and_matching_server(self):
         envelope = {"ok": True, "request_id": "r", "data": {}}
         event = {"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "dutkit",

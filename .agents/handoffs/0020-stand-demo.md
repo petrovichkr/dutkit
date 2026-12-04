@@ -46,3 +46,17 @@ GNU Screen 4.9.1. See the [recipe and evidence](../../tests/stand_demo/debian.md
 This tested Debian userspace with host-built binaries, not a clean-host installer
 or separate Unix accounts for Alice and Bob. The workflow at `9e5804a` adds the
 stand demo to the Ubuntu x86_64 CI job.
+
+The [published gate on `8a83c07`](https://github.com/petrovichkr/dutkit/actions/runs/47266690595)
+passed both native architectures, including GNU Screen handoff on x86_64.
+Two subsequent checks used the same `dutkitd` release binary:
+
+- [Debian with separate Unix accounts](../../tests/stand_demo/multi_user.md):
+  private bearer/PTY access denied across UIDs; successful stand handoff on release.
+- [Native OpenCode 2.4.3](../../doc/stand-client.md): actual MCP discovery, acquire,
+  BUSY, release and successor acquire/release with two principals. Tool selection
+  came from a deterministic local model fixture, not a live inference provider.
+
+This verifies the local mock paths for a terminal, automation and an agent.
+The physical-stand boundary remains: choose the host, device/selector and allowed
+operations (including serial port open and DTR/RTS behavior) before hardware I/O.

@@ -29,7 +29,7 @@ def tool_summary(tools):
     }.items() if value} for tool in tools]
 
 
-def find_envelope(value):
+def find_envelope(value, error_code=None):
     """Require the product envelope, not merely a model's assertion of success."""
     if isinstance(value, str):
         # Codex 0.172.0 wraps real function outputs with this timing header.
@@ -39,15 +39,19 @@ def find_envelope(value):
         if wrapped:
             value = wrapped.group(1)
         try:
-            return find_envelope(json.loads(value))
+            return find_envelope(json.loads(value), error_code)
         except (ValueError, TypeError):
             return None
     if isinstance(value, dict):
-        if value.get("ok") is True and "data" in value and "request_id" in value:
+        if "request_id" in value and (
+            (error_code is None and value.get("ok") is True and "data" in value)
+            or (error_code is not None and value.get("ok") is False
+                and isinstance(value.get("error"), dict) and value["error"].get("code") == error_code)
+        ):
             return value
-        return next((found for v in value.values() if (found := find_envelope(v))), None)
+        return next((found for v in value.values() if (found := find_envelope(v, error_code))), None)
     if isinstance(value, list):
-        return next((found for v in value if (found := find_envelope(v))), None)
+        return next((found for v in value if (found := find_envelope(v, error_code))), None)
     return None
 
 
@@ -56,7 +60,7 @@ def successful_envelope(value):
 
 
 class LocalLLM:
-    def __init__(self, smoke=False, tool="lab_health", arguments=None):
+    def __init__(self, smoke=False, tool="lab_health", arguments=None, steps=None):
         self.smoke = smoke
         self.tool = tool
         self.arguments = arguments or {}
@@ -91,13 +95,35 @@ class LocalLLM:
                         item.get("type") in ("function_call_output", "mcp_tool_call_output")
                         or item.get("role") == "tool"
                     )]
-                    if results:
-                        fixture.results.extend(results)
-                    # OpenCode can separately generate a title without tools.
-                    call = not fixture.smoke and not results and bool(body.get("tools"))
-                    name = catalog_tool(body.get("tools", []), fixture.tool) if call else None
-                    if name:
-                        fixture.catalog.append(name)
+                    if steps is not None and body.get("tools"):
+                        # Chat Completions sends the whole conversation on each turn.
+                        # Handle only the new result, before choosing the next call.
+                        completed = len(fixture.results)
+                        if len(results) != len(fixture.catalog) or len(results) not in (completed, completed + 1):
+                            raise ValueError("unexpected scripted tool result count")
+                        if len(results) > completed:
+                            _, _, error_code = steps[completed]
+                            result = results[-1]
+                            if result.get("tool_call_id") != f"call_fixture_{completed + 1}":
+                                raise ValueError("scripted tool result has the wrong call ID")
+                            if not find_envelope(result, error_code):
+                                raise ValueError("scripted tool returned an unexpected envelope")
+                            fixture.results.append(result)
+                        name = None
+                        if len(results) < len(steps):
+                            step_tool, step_arguments, _ = steps[len(results)]
+                            name = catalog_tool(body["tools"], step_tool)
+                            fixture.arguments = (step_arguments(find_envelope(results[-1])["data"])
+                                                 if callable(step_arguments) else step_arguments)
+                            fixture.catalog.append(name)
+                    else:
+                        if results:
+                            fixture.results.extend(results)
+                        # OpenCode can separately generate a title without tools.
+                        call = not fixture.smoke and not results and bool(body.get("tools"))
+                        name = catalog_tool(body.get("tools", []), fixture.tool) if call else None
+                        if name:
+                            fixture.catalog.append(name)
                     events = fixture.response_events(name) if responses else fixture.chat_events(name)
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream")
@@ -134,7 +160,7 @@ class LocalLLM:
     def chat_events(self, name):
         delta = {"role": "assistant", "content": "fixture complete"}
         if name:
-            delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_health",
+            delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": f"call_fixture_{len(self.catalog)}",
                      "type": "function", "function": {"name": name, "arguments": json.dumps(self.arguments)}}]}
         base = {"id": "chatcmpl-fixture", "object": "chat.completion.chunk", "created": 0,
                 "model": "fixture"}
