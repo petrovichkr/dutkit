@@ -82,3 +82,7 @@ post-rename sync failure cannot truthfully guarantee an inert token, so it has
 the distinct publication-uncertain diagnostic above. Process termination and
 storage faults also require administrator inspection; this utility does not
 claim crash/power-loss recovery or supported-network-filesystem guarantees.
+
+For separate gateway and client Unix accounts, see the [tested delivery
+procedure](../tests/stand_demo/multi_user.md). It transfers the issued bearer
+through a private pipe into a new client-owned file without printing it.
