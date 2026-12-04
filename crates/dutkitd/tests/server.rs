@@ -533,6 +533,16 @@ async fn stand_gateway_shares_atomic_leases_and_current_authority_across_http_an
         "lab_stand_release"
     );
 
+    let tools = mcp.list_all_tools().await.unwrap();
+    for (legacy, stand) in [
+        ("lab_acquire", "lab_stand_acquire"),
+        ("lab_renew", "lab_stand_renew"),
+        ("lab_release", "lab_stand_release"),
+    ] {
+        assert!(tools.iter().any(|tool| tool.name == stand));
+        assert!(!tools.iter().any(|tool| tool.name == legacy));
+    }
+
     let list = |token: &str| http.get(format!("{api}/stands")).bearer_auth(token);
     let alice_catalog: Value = list(&fixture.alice)
         .send()

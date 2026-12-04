@@ -174,7 +174,12 @@ pub(super) fn tool_definitions(stand_mode: bool) -> Vec<Tool> {
         ("uart_test_exchange", "Queue one explicitly enabled fixed mock UART exchange; same principal/key/exact parameters return the original job, never replay I/O", json!({"device_id":id,"lease_id":id,"test_profile_id":id,"idempotency_key":id,"timeout_ms":{"type":"integer","minimum":100,"maximum":5000,"default":1000}}), json!(["device_id","lease_id","test_profile_id","idempotency_key"])),
         ("job_status", "Read an owned job's safe status", json!({"job_id":id}), json!(["job_id"])),
         ("job_cancel", "Request safe cancellation of an owned job", json!({"job_id":id}), json!(["job_id"])),
-    ].into_iter().chain([
+    ].into_iter()
+        // Stand-mode dispatch still rejects explicit legacy calls with INVALID_ARGUMENT.
+        .filter(|(name, ..)| {
+            !stand_mode || !matches!(*name, "lab_acquire" | "lab_renew" | "lab_release")
+        })
+        .chain([
         ("lab_list_stands", "List stands with current state and authorized interface capabilities", json!({}), json!([])),
         ("lab_stand_acquire", "Acquire every physical group of one stand atomically", json!({"stand_id":id,"ttl_seconds":ttl}), json!(["stand_id"])),
         ("lab_stand_renew", "Renew an owned stand lease", json!({"lease_id":id,"ttl_seconds":{"type":"integer","minimum":15,"maximum":600}}), json!(["lease_id","ttl_seconds"])),
