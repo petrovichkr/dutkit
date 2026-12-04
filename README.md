@@ -7,6 +7,8 @@ NAT-hidden participants over OpenSSH. One host may perform multiple roles.
 CLI and MCP share the local mock gateway; SSH deployment remains planned.
 
 **Status: verified local mock PoC; not a hardware-ready or deployment-complete MVP.**
+To reserve a named stand, open its virtual UART in GNU Screen, and hand it
+to another user, follow the [stand quickstart](doc/stand-quickstart.md).
 A five-crate workspace provides tested
 configuration/DTO validation, explicit resource groups, device definitions/observations,
 policy, clocks, and a deterministic mock adapter. A daemon-owned SQLite safety
@@ -119,7 +121,7 @@ architectural experience; compatibility with labgrid is not claimed.
 ## Development and agent workflow
 
 Start with [AGENTS.md](AGENTS.md) and the [agent workflow guide](.agents/README.md).
-The [current handoff](.agents/handoffs/0017-remaining-software.md) captures
+The [current handoff](.agents/handoffs/0020-stand-demo.md) captures
 implementation, verification and blockers; [deployment requirements](.agents/handoffs/0007-deployment-roles.md)
 record the approved roles and Docker authorization. The [implementation baseline](.agents/handoffs/0006-mock-worker.md)
 records runtime progress, verification evidence and open contracts.
