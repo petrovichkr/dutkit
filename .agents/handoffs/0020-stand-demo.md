@@ -38,3 +38,11 @@ before selecting a real stand, developing recovery clearance or extending scope.
 Subsequent update: the owner provisionally accepted the software demo on the
 reported results, without a personal rerun. Local mock stand recovery has since
 been implemented; see the [operator procedure](../../doc/operator-socket.md).
+
+Unattended follow-up (`a09a341`): the native workspace gate, named-stand demo
+and v1 release smoke passed. The stand demo also passed on Debian 13.8 amd64
+in a network-isolated container as a registered non-root user, using packaged
+GNU Screen 4.9.1. See the [recipe and evidence](../../tests/stand_demo/debian.md).
+This tested Debian userspace with host-built binaries, not a clean-host installer
+or separate Unix accounts for Alice and Bob. The workflow at `9e5804a` adds the
+stand demo to the Ubuntu x86_64 CI job.
