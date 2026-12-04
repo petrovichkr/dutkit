@@ -138,7 +138,7 @@ pub(super) fn audit(
     let timestamp = i64::try_from(timestamp).map_err(|_| JournalError::Unavailable)?;
     let duration =
         i64::try_from(started.elapsed().as_millis()).map_err(|_| JournalError::Unavailable)?;
-    connection.execute(
+    let inserted = connection.execute(
         "INSERT INTO stand_lease_audit
             (epoch, timestamp_unix_ms, duration_ms, principal_id, request_id, lease_id, action)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -152,6 +152,9 @@ pub(super) fn audit(
             action,
         ],
     )?;
+    if inserted != 1 {
+        return Err(JournalError::Unavailable);
+    }
     Ok(())
 }
 

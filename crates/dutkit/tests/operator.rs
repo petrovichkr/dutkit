@@ -43,8 +43,9 @@ import json, os, pty, re, select, subprocess, sys, time
 master, slave = pty.openpty()
 process = None
 try:
+    target = ['--stand', 'main'] if sys.argv[4] == 'stand' else ['bench-board-01']
     process = subprocess.Popen([sys.argv[1], '--output', 'json', 'operator', 'reconcile',
-        'bench-board-01', '--socket', sys.argv[2]], stdin=slave, stderr=slave,
+        *target, '--socket', sys.argv[2]], stdin=slave, stderr=slave,
         stdout=subprocess.PIPE, close_fds=True)
     os.close(slave); slave = None
     terminal = b''
@@ -56,7 +57,9 @@ try:
         terminal += os.read(master, 4096)
         if len(terminal) > 16384:
             raise RuntimeError('operator terminal output exceeded bound')
-    match = re.search(rb'reconcile bench-board-01 revision [0-9]+', terminal)
+    pattern = (rb'reconcile stand main epoch [0-9]+ revision [0-9]+'
+               if sys.argv[4] == 'stand' else rb'reconcile bench-board-01 revision [0-9]+')
+    match = re.search(pattern, terminal)
     if not match:
         raise RuntimeError('exact plan was not displayed')
     os.write(master, (match.group(0) if sys.argv[3] == 'approve' else b'no') + b'\n')
@@ -71,13 +74,24 @@ finally:
 
 #[tokio::test]
 async fn actual_cli_terminal_reject_then_approve_uses_real_peer_authenticated_socket() {
+    exercise_operator_cli(false).await;
+}
+
+#[tokio::test]
+async fn actual_cli_terminal_stand_recovery_reviews_and_retires_prior_lease() {
+    exercise_operator_cli(true).await;
+}
+
+async fn exercise_operator_cli(stand: bool) {
     use dutkit_core::{
         clock::MonotonicClock,
         config::Config,
-        resources::DeviceCatalog,
-        storage::{JournalContext, SafetyJournal},
+        gateway::{AccessContext, GatewayCore},
+        policy::Role,
+        resources::{DeviceCatalog, DeviceIdentity, ObservationState},
+        storage::{JournalContext, SafetyJournal, StandLeaseState},
     };
-    use dutkit_protocol::Id;
+    use dutkit_protocol::{Id, TtlSeconds};
     use dutkitd::{
         operator_socket::OperatorSocket,
         worker::{MockDevice, MockWorker},
@@ -89,20 +103,52 @@ async fn actual_cli_terminal_reject_then_approve_uses_real_peer_authenticated_so
     }
     let dir = tempfile::tempdir().unwrap();
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    let config = Config::parse(include_str!("../../../config/lab.example.toml")).unwrap();
-    let catalog = DeviceCatalog::from_config(&config);
-    let mut journal = SafetyJournal::open(
-        &dir.path().join("runtime.sqlite"),
-        DeviceCatalog::from_config(&config),
-    )
-    .unwrap();
-    let ctx = JournalContext::new(id("alice"), id("before-crash"));
-    let job = journal.record_queued(&ctx, "bench-uart-01").unwrap();
-    journal.record_started(&ctx, job.id.as_str()).unwrap();
-    drop(journal);
+    let legacy = include_str!("../../../config/lab.example.toml");
+    let config = if stand {
+        Config::parse(&format!(
+            "{}\n[[stands]]\nid = \"main\"\nphysical_resource_groups = [\"bench-board-01\", \"bench-usb-01\"]\nuart_stream_principals = [\"alice\"]\n",
+            legacy.replace("schema_version = 1", "schema_version = 2").replace(
+                "\"read_logs\", \"approved_test_exchange\"",
+                "\"read_logs\", \"approved_test_exchange\", \"uart_stream\""
+            )
+        ))
+        .unwrap()
+    } else {
+        Config::parse(legacy).unwrap()
+    };
+    let catalog = || DeviceCatalog::from_config(&config);
+    let path = dir.path().join("runtime.sqlite");
+    let alice = AccessContext::new(id("alice"), Role::Tester, id("before-crash"));
+    let prior_lease = if stand {
+        let mut core =
+            GatewayCore::open_stand(&path, catalog(), MonotonicClock::default()).unwrap();
+        for device in catalog().devices() {
+            core.observe(
+                device.id().as_str(),
+                ObservationState::Ready {
+                    identity: DeviceIdentity::try_from(device.id().as_str().to_owned()).unwrap(),
+                },
+            )
+            .unwrap();
+        }
+        let lease = core
+            .stand_acquire(&alice, &id("main"), TtlSeconds::default())
+            .unwrap();
+        let permit = core
+            .stand_channel_opening(&alice, &lease.lease_id, &id("bench-uart-01"))
+            .unwrap();
+        core.stand_channel_opened(&alice, &permit).unwrap();
+        Some(lease.lease_id)
+    } else {
+        let mut journal = SafetyJournal::open(&path, catalog()).unwrap();
+        let ctx = JournalContext::new(id("alice"), id("before-crash"));
+        let job = journal.record_queued(&ctx, "bench-uart-01").unwrap();
+        journal.record_started(&ctx, job.id.as_str()).unwrap();
+        None
+    };
     let worker = MockWorker::start(
-        dir.path().join("runtime.sqlite"),
-        catalog,
+        path.clone(),
+        catalog(),
         MonotonicClock::default(),
         vec![
             MockDevice::new(id("bench-uart-01"), "uart".into(), vec![]),
@@ -140,6 +186,7 @@ async fn actual_cli_terminal_reject_then_approve_uses_real_peer_authenticated_so
                     env!("CARGO_BIN_EXE_dutkit"),
                     socket.to_str().unwrap(),
                     action,
+                    if stand { "stand" } else { "group" },
                 ])
                 .output()
                 .unwrap()
@@ -154,17 +201,31 @@ async fn actual_cli_terminal_reject_then_approve_uses_real_peer_authenticated_so
         let output: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(output["exit"], if action == "approve" { 0 } else { 7 });
         assert_eq!(output["output"]["ok"], action == "approve");
-        assert_eq!(
-            worker
-                .control()
-                .blocked_group(id("bench-board-01"))
-                .await
-                .unwrap()
-                .is_some(),
-            action == "reject"
-        );
+        if let Some(lease) = &prior_lease {
+            if action == "approve" {
+                assert_eq!(output["output"]["data"]["lease_id"], lease.as_str());
+            }
+        } else {
+            assert_eq!(
+                worker
+                    .control()
+                    .blocked_group(id("bench-board-01"))
+                    .await
+                    .unwrap()
+                    .is_some(),
+                action == "reject"
+            );
+        }
     }
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
     worker.shutdown().await.unwrap();
+    if let Some(lease) = prior_lease {
+        let mut core =
+            GatewayCore::open_stand(&path, catalog(), MonotonicClock::default()).unwrap();
+        assert_eq!(
+            core.stand_get(&alice, &lease).unwrap().state,
+            StandLeaseState::Restarted
+        );
+    }
 }

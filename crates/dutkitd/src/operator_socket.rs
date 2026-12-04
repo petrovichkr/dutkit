@@ -5,7 +5,9 @@ use crate::{
     runtime_dir::RuntimeDir,
     worker::{MockControl, WorkerError},
 };
-use dutkit_core::storage::{BlockRecord, JournalContext, JournalError, ReconciliationPlan};
+use dutkit_core::storage::{
+    JournalContext, JournalError, ReconciliationPlan, StandReconciliationPlan,
+};
 use dutkit_protocol::{ErrorCode, Id};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +27,8 @@ use tokio::{
 };
 
 const MAX_FRAME: usize = 4096;
+// Full member/group lists for up to 4096 fixtures and 128-byte IDs.
+const MAX_STAND_PLAN_FRAME: usize = 2 * 1024 * 1024;
 const PLAN_TTL: Duration = Duration::from_secs(60);
 
 #[derive(Debug)]
@@ -67,14 +71,14 @@ pub(crate) struct OperatorApply {
     source: Arc<PolicySource>,
     uid: u32,
     deadline: Instant,
-    plan: ReconciliationPlan,
+    plan: OperatorPlan,
     context: JournalContext,
 }
 impl OperatorApply {
     pub(crate) fn apply(
         self,
-        operation: impl FnOnce(ReconciliationPlan, JournalContext) -> Result<BlockRecord, WorkerError>,
-    ) -> Result<BlockRecord, WorkerError> {
+        operation: impl FnOnce(OperatorPlan, JournalContext) -> Result<(), WorkerError>,
+    ) -> Result<(), WorkerError> {
         let Self {
             source,
             uid,
@@ -203,12 +207,49 @@ impl OperatorSocket {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Prepare { group_id: Id },
+    PrepareStand { stand_id: Id },
     Confirm { plan_id: Id, confirmation: String },
     Reject { plan_id: Id },
 }
+
+pub(crate) enum OperatorPlan {
+    Group(ReconciliationPlan),
+    Stand(StandReconciliationPlan),
+}
+
+impl OperatorPlan {
+    fn confirmation(&self) -> String {
+        match self {
+            Self::Group(plan) => format!(
+                "reconcile {} revision {}",
+                plan.block().group_id.as_str(),
+                plan.block().revision
+            ),
+            Self::Stand(plan) => format!(
+                "reconcile stand {} epoch {} revision {}",
+                plan.stand_id().as_str(),
+                plan.epoch(),
+                plan.revision()
+            ),
+        }
+    }
+
+    fn applied(&self) -> Value {
+        match self {
+            Self::Group(plan) => {
+                json!({"group_id":plan.block().group_id,"revision":plan.block().revision})
+            }
+            Self::Stand(plan) => {
+                json!({"stand_id":plan.stand_id(),"lease_id":plan.lease_id(),
+                    "epoch":plan.epoch(),"revision":plan.revision()})
+            }
+        }
+    }
+}
+
 struct Pending {
     id: Id,
-    plan: ReconciliationPlan,
+    plan: OperatorPlan,
     confirmation: String,
     deadline: Instant,
 }
@@ -254,6 +295,12 @@ async fn connection(
         let Ok(mut response) = serde_json::to_vec(&response) else {
             break;
         };
+        // Request frames remain small. Only prepare_stand can return a full
+        // catalog-derived membership list.
+        if response.len() > MAX_STAND_PLAN_FRAME {
+            *pending.lock().await = None;
+            response = failure(ErrorCode::OutcomeUnknown).to_string().into_bytes();
+        }
         response.extend_from_slice(b"\n");
         if !matches!(
             tokio::time::timeout(Duration::from_secs(5), stream.write_all(&response)).await,
@@ -282,6 +329,53 @@ fn plan_id() -> Result<Id, ErrorCode> {
         nonce.iter().map(|b| format!("{b:02x}")).collect::<String>()
     ))
 }
+async fn prepare(
+    pending: &Mutex<Option<Pending>>,
+    plan: impl Future<Output = Result<OperatorPlan, WorkerError>>,
+) -> Value {
+    *pending.lock().await = None;
+    let plan = match plan.await {
+        Ok(plan) => plan,
+        Err(error) => return worker_error(error),
+    };
+    let id = match plan_id() {
+        Ok(id) => id,
+        Err(code) => return failure(code),
+    };
+    let confirmation = plan.confirmation();
+    let mut data = plan
+        .applied()
+        .as_object()
+        .cloned()
+        .expect("applied metadata is a JSON object");
+    data.extend([
+        ("plan_id".into(), json!(id)),
+        ("confirmation".into(), json!(confirmation)),
+        ("expires_in_seconds".into(), json!(PLAN_TTL.as_secs())),
+        ("backend".into(), json!("mock")),
+    ]);
+    match &plan {
+        OperatorPlan::Group(group) => data.extend([
+            ("epoch".into(), json!(group.epoch())),
+            ("job_id".into(), json!(group.block().job_id)),
+        ]),
+        OperatorPlan::Stand(stand) => data.extend([
+            ("members".into(), json!(stand.members().collect::<Vec<_>>())),
+            (
+                "blocked_groups".into(),
+                json!(stand.blocked_groups().collect::<Vec<_>>()),
+            ),
+        ]),
+    }
+    *pending.lock().await = Some(Pending {
+        id,
+        plan,
+        confirmation,
+        deadline: Instant::now() + PLAN_TTL,
+    });
+    json!({"ok":true,"data":data})
+}
+
 async fn handle(
     request: Request,
     uid: u32,
@@ -291,30 +385,22 @@ async fn handle(
 ) -> Value {
     match request {
         Request::Prepare { group_id } => {
-            *pending.lock().await = None;
-            let plan = match control.prepare_reconciliation(group_id).await {
-                Ok(plan) => plan,
-                Err(error) => return worker_error(error),
-            };
-            let id = match plan_id() {
-                Ok(id) => id,
-                Err(code) => return failure(code),
-            };
-            let confirmation = format!(
-                "reconcile {} revision {}",
-                plan.block().group_id.as_str(),
-                plan.block().revision
-            );
-            let response = json!({"ok":true,"data":{"plan_id":id,"group_id":plan.block().group_id,
-                "revision":plan.block().revision,"epoch":plan.epoch(),"job_id":plan.block().job_id,
-                "confirmation":confirmation,"expires_in_seconds":PLAN_TTL.as_secs(),"backend":"mock"}});
-            *pending.lock().await = Some(Pending {
-                id,
-                plan,
-                confirmation,
-                deadline: Instant::now() + PLAN_TTL,
-            });
-            response
+            prepare(pending, async {
+                control
+                    .prepare_reconciliation(group_id)
+                    .await
+                    .map(OperatorPlan::Group)
+            })
+            .await
+        }
+        Request::PrepareStand { stand_id } => {
+            prepare(pending, async {
+                control
+                    .prepare_stand_reconciliation(stand_id)
+                    .await
+                    .map(OperatorPlan::Stand)
+            })
+            .await
         }
         Request::Reject { plan_id } => match pending.lock().await.take() {
             Some(plan) if plan.id == plan_id => json!({"ok":true,"data":{}}),
@@ -337,6 +423,7 @@ async fn handle(
                 Id::try_from(format!("unix-uid-{uid}")).expect("u32 UID fits"),
                 plan.id,
             );
+            let applied = plan.plan.applied();
             let request = OperatorApply {
                 source: source.clone(),
                 uid,
@@ -351,8 +438,8 @@ async fn handle(
             )
             .await
             {
-                Ok(Ok(block)) => {
-                    json!({"ok":true,"data":{"group_id":block.group_id,"revision":block.revision}})
+                Ok(Ok(())) => {
+                    json!({"ok":true,"data":applied})
                 }
                 Ok(Err(error)) => worker_error(error),
                 Err(_) => failure(ErrorCode::OutcomeUnknown),

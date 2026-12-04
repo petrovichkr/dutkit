@@ -4,7 +4,10 @@ use dutkit_core::{
     gateway::{AccessContext, ExchangeSpec, GatewayCore},
     policy::Role,
     resources::{DeviceCatalog, DeviceIdentity, ObservationState},
-    storage::{BlockReason, Completion, JobState, JournalError, SafetyJournal, StandLeaseState},
+    storage::{
+        BlockReason, Completion, JobState, JournalContext, JournalError, SafetyJournal,
+        StandLeaseState,
+    },
 };
 use dutkit_protocol::{AcquireRequest, Capability, ErrorCode, Id, ReadLimit, TtlSeconds};
 use rusqlite::Connection;
@@ -568,6 +571,139 @@ fn uncertain_exchange_stops_admission_on_other_uart_and_survives_restart() {
         Err(ErrorCode::OutcomeUnknown.into())
     );
     assert_eq!(recovered.queue_exchange(&alice, &spec).unwrap().job, result);
+    let before = recovered.blocked_group("analyzer").unwrap().unwrap();
+    let plan = recovered.plan_stand_reconciliation(&main).unwrap();
+    assert_eq!(
+        plan.blocked_groups().collect::<Vec<_>>(),
+        vec![&id("analyzer")]
+    );
+    let members: Vec<_> = plan.members().cloned().collect();
+    let approval = JournalContext::new(id("unix-uid-42"), id("approval-job-block"));
+    recovered
+        .apply_stand_reconciliation(&plan, &approval, &members)
+        .unwrap();
+    assert_eq!(
+        recovered.stand_get(&alice, &lease).unwrap().state,
+        StandLeaseState::Restarted
+    );
+    assert_eq!(recovered.blocked_group("analyzer").unwrap(), Some(before));
+    assert_eq!(recovered.queue_exchange(&alice, &spec).unwrap().job, result);
+    assert_eq!(
+        recovered.stand_acquire(&bob, &main, ttl(15)),
+        Err(ErrorCode::OutcomeUnknown.into())
+    );
+}
+
+#[test]
+fn stand_reconciliation_rejects_incomplete_stale_and_replayed_evidence_and_audits_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stand.sqlite");
+    let mut core = open_channels(&path, TestClock::default());
+    let alice = context("alice", Role::Tester);
+    let bob = context("bob", Role::Tester);
+    let approval = JournalContext::new(id("unix-uid-42"), id("approval-channel"));
+    let main = id("main");
+    let uart = id("bench-uart-01");
+    let lease = core.stand_acquire(&alice, &main, ttl(60)).unwrap().lease_id;
+    let permit = core.stand_channel_opening(&alice, &lease, &uart).unwrap();
+    core.stand_channel_opened(&alice, &permit).unwrap();
+    core.stand_channel_uncertain(&permit).unwrap();
+    let old_plan = core.plan_stand_reconciliation(&main).unwrap();
+    let members: Vec<_> = old_plan.members().cloned().collect();
+    drop(core);
+
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER reject_operator_audit BEFORE INSERT ON stand_lease_audit
+         WHEN NEW.principal_id = 'unix-uid-42'
+         BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .unwrap();
+    let mut core = open_channels(&path, TestClock::default());
+    let plan = core.plan_stand_reconciliation(&main).unwrap();
+    assert_eq!(plan.revision(), old_plan.revision());
+    assert_ne!(plan.epoch(), old_plan.epoch());
+    assert_eq!(
+        core.apply_stand_reconciliation(&old_plan, &approval, &members),
+        Err(ErrorCode::OutcomeUnknown.into())
+    );
+    assert_eq!(
+        core.apply_stand_reconciliation(&plan, &approval, &members[..members.len() - 1]),
+        Err(ErrorCode::OutcomeUnknown.into())
+    );
+    core.observe("analyzer-uart", ready("replacement")).unwrap();
+    core.observe("analyzer-uart", ready("analyzer-uart"))
+        .unwrap();
+    assert_eq!(
+        core.apply_stand_reconciliation(&plan, &approval, &members),
+        Err(ErrorCode::OutcomeUnknown.into())
+    );
+    assert_eq!(
+        core.stand_acquire(&bob, &main, ttl(15)),
+        Err(ErrorCode::OutcomeUnknown.into())
+    );
+    let plan = core.plan_stand_reconciliation(&main).unwrap();
+    assert_eq!(
+        core.apply_stand_reconciliation(&plan, &approval, &members),
+        Err(JournalError::Unavailable)
+    );
+    drop(core);
+    let db = Connection::open(&path).unwrap();
+    let channel: String = db
+        .query_row("SELECT state FROM stand_channels", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(channel, "uncertain");
+    db.execute_batch("DROP TRIGGER reject_operator_audit")
+        .unwrap();
+    drop(db);
+
+    let mut core = open_channels(&path, TestClock::default());
+    assert_eq!(
+        core.stand_get(&alice, &lease).unwrap().state,
+        StandLeaseState::RecoveryRequired
+    );
+    assert_eq!(
+        core.stand_acquire(&bob, &main, ttl(15)),
+        Err(ErrorCode::OutcomeUnknown.into())
+    );
+    let plan = core.plan_stand_reconciliation(&main).unwrap();
+    core.apply_stand_reconciliation(&plan, &approval, &members)
+        .unwrap();
+    assert_eq!(
+        core.stand_get(&alice, &lease).unwrap().state,
+        StandLeaseState::Restarted
+    );
+    assert_eq!(core.stand_current(&alice, &main).unwrap(), None);
+    assert_eq!(
+        core.stand_channel_authorize(&alice, &permit),
+        Err(ErrorCode::LeaseExpired.into())
+    );
+    let successor = core.stand_acquire(&bob, &main, ttl(15)).unwrap().lease_id;
+    assert!(core.stand_channel_opening(&bob, &successor, &uart).is_ok());
+    assert_eq!(
+        core.apply_stand_reconciliation(&plan, &approval, &members),
+        Err(ErrorCode::OutcomeUnknown.into())
+    );
+    drop(core);
+    let audit: (String, String, String, u64) = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT action, lease_id, request_id, epoch FROM stand_lease_audit
+             WHERE principal_id = 'unix-uid-42'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        audit,
+        (
+            "restarted".into(),
+            lease.as_str().into(),
+            "approval-channel".into(),
+            plan.epoch()
+        )
+    );
 }
 
 #[test]

@@ -66,7 +66,9 @@ enum Command {
     PrepareReconciliation(Id, Reply<ReconciliationPlan>),
     ConfirmReconciliation(ReconciliationPlan, JournalContext, Reply<BlockRecord>),
     #[cfg(target_os = "linux")]
-    ConfirmOperatorReconciliation(crate::operator_socket::OperatorApply, Reply<BlockRecord>),
+    PrepareStandReconciliation(Id, Reply<dutkit_core::storage::StandReconciliationPlan>),
+    #[cfg(target_os = "linux")]
+    ConfirmOperatorReconciliation(crate::operator_socket::OperatorApply, Reply<()>),
     Stop,
     #[cfg(test)]
     Hook(dispatch::TestHook, Reply<()>),
@@ -623,6 +625,10 @@ fn run<C: Clock>(
             }
             Command::ConfirmReconciliation(plan, context, reply) => {
                 let _ = reply.send(state.confirm_reconciliation(plan, context));
+            }
+            #[cfg(target_os = "linux")]
+            Command::PrepareStandReconciliation(stand, reply) => {
+                let _ = reply.send(state.prepare_stand_reconciliation(&stand));
             }
             #[cfg(target_os = "linux")]
             Command::ConfirmOperatorReconciliation(request, reply) => {

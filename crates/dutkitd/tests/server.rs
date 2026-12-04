@@ -16,7 +16,12 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt, time::Duration};
-use tokio::sync::oneshot;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+    process::Command,
+    sync::oneshot,
+};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Error as WebSocketError, Message, client::IntoClientRequest},
@@ -95,7 +100,11 @@ struct Running {
 }
 impl Running {
     async fn start(fixture: &Fixture) -> Self {
-        let server = GatewayServer::bind(&fixture.paths, Some(0), vec![])
+        Self::start_with_operator(fixture, None).await
+    }
+
+    async fn start_with_operator(fixture: &Fixture, policy: Option<&std::path::Path>) -> Self {
+        let server = GatewayServer::bind_with_operator(&fixture.paths, Some(0), vec![], policy)
             .await
             .unwrap();
         let base = format!("http://{}", server.address().unwrap());
@@ -133,6 +142,156 @@ fn client() -> Client {
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap()
+}
+
+#[tokio::test]
+async fn stand_recovery_after_daemon_crash_with_open_uart_requires_exact_local_approval() {
+    let fixture = Fixture::new();
+    configure_stands(&fixture.paths);
+    let config = fs::read_to_string(&fixture.paths.config).unwrap().replace(
+        "uart_stream_principals = [\"alice\"]",
+        "uart_stream_principals = [\"alice\", \"bob\"]",
+    );
+    write(&fixture.paths.config, config.as_bytes());
+    // A real daemon process can be killed without running its usual stop
+    // callbacks. Do not bind the optional operator socket until the restart.
+    let mut daemon = Command::new(env!("CARGO_BIN_EXE_dutkitd"))
+        .arg("serve")
+        .arg("--config")
+        .arg(&fixture.paths.config)
+        .arg("--runtime-dir")
+        .arg(&fixture.paths.runtime_dir)
+        .arg("--credentials")
+        .arg(&fixture.paths.credentials)
+        .arg("--mock-fixtures")
+        .arg(&fixture.paths.fixtures)
+        .args(["--listen-port", "0"])
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(daemon.stderr.take().unwrap());
+    let mut ready = String::new();
+    tokio::time::timeout(Duration::from_secs(10), stderr.read_line(&mut ready))
+        .await
+        .unwrap()
+        .unwrap();
+    let ready: Value = serde_json::from_str(&ready).unwrap();
+    assert_eq!(ready["event"], "ready", "{ready}");
+    let before = format!("http://{}", ready["address"].as_str().unwrap());
+    let http = client();
+    let acquire = |base: &str, token: &str| {
+        http.post(format!("{base}/api/v1/stand-leases"))
+            .bearer_auth(token)
+            .json(&json!({"stand_id":"main","ttl_seconds":60}))
+    };
+    let grant: Value = acquire(&before, &fixture.alice)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let lease = &grant["data"]["lease_id"];
+    let mut alice = attach(&before, lease, &fixture.alice).await.unwrap();
+    assert_uart(&mut alice, b"before-crash").await;
+    daemon.kill().await.unwrap();
+    assert_uart_stopped(&mut alice).await;
+
+    let policy = fixture.paths.runtime_dir.join("operators.json");
+    write(
+        &policy,
+        json!({"schema_version":1,"operator_uids":[rustix::process::geteuid().as_raw()]})
+            .to_string()
+            .as_bytes(),
+    );
+    let path = fixture.paths.runtime_dir.join("operator.sock");
+    let fixtures = fs::read(&fixture.paths.fixtures).unwrap();
+    let mut incomplete: Value = serde_json::from_slice(&fixtures).unwrap();
+    incomplete["devices"].as_array_mut().unwrap().remove(1);
+    write(&fixture.paths.fixtures, incomplete.to_string().as_bytes());
+    let mut running = Running::start_with_operator(&fixture, Some(&policy)).await;
+    let prepare = json!({"command":"prepare_stand","stand_id":"main"});
+    let mut operator = BufReader::new(UnixStream::connect(&path).await.unwrap());
+    assert_eq!(
+        operator_request(&mut operator, &prepare).await["error"]["code"],
+        "DEVICE_OFFLINE"
+    );
+    let assert_blocked = |base: &str| acquire(base, &fixture.bob).send();
+    let blocked = assert_blocked(&running.base).await.unwrap();
+    assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        blocked.json::<Value>().await.unwrap()["error"]["code"],
+        "OUTCOME_UNKNOWN"
+    );
+    drop(operator);
+    running.shutdown().await;
+
+    write(&fixture.paths.fixtures, &fixtures);
+    let mut running = Running::start_with_operator(&fixture, Some(&policy)).await;
+    assert_eq!(
+        assert_blocked(&running.base).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let mut operator = BufReader::new(UnixStream::connect(&path).await.unwrap());
+    let plan = operator_request(&mut operator, &prepare).await;
+    assert_eq!(
+        plan["data"]["members"],
+        json!(["bench-probe-01", "bench-uart-01"])
+    );
+    assert_eq!(&plan["data"]["lease_id"], lease);
+    let wrong = json!({"command":"confirm","plan_id":plan["data"]["plan_id"],"confirmation":"yes"});
+    assert_eq!(
+        operator_request(&mut operator, &wrong).await["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(
+        assert_blocked(&running.base).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let plan = operator_request(&mut operator, &prepare).await;
+    let confirm = json!({"command":"confirm","plan_id":plan["data"]["plan_id"],"confirmation":plan["data"]["confirmation"]});
+    assert_eq!(operator_request(&mut operator, &confirm).await["ok"], true);
+    assert_eq!(
+        operator_request(&mut operator, &confirm).await["error"]["code"],
+        "APPROVAL_REQUIRED"
+    );
+    assert_upgrade_code(
+        attach(&running.base, lease, &fixture.alice).await,
+        "LEASE_EXPIRED",
+    );
+    let grant: Value = assert_blocked(&running.base)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(&grant["data"]["lease_id"], lease);
+    let mut bob = attach(&running.base, &grant["data"]["lease_id"], &fixture.bob)
+        .await
+        .unwrap();
+    assert_uart(&mut bob, b"after-recovery").await;
+    drop(bob);
+    drop(operator);
+    running.shutdown().await;
+}
+
+async fn operator_request(operator: &mut BufReader<UnixStream>, request: &Value) -> Value {
+    operator
+        .get_mut()
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut response = String::new();
+    tokio::time::timeout(Duration::from_secs(5), operator.read_line(&mut response))
+        .await
+        .unwrap()
+        .unwrap();
+    serde_json::from_str(&response).unwrap()
 }
 
 fn configure_stands(paths: &StartupPaths) {

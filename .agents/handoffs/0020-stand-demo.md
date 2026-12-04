@@ -34,3 +34,7 @@ host-service or remote-topology acceptance is implied. Unconfirmed stop blocks
 the whole stand across restart; operator clearance of that new block is not
 implemented. No old DB was migrated. Present the demo; await owner direction
 before selecting a real stand, developing recovery clearance or extending scope.
+
+Subsequent update: the owner provisionally accepted the software demo on the
+reported results, without a personal rerun. Local mock stand recovery has since
+been implemented; see the [operator procedure](../../doc/operator-socket.md).

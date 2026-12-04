@@ -839,7 +839,8 @@ async fn uart_unconfirmed_member_stop_blocks_all_groups_after_restart() {
     use crate::auth::CredentialAuthority;
     use dutkit_core::storage::StandLeaseState;
 
-    let (_dir, path) = database();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runtime.sqlite");
     let authority = CredentialAuthority::new();
     let credential = authority.issue(id("alice"), Role::Tester).unwrap();
     let worker = MockWorker::start_authenticated(
@@ -888,7 +889,11 @@ async fn uart_unconfirmed_member_stop_blocks_all_groups_after_restart() {
     .unwrap();
     let alice = restarted.authenticated_client(credential).unwrap();
     assert_eq!(
-        alice.stand_get(id("check"), lease).await.unwrap().state,
+        alice
+            .stand_get(id("check"), lease.clone())
+            .await
+            .unwrap()
+            .state,
         StandLeaseState::RecoveryRequired,
     );
     assert_eq!(
@@ -897,6 +902,92 @@ async fn uart_unconfirmed_member_stop_blocks_all_groups_after_restart() {
             .await,
         Err(JournalError::Domain(ErrorCode::OutcomeUnknown).into()),
     );
+    #[cfg(target_os = "linux")]
+    {
+        use crate::operator_socket::OperatorSocket;
+        use serde_json::{Value, json};
+        use std::{fs, os::unix::fs::PermissionsExt};
+        use tokio::{
+            io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+            net::UnixStream,
+        };
+
+        async fn request(socket: &mut BufReader<UnixStream>, request: Value) -> Value {
+            socket
+                .get_mut()
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut response = String::new();
+            tokio::time::timeout(Duration::from_secs(5), socket.read_line(&mut response))
+                .await
+                .unwrap()
+                .unwrap();
+            serde_json::from_str(&response).unwrap()
+        }
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let policy = dir.path().join("operators.json");
+        fs::write(
+            &policy,
+            json!({"schema_version":1,"operator_uids":[rustix::process::geteuid().as_raw()]})
+                .to_string(),
+        )
+        .unwrap();
+        fs::set_permissions(&policy, fs::Permissions::from_mode(0o600)).unwrap();
+        let control = restarted.control();
+        let server = OperatorSocket::bind(dir.path(), &policy, control.clone())
+            .await
+            .unwrap();
+        let (stop, wait) = oneshot::channel();
+        let task = tokio::spawn(server.run(async {
+            let _ = wait.await;
+        }));
+        let mut operator = BufReader::new(
+            UnixStream::connect(dir.path().join("operator.sock"))
+                .await
+                .unwrap(),
+        );
+        let prepare = json!({"command":"prepare_stand","stand_id":"main"});
+        let confirm = |plan: Value| {
+            assert_eq!(plan["ok"], true);
+            json!({"command":"confirm","plan_id":plan["data"]["plan_id"],"confirmation":plan["data"]["confirmation"]})
+        };
+        let approved = confirm(request(&mut operator, prepare.clone()).await);
+        control
+            .set_fault(id("bench-usb-01"), Some(MockFault::OutcomeUnknown))
+            .await
+            .unwrap();
+        assert_eq!(
+            request(&mut operator, approved.clone()).await["error"]["code"],
+            "OUTCOME_UNKNOWN"
+        );
+        assert_eq!(
+            alice
+                .stand_get(id("check-faulted"), lease.clone())
+                .await
+                .unwrap()
+                .state,
+            StandLeaseState::RecoveryRequired
+        );
+        control.set_fault(id("bench-usb-01"), None).await.unwrap();
+        assert_eq!(
+            request(&mut operator, approved).await["error"]["code"],
+            "APPROVAL_REQUIRED"
+        );
+        let approved = confirm(request(&mut operator, prepare).await);
+        assert_eq!(request(&mut operator, approved).await["ok"], true);
+        assert_eq!(
+            alice
+                .stand_get(id("check-recovered"), lease)
+                .await
+                .unwrap()
+                .state,
+            StandLeaseState::Restarted
+        );
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    }
     restarted.shutdown().await.unwrap();
 }
 

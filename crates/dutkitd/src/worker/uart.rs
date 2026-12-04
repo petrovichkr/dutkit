@@ -114,6 +114,15 @@ pub(super) struct Streams {
     credential_until: Option<Instant>,
 }
 
+#[cfg(target_os = "linux")]
+impl Streams {
+    pub(super) fn has_stream_for(&self, members: &[Id]) -> bool {
+        self.channels
+            .keys()
+            .any(|permit| members.contains(permit.device_id()))
+    }
+}
+
 impl<C: Clock> State<C> {
     pub(super) fn refresh_uart_credentials(&mut self) -> Result<(), WorkerError> {
         let started = Instant::now();

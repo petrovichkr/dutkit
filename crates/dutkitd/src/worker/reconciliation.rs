@@ -1,11 +1,11 @@
-//! Trusted local control only. No method is added to MockClient, no boolean or
-//! evidence is accepted from a remote caller, and no operator authentication or
-//! Unix socket is implemented here. Future orchestration must authorize the local
-//! peer and obtain explicit confirmation of the displayed immutable plan.
+//! Trusted local control only. The operator socket authenticates the Unix peer
+//! and obtains exact approval; the serialized worker supplies stop evidence.
 
 use super::{Command, MockControl, WorkerError, dispatch::State};
 #[cfg(target_os = "linux")]
-use crate::operator_socket::OperatorApply;
+use crate::operator_socket::{OperatorApply, OperatorPlan};
+#[cfg(target_os = "linux")]
+use dutkit_core::storage::{JournalError, StandReconciliationPlan};
 use dutkit_core::{
     clock::Clock,
     storage::{
@@ -20,11 +20,22 @@ impl MockControl {
     pub(crate) async fn confirm_operator_reconciliation(
         &self,
         request: OperatorApply,
-    ) -> Result<BlockRecord, WorkerError> {
+    ) -> Result<(), WorkerError> {
         self.endpoint
             .call(|reply| Command::ConfirmOperatorReconciliation(request, reply))
             .await
     }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn prepare_stand_reconciliation(
+        &self,
+        stand_id: Id,
+    ) -> Result<StandReconciliationPlan, WorkerError> {
+        self.endpoint
+            .call(|reply| Command::PrepareStandReconciliation(stand_id, reply))
+            .await
+    }
+
     /// Prepare a snapshot for display and subsequent explicit local confirmation.
     pub async fn prepare_reconciliation(
         &self,
@@ -55,10 +66,47 @@ impl<C: Clock> State<C> {
     pub(super) fn confirm_operator_reconciliation(
         &mut self,
         request: OperatorApply,
-    ) -> Result<BlockRecord, WorkerError> {
+    ) -> Result<(), WorkerError> {
         // Filesystem reload and authorization are on the serialized worker, not
         // merely before admission. No queued request retains revoked permission.
-        request.apply(|plan, context| self.confirm_reconciliation(plan, context))
+        request.apply(|plan, context| match plan {
+            OperatorPlan::Group(plan) => self.confirm_reconciliation(plan, context).map(|_| ()),
+            OperatorPlan::Stand(plan) => self.confirm_stand_reconciliation(&plan, &context),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn prepare_stand_reconciliation(
+        &mut self,
+        stand_id: &Id,
+    ) -> Result<StandReconciliationPlan, WorkerError> {
+        self.refresh()?;
+        Ok(self.core.plan_stand_reconciliation(stand_id)?)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn confirm_stand_reconciliation(
+        &mut self,
+        plan: &StandReconciliationPlan,
+        context: &JournalContext,
+    ) -> Result<(), WorkerError> {
+        let members: Vec<_> = plan.members().cloned().collect();
+        if self.uart.has_stream_for(&members)
+            || self
+                .pending_exchanges
+                .iter()
+                .any(|pending| members.contains(&pending.job.device_id))
+        {
+            return Err(JournalError::Domain(dutkit_protocol::ErrorCode::Busy).into());
+        }
+        self.refresh()?;
+        // Virtual UART has no detached work. The worker's live-stream map
+        // owns every endpoint and send gate; adapter inspection also rejects
+        // unobserved, mismatched or faulted fixtures across the entire stand.
+        self.confirm_group_stopped(&members)?;
+        Ok(self
+            .core
+            .apply_stand_reconciliation(plan, context, &members)?)
     }
     pub(super) fn prepare_reconciliation(
         &mut self,

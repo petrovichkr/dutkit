@@ -9,6 +9,7 @@ mod stands;
 mod types;
 pub use leases::{
     StandChannelCandidate, StandChannelPermit, StandLease, StandLeaseInterface, StandLeaseState,
+    StandReconciliationPlan,
 };
 pub use reconciliation::{
     LocalOperatorConfirmation, MockStopEvidence, MockStopOutcome, ReconciliationPlan,
